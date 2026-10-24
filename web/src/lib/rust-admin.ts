@@ -4,13 +4,33 @@ type Principal = { uid: string; email: string; emailVerified: boolean; role: str
 type Session = { accessToken: string; refreshToken: string; expiresAt: number; user: Principal };
 type Listener = (user: Principal | null) => void;
 
-export const RUST_ADMIN = import.meta.env.VITE_BACKEND === 'rust';
-const ORIGIN = String(import.meta.env.VITE_RUST_BACKEND_URL || '').replace(/\/+$/, '');
+export const RUST_ADMIN = (import.meta.env.VITE_BACKEND || 'rust') === 'rust';
+const ORIGIN = String(import.meta.env.VITE_RUST_BACKEND_URL || 'https://campusmate-backend-502731779521.fly.dev').replace(/\/+$/, '');
+const SESSION_KEY = 'campusmate_admin_rust_session';
 
-let session: Session | null = null;
+let session: Session | null = (() => {
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(SESSION_KEY) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.accessToken && parsed.refreshToken && parsed.user?.uid) {
+      return parsed as Session;
+    }
+  } catch {}
+  return null;
+})();
 let refreshing: Promise<void> | null = null;
 const listeners = new Set<Listener>();
-const notify = () => listeners.forEach((listener) => listener(session?.user ?? null));
+const persistSession = (next: Session | null) => {
+  session = next;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (next) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      else sessionStorage.removeItem(SESSION_KEY);
+    }
+  } catch {}
+  listeners.forEach((listener) => listener(session?.user ?? null));
+};
 
 async function call(path: string, body?: unknown, token?: string) {
   if (!ORIGIN.startsWith('https://')) throw new Error('ยังไม่ได้ตั้งค่า VITE_RUST_BACKEND_URL');
@@ -30,8 +50,7 @@ async function call(path: string, body?: unknown, token?: string) {
 }
 
 function accept(value: any) {
-  session = { accessToken: value.accessToken, refreshToken: value.refreshToken, expiresAt: Date.now() + value.expiresIn * 1000, user: value.user };
-  notify();
+  persistSession({ accessToken: value.accessToken, refreshToken: value.refreshToken, expiresAt: Date.now() + value.expiresIn * 1000, user: value.user });
 }
 
 async function refresh() {
@@ -40,7 +59,7 @@ async function refresh() {
     const current = session;
     refreshing = call('/v1/auth/refresh', { refreshToken: current.refreshToken })
       .then(accept)
-      .catch((error) => { session = null; notify(); throw error; })
+      .catch((error) => { persistSession(null); throw error; })
       .finally(() => { refreshing = null; });
   }
   return refreshing;
@@ -61,8 +80,7 @@ export const rustAdmin = {
   },
   async signOut() {
     const current = session;
-    session = null;
-    notify();
+    persistSession(null);
     if (current) await call('/v1/auth/logout', {}, current.accessToken).catch(() => {});
   },
   async console(op: string, data: Record<string, unknown> = {}) {

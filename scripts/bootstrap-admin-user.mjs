@@ -2,7 +2,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 
-const TARGET_EMAIL = '6710210317@psu.ac.th';
+const TARGET_EMAIL = (process.argv[2] || '6710210317@psu.ac.th').trim().toLowerCase();
 const projectId = process.env.GCLOUD_PROJECT || 'campusmate-7f1ab';
 
 try {

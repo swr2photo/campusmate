@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 
 export const REPORT_STATUSES = ['pending', 'reviewing', 'resolved', 'dismissed'];
-export const SUPER_ADMIN_EMAILS = ['6710210317@psu.ac.th'];
+export const SUPER_ADMIN_EMAILS = ['6710210317@psu.ac.th', 'doralaikon.th@gmail.com'];
 
 export function isSuperAdminEmail(email) {
   return typeof email === 'string' && SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());

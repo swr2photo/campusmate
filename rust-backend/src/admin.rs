@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{auth, error::ApiError, events, feedback, notify, service_status, AppState};
 
-pub const SUPER_ADMIN_EMAILS: &[&str] = &["6710210317@psu.ac.th"];
+pub const SUPER_ADMIN_EMAILS: &[&str] = &["6710210317@psu.ac.th", "doralaikon.th@gmail.com"];
 
 pub fn is_super_admin(email: &str, verified: bool) -> bool {
     verified && SUPER_ADMIN_EMAILS.contains(&email.trim().to_ascii_lowercase().as_str())

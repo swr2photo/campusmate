@@ -151,6 +151,14 @@ mod tests {
     }
 
     #[test]
+    fn songkhla_rajabhat_students_get_the_khao_rup_chang_campus() {
+        let campus = resolve("someone@parichat.skru.ac.th", None).unwrap();
+        assert_eq!(campus.id, "skru-songkhla");
+        assert!(campus.contains(7.165529, 100.610990));
+        assert!(belongs("someone@parichat.skru.ac.th", "skru-satun"));
+    }
+
+    #[test]
     fn hat_yai_contains_its_own_gym_but_not_bangkok() {
         let campus = resolve("6710210317@psu.ac.th", None).unwrap();
         assert!(campus.contains(7.010716, 100.501053));

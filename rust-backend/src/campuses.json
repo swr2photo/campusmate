@@ -214,5 +214,21 @@
     "latitude": 8.640517,
     "longitude": 99.894978,
     "radiusMeters": 3000
+  },
+  {
+    "institution": "skru",
+    "id": "skru-songkhla",
+    "name": "วิทยาเขตสงขลา (เขารูปช้าง)",
+    "latitude": 7.169709,
+    "longitude": 100.612337,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "skru",
+    "id": "skru-satun",
+    "name": "วิทยาเขตสตูล",
+    "latitude": 6.862481,
+    "longitude": 99.809787,
+    "radiusMeters": 3000
   }
 ]

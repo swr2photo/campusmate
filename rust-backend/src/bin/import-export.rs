@@ -425,6 +425,11 @@ mod tests {
     async fn imports_every_collection_with_live_allowlists(pool: PgPool) {
         let directory = full_snapshot();
         let source = check_manifest(&directory.join("manifest.json")).unwrap();
+        // Migrations seed some places; only the imported one is counted below.
+        let seeded_spots: i64 = sqlx::query_scalar("SELECT count(*) FROM spots")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let report = apply(&pool, &source).await.unwrap();
         assert_eq!(report["profilesActivated"], 2, "{report}");
         let account = sqlx::query(
@@ -494,7 +499,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(spots, 1);
+        assert_eq!(spots - seeded_spots, 1);
         cleanup(directory);
     }
     #[sqlx::test(migrations = "./migrations")]

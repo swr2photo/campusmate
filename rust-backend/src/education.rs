@@ -136,14 +136,20 @@ mod tests {
     }
     #[test]
     fn an_unlisted_university_keeps_a_scope_of_its_own() {
-        assert_eq!(id("someone@parichat.skru.ac.th"), "domain:skru.ac.th");
-        assert_eq!(id("someone@skru.ac.th"), "domain:skru.ac.th");
-        assert_ne!(id("a@mail.ubu.ac.th"), id("b@mail.skru.ac.th"));
+        assert_eq!(id("someone@std.ubru.ac.th"), "domain:ubru.ac.th");
+        assert_eq!(id("someone@ubru.ac.th"), "domain:ubru.ac.th");
+        assert_ne!(id("a@mail.ubru.ac.th"), id("b@mail.pkru.ac.th"));
         let mut filters = crate::filters::validate(&json!({}), None, 0).unwrap();
-        constrain(&mut filters, "someone@parichat.skru.ac.th", false, false).unwrap();
-        assert_eq!(filters.universities, ["domain:skru.ac.th"]);
-        constrain(&mut filters, "someone@parichat.skru.ac.th", false, false).unwrap();
+        constrain(&mut filters, "someone@std.ubru.ac.th", false, false).unwrap();
+        assert_eq!(filters.universities, ["domain:ubru.ac.th"]);
+        constrain(&mut filters, "someone@std.ubru.ac.th", false, false).unwrap();
+        assert!(validate_faculty("someone@std.ubru.ac.th", "คณะครุศาสตร์").is_ok());
+    }
+    #[test]
+    fn songkhla_rajabhat_is_listed_with_its_own_faculties() {
+        assert_eq!(id("someone@parichat.skru.ac.th"), "skru");
         assert!(validate_faculty("someone@parichat.skru.ac.th", "คณะครุศาสตร์").is_ok());
+        assert!(validate_faculty("someone@parichat.skru.ac.th", "คณะแพทยศาสตร์").is_err());
     }
     #[test]
     fn only_staff_without_a_university_address_reach_discovery() {

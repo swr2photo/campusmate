@@ -19,7 +19,7 @@ import {
 // reaches a server or CDN log; it is read once and removed from the address
 // bar before anything renders. Opening the link changes nothing: the user
 // must press the button, so mail scanners that follow links cannot use it.
-const API = String(import.meta.env.VITE_RUST_BACKEND_URL || 'https://campusmate-backend-502731779521.fly.dev').replace(/\/+$/, '');
+const API = String(import.meta.env.VITE_RUST_BACKEND_URL || 'https://api.getcampusmate.app').replace(/\/+$/, '');
 const APP_LINK = 'campusmate://';
 
 export type AuthAction = 'verify' | 'reset';

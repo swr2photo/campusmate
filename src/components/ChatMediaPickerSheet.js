@@ -17,7 +17,6 @@ import { FlatList, Gesture, GestureDetector } from 'react-native-gesture-handler
 import { scheduleOnRN } from 'react-native-worklets';
 import { Image } from 'expo-image';
 import { BlurView } from 'expo-blur';
-import { useVideoPlayer } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -163,46 +162,28 @@ function isVideoAsset(asset) {
     /\.(mp4|mov|m4v|webm|3gp)(?:$|[?#])/i.test(String(asset?.filename || asset?.uri || ''));
 }
 
-function VideoGridThumb({ uri, duration, style }) {
-  const player = useVideoPlayer(uri, (instance) => { instance.muted = true; });
-  const [thumbnail, setThumbnail] = useState(null);
-  useEffect(() => {
-    let active = true;
-    const generate = async () => {
-      try {
-        const frames = await player.generateThumbnailsAsync(0, { maxWidth: 720 });
-        if (active) setThumbnail(frames[0] || null);
-      } catch {
-        // Keep the neutral tile when a local provider cannot decode a thumbnail.
-      }
-    };
-    const subscription = player.addListener('statusChange', ({ status }) => {
-      if (status === 'readyToPlay') generate();
-    });
-    if (player.status === 'readyToPlay') generate();
-    return () => { active = false; subscription.remove(); };
-  }, [player]);
-
+function GridAssetThumb({ item, style }) {
+  if (!item?.uri) return null;
+  const isVideo = isVideoAsset(item);
   return (
     <View style={style}>
-      {thumbnail ? <Image contentFit="cover" source={thumbnail} style={StyleSheet.absoluteFill} /> : (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#111827', alignItems: 'center', justifyContent: 'center' }]}>
-          <ActivityIndicator color="#CBD5E1" size="small" />
+      <Image
+        cachePolicy="memory-disk"
+        contentFit="cover"
+        source={{ uri: item.uri }}
+        style={StyleSheet.absoluteFill}
+        transition={100}
+      />
+      {isVideo ? (
+        <View pointerEvents="none" style={styles.videoTileBadge}>
+          <FeatureIcon color="#FFFFFF" name="play.fill" size={12} />
+          <Text style={styles.videoTileDuration}>
+            {Math.ceil(Math.max(0, Number(item.duration) || 0))} วิ
+          </Text>
         </View>
-      )}
-      <View pointerEvents="none" style={styles.videoTileBadge}>
-        <FeatureIcon color="#FFFFFF" name="play.fill" size={12} />
-        <Text style={styles.videoTileDuration}>{Math.ceil(Math.max(0, Number(duration) || 0))} วิ</Text>
-      </View>
+      ) : null}
     </View>
   );
-}
-
-function GridAssetThumb({ item, style }) {
-  if (isVideoAsset(item)) {
-    return <VideoGridThumb duration={item.duration} style={style} uri={item.uri} />;
-  }
-  return item?.uri ? <Image cachePolicy="memory-disk" contentFit="cover" source={{ uri: item.uri }} style={style} transition={100} /> : null;
 }
 
 class MediaPickerListErrorBoundary extends React.Component {

@@ -234,7 +234,7 @@ pub async fn google(
     Ok(Json(response))
 }
 
-fn otp_code() -> Result<String, ApiError> {
+pub(crate) fn otp_code() -> Result<String, ApiError> {
     use rand::RngCore;
     let mut bytes = [0_u8; 4];
     rand::rngs::OsRng
@@ -466,11 +466,7 @@ pub async fn campus_email_availability(
     data: serde_json::Value,
 ) -> Result<serde_json::Value, ApiError> {
     let email = auth::normalized_email(data["email"].as_str().unwrap_or_default())?;
-    if !campus_student_email(&email) {
-        return Err(ApiError::invalid(
-            "อีเมลต้องขึ้นต้นด้วยรหัสนักศึกษา 10 หลัก เช่น 6912345678@psu.ac.th",
-        ));
-    }
+    auth::validate_signup_email(&email)?;
     crate::throttle(&state.db, "campus-email-check", &email, 20).await?;
     let owner: Option<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE email=$1")
         .bind(&email)
@@ -496,12 +492,8 @@ pub async fn send_campus_email_change(
 ) -> Result<serde_json::Value, ApiError> {
     let user = auth::authenticate_session(state, headers).await?;
     let email = auth::normalized_email(data["email"].as_str().unwrap_or_default())?;
-    if !campus_student_email(&email) {
-        return Err(ApiError::invalid(
-            "อีเมลต้องขึ้นต้นด้วยรหัสนักศึกษา 10 หลัก เช่น 6912345678@psu.ac.th",
-        ));
-    }
-    if user.email.ends_with("@psu.ac.th") || user.email == email {
+    auth::validate_signup_email(&email)?;
+    if campus_student_email(&user.email) || user.email == email {
         return Ok(serde_json::json!({"alreadyCampus":true,"email":user.email}));
     }
     crate::throttle(&state.db, "campus-email-change", &user.uid, 3).await?;
@@ -522,7 +514,7 @@ pub async fn send_campus_email_change(
     if taken {
         return Err(ApiError::new(
             "already-exists",
-            "อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมล @psu.ac.th ของคุณ",
+            "อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมลมหาวิทยาลัยของคุณ",
         ));
     }
     let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox WHERE user_id=$1 AND kind='change_email' AND created_at>now()-interval '60 seconds')")

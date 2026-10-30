@@ -21,7 +21,7 @@
       "extends": "preview",
       "env": {
         "EXPO_PUBLIC_BACKEND": "rust",
-        "EXPO_PUBLIC_RUST_BACKEND_URL": "https://campusmate-backend-502731779521.fly.dev"
+        "EXPO_PUBLIC_RUST_BACKEND_URL": "https://api.getcampusmate.app"
       }
     },
     "rust-staging-simulator": {

@@ -955,6 +955,16 @@ pub async fn create(
         .map(Gesture::as_str)
         .collect();
 
+    // Expire/cancel any unfinished previous attempt for this user so they can retry immediately without waiting
+    sqlx::query(
+        "UPDATE face_verification_attempts
+         SET state='EXPIRED', failure_code='SUPERSEDED', finished_at=now(), updated_at=now(), reference_purge_after=now()
+         WHERE user_id=$1 AND state IN ('CREATING', 'CREATED', 'IN_PROGRESS', 'PROCESSING')",
+    )
+    .bind(&principal.uid)
+    .execute(&state.db)
+    .await?;
+
     let inserted = sqlx::query(
         "INSERT INTO face_verification_attempts(id,user_id,aws_region,reference_source,reference_key,
            reference_sha256,consent_version,consented_at,policy_version,state,expires_at,challenge,replacement_base,
@@ -971,19 +981,44 @@ pub async fn create(
     .bind(&services.policy.version)
     .bind(SESSION_LIFETIME_SECS as f64)
     .bind(challenge.as_str())
-    .bind(replacement_base)
+    .bind(&replacement_base)
     .bind(&gestures)
     .execute(&state.db)
     .await;
-    if let Err(sqlx::Error::Database(error)) = &inserted {
-        if error.is_unique_violation() {
-            return Err(coded(
-                "aborted",
-                "VERIFICATION_IN_PROGRESS",
-                "มีการยืนยันที่ยังไม่เสร็จ กรุณารอสักครู่",
-            ));
+    let inserted = match inserted {
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            sqlx::query(
+                "UPDATE face_verification_attempts
+                 SET state='EXPIRED', failure_code='SUPERSEDED', finished_at=now(), updated_at=now(), reference_purge_after=now()
+                 WHERE user_id=$1 AND state IN ('CREATING', 'CREATED', 'IN_PROGRESS', 'PROCESSING')",
+            )
+            .bind(&principal.uid)
+            .execute(&state.db)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO face_verification_attempts(id,user_id,aws_region,reference_source,reference_key,
+                   reference_sha256,consent_version,consented_at,policy_version,state,expires_at,challenge,replacement_base,
+                   gesture_sequence)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,now(),$8,'CREATING',now()+make_interval(secs=>$9),$10,$11,$12)",
+            )
+            .bind(attempt_id)
+            .bind(&principal.uid)
+            .bind(&services.region)
+            .bind(&avatar)
+            .bind(&snapshot_key)
+            .bind(&digest)
+            .bind(&services.consent_version)
+            .bind(&services.policy.version)
+            .bind(SESSION_LIFETIME_SECS as f64)
+            .bind(challenge.as_str())
+            .bind(&replacement_base)
+            .bind(&gestures)
+            .execute(&state.db)
+            .await
         }
-    }
+        other => other,
+    };
     inserted?;
 
     let unavailable = || {

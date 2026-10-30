@@ -1,0 +1,19 @@
+serviceAccount: projects/campusmate-7f1ab/serviceAccounts/campusmate-rust-schema-ci@campusmate-7f1ab.iam.gserviceaccount.com
+steps:
+  - name: postgres:18-bookworm
+    entrypoint: bash
+    secretEnv: ['DATABASE_DIRECT_URL']
+    env: ['PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt']
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        apt-get update -qq && apt-get install -y -qq ca-certificates
+        psql "$$DATABASE_DIRECT_URL" -v ON_ERROR_STOP=1 -c "BEGIN READ ONLY; SELECT split_part(a.email,'@',2) AS current_account_domain, count(*) AS queued, count(*) FILTER (WHERE o.delivered_at IS NOT NULL) AS delivered, count(*) FILTER (WHERE o.delivered_at IS NULL) AS undelivered, o.last_error_code FROM outbox o JOIN accounts a ON a.id=o.user_id WHERE o.kind='verify_email' AND o.created_at>now()-interval '30 days' GROUP BY current_account_domain,o.last_error_code ORDER BY queued DESC; COMMIT;"
+availableSecrets:
+  secretManager:
+    - versionName: projects/campusmate-7f1ab/secrets/CAMPUSMATE_NEON_SCHEMA_CHECK_OWNER/versions/1
+      env: DATABASE_DIRECT_URL
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 180s

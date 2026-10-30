@@ -110,8 +110,8 @@ android {
         }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 102
-        versionName "3.1.10"
+        versionCode 110
+        versionName "3.1.18"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -123,16 +123,15 @@ android {
             keyPassword 'android'
         }
         release {
-            if (file('eas-release.keystore').exists()) {
+            // Local builds reuse the existing upload key. EAS injects its managed
+            // signing configuration on the cloud builder when these files are absent.
+            def signingFile = rootProject.file('../credentials/android-signing.local.json')
+            if (file('eas-release.keystore').exists() && signingFile.exists()) {
+                def keys = new groovy.json.JsonSlurper().parse(signingFile)
                 storeFile file('eas-release.keystore')
-                storePassword 'fc90638cf61d84acac9c1debd89154da'
-                keyAlias '11eafd3f6fabb2b72818dcacc6187562'
-                keyPassword '24570ccbd1993ab70bebe9e64106dc3f'
-            } else {
-                storeFile file('debug.keystore')
-                storePassword 'android'
-                keyAlias 'androiddebugkey'
-                keyPassword 'android'
+                storePassword keys.storePassword
+                keyAlias keys.keyAlias
+                keyPassword keys.keyPassword
             }
         }
     }

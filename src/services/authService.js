@@ -384,6 +384,20 @@ async function sendBrandedEmailVerificationForCurrentUser() {
 
 export const resendVerificationEmail = resendEmailVerification;
 
+// The six-digit code in the verification email (native accounts only). The
+// Firebase build keeps the link-only flow.
+export const EMAIL_CODE_SUPPORTED = RUST_BACKEND;
+
+export async function verifyEmailCode(email, password, code) {
+  if (!RUST_BACKEND) throw new Error('ยืนยันด้วยรหัสยังไม่รองรับในเวอร์ชันนี้');
+  return rustAuth.verifyEmailCode(email && assertLoginEmailAllowed(email), password, code);
+}
+
+export async function refreshPendingVerification(email) {
+  if (!RUST_BACKEND) return null;
+  return rustAuth.refreshPendingVerification(email);
+}
+
 
 export function getSignInErrorMessage(error, { mode } = {}) {
   const configurationError = getFirebaseConfigurationErrorMessage(error);

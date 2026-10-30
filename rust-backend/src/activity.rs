@@ -52,7 +52,7 @@ pub async fn push_woken() {
 }
 
 /// True for requests that can queue an account email (verification, reset,
-/// email change, deletion code) for the separate mail worker.
+/// email change, deletion or 2FA recovery code) for the separate mail worker.
 pub fn may_queue_mail(path: &str) -> bool {
     path.starts_with("/v1/auth/")
         || matches!(
@@ -62,6 +62,7 @@ pub fn may_queue_mail(path: &str) -> bool {
                 | "/v1/rpc/sendCampusEmailChange"
                 | "/v1/rpc/sendAccountDeletionOtp"
                 | "/v1/rpc/adminConsole"
+                | "/v1/mfa/ceremony/email-code"
         )
 }
 

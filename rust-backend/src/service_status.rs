@@ -132,12 +132,24 @@ fn notice(config: &Value) -> Option<Value> {
             .map(str::trim)
             .filter(|v| !v.is_empty())
     };
+    let str_list = |key: &str| -> Vec<String> {
+        config[key]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     if config["enabled"].as_bool() == Some(true) {
         return Some(json!({
             "kind": "maintenance",
             "title": text("title").unwrap_or("กำลังปิดปรับปรุงระบบ"),
             "message": text("message").unwrap_or("CampusMate ปิดปรับปรุงชั่วคราวเพื่อให้ใช้งานได้ดีขึ้น กรุณากลับมาใหม่อีกครั้ง"),
             "endsAt": text("endsAt"),
+            "allowedUids": str_list("allowedUids"),
+            "allowedEmails": str_list("allowedEmails"),
         }));
     }
     tripped().then(|| {
@@ -161,34 +173,53 @@ fn refusal(notice: Value) -> ApiError {
     error
 }
 
-/// Refuses app RPCs during maintenance or a tripped incident. Admins keep
-/// working so they can check the fix and lift maintenance.
+/// Refuses app RPCs during maintenance or a tripped incident. Admins and
+/// explicitly allowed users keep working so they can check the fix and test.
 pub async fn gate(state: &AppState, headers: &HeaderMap, name: &str) -> Result<(), ApiError> {
     if OPEN.contains(&name) {
         return Ok(());
     }
-    let Some(notice) = notice(&config(state).await) else {
+    let cfg = config(state).await;
+    let Some(notice) = notice(&cfg) else {
         return Ok(());
     };
-    if is_admin(state, headers).await {
+    if is_allowed(state, headers, &cfg).await {
         return Ok(());
     }
     Err(refusal(notice))
 }
 
-async fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
-    auth::authenticate_session(state, headers)
-        .await
-        .is_ok_and(|user| {
-            user.role == "admin" || admin::is_super_admin(&user.email, user.email_verified)
-        })
+async fn is_allowed(state: &AppState, headers: &HeaderMap, cfg: &Value) -> bool {
+    let Ok(user) = auth::authenticate_session(state, headers).await else {
+        return false;
+    };
+    if user.role == "admin" || admin::is_super_admin(&user.email, user.email_verified) {
+        return true;
+    }
+    let uid_allowed = cfg["allowedUids"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str())
+            .any(|u| u.trim() == user.uid || u.trim().eq_ignore_ascii_case(&user.uid))
+    });
+    if uid_allowed {
+        return true;
+    }
+    let email_lower = user.email.trim().to_ascii_lowercase();
+    let email_allowed = !email_lower.is_empty()
+        && cfg["allowedEmails"].as_array().is_some_and(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .any(|e| e.trim().to_ascii_lowercase() == email_lower)
+        });
+    email_allowed
 }
 
 /// `getServiceStatus`: the notice the app should show, readable signed out.
-/// Admins, who are let through, get it as `bypassed` instead.
+/// Admins and allowed users, who are let through, get it as `bypassed` instead.
 pub async fn public_status(state: &AppState, headers: &HeaderMap) -> Value {
-    match notice(&config(state).await) {
-        Some(notice) if is_admin(state, headers).await => {
+    let cfg = config(state).await;
+    match notice(&cfg) {
+        Some(notice) if is_allowed(state, headers, &cfg).await => {
             json!({ "notice": null, "bypassed": notice })
         }
         notice => json!({ "notice": notice }),
@@ -361,6 +392,20 @@ pub fn validate(data: &Value) -> Result<Value, ApiError> {
             "endsAt" => value
                 .as_str()
                 .is_some_and(|v| v.is_empty() || DateTime::parse_from_rfc3339(v).is_ok()),
+            "allowedUids" => value.as_array().is_some_and(|arr| {
+                arr.len() <= 200
+                    && arr.iter().all(|v| {
+                        v.as_str()
+                            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 128)
+                    })
+            }),
+            "allowedEmails" => value.as_array().is_some_and(|arr| {
+                arr.len() <= 200
+                    && arr.iter().all(|v| {
+                        v.as_str()
+                            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 254)
+                    })
+            }),
             _ => false,
         };
         if !ok {

@@ -1,4 +1,4 @@
-import { Pressable, TouchableWithoutFeedback } from '../components/NativePressable';
+import { Pressable } from '../components/NativePressable';
 import Text from '../components/AppText';
 import { AppTextInput as TextInput } from '../components/AppText';
 import PlacePhoto from '../components/PlacePhoto';
@@ -6,12 +6,13 @@ import PlacePreviewCard from '../components/PlacePreviewCard';
 import PlaceDetailSheet from '../components/PlaceDetailSheet';
 import ActivityCategoryChips from '../components/activities/ActivityCategoryChips';
 import ActivitiesEmptyState from '../components/activities/ActivitiesEmptyState';
+import { filterActivitySpots } from '../utils/spotSearch.mjs';
 import ActivitySectionTitle from '../components/activities/ActivitySectionTitle';
 import NearbySpotsCarousel from '../components/activities/NearbySpotsCarousel';
 import { SPOT_CATEGORIES, countByCategory } from '../components/activities/categories';
 import { StaggerIn } from '../components/activities/motion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Keyboard, Modal, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { FlatList, Modal, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Image from '../components/CachedImage';
 import Animated, {
   cancelAnimation,
@@ -25,18 +26,18 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import { scheduleOnRN } from 'react-native-worklets';
 import { project, rubberband } from '../utils/motion';
 import { LinearGradient } from 'expo-linear-gradient';
-import { DatePickerDialog, Host, TimePickerDialog } from '../components/Pickers';
 import { useRouter } from 'expo-router';
 import { useAppActions, useAppFeed, useAppProfile } from '../context/AppContext';
 import PartyFinderSection, { sortAndRefitMeetups } from '../components/PartyFinderSection';
 import PartyFinderEntry from '../components/PartyFinderEntry';
 import usePartyFeed from '../hooks/usePartyFeed';
+import AnalyticsManager from '../services/analyticsManager';
 import { approvePartyRequest, cancelParty, createParty, rejectPartyRequest, requestJoinParty, withdrawPartyRequest } from '../services/partyService';
 import { preparePartyApproval } from '../services/groupChatEncryption';
 import { useConfirm } from '../context/ConfirmContext';
-import { defaultScheduleWindow, validatePartySchedule } from '../utils/partySchedule';
 import CampusMapView from '../components/CampusMapView';
-import AppointmentPlacePicker from '../components/AppointmentPlacePicker';
+import MeetupComposer from '../components/meetup/MeetupComposer';
+import UpcomingAppointmentCard from '../components/meetup/UpcomingAppointmentCard';
 import {
   IosLikeCard,
   IosLikeScreen,
@@ -50,42 +51,6 @@ import { TourTarget } from '../context/AppTourContext';
 const FEATURED_MIN = 4;
 const FEATURED_COUNT = 5;
 
-function formatLocalDateValue(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function dateValueToDate(value) {
-  const [year, month, day] = String(value || '').split('-').map(Number);
-  if (year && month && day) return new Date(year, month - 1, day, 12, 0, 0, 0);
-  const fallback = new Date();
-  fallback.setHours(12, 0, 0, 0);
-  return fallback;
-}
-
-function dateTimeValueToDate(dateValue, timeValue) {
-  const date = dateValueToDate(dateValue);
-  const [hour, minute] = String(timeValue || '').split(':').map(Number);
-  date.setHours(Number.isFinite(hour) ? hour : 0, Number.isFinite(minute) ? minute : 0, 0, 0);
-  return date;
-}
-
-function formatTimeValue(date) {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
-function timeValueToMinutes(value) {
-  const [hour, minute] = String(value || '').split(':').map(Number);
-  return (Number.isFinite(hour) ? hour : 0) * 60 + (Number.isFinite(minute) ? minute : 0);
-}
-
-function minutesToTimeValue(minutes) {
-  const safeMinutes = Math.max(0, Math.min(minutes, (24 * 60) - 1));
-  return `${String(Math.floor(safeMinutes / 60)).padStart(2, '0')}:${String(safeMinutes % 60).padStart(2, '0')}`;
-}
-
 const CAMPUS_PHOTOS = [
   require('../assets/images/campus/DSC_5070.jpg'),
   require('../assets/images/campus/DSC_3614.jpg'),
@@ -94,36 +59,13 @@ const CAMPUS_PHOTOS = [
 ];
 
 
-function getNextDays(count = 7) {
-  const days = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
-  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-  const result = [];
-  const today = new Date();
-  today.setHours(12, 0, 0, 0);
-  for (let i = 0; i < count; i += 1) {
-    const date = new Date(today);
-    date.setDate(today.getDate() + i);
-    const iso = formatLocalDateValue(date);
-    const label = i === 0 ? 'วันนี้' : i === 1 ? 'พรุ่งนี้' : `${days[date.getDay()]} ${date.getDate()} ${months[date.getMonth()]}`;
-    result.push({ value: iso, label });
-  }
-  return result;
-}
-
-function matchesSpotQuery(spot, query) {
-  if (!query) return true;
-  return [spot.name, spot.description, spot.categoryLabel, spot.group]
-    .filter(Boolean)
-    .some((value) => String(value).toLowerCase().includes(query));
-}
-
 export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId = null }) {
   const { colors, isDark } = useTheme();
   const { width: windowWidth } = useWindowDimensions();
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || windowWidth >= 700;
   const router = useRouter();
   const { confirm } = useConfirm();
-  const { campusSpots = [], selectedMeetup } = useAppFeed();
+  const { campus, campusSpots = [], selectedMeetup } = useAppFeed();
   const { profile: myProfile } = useAppProfile();
   const { chooseMeetup, clearMeetup } = useAppActions();
   const { parties: feedParties, loading: partiesLoading, error: partiesError, retryLegacyActivation, loadMore: loadMoreParties, loadMoreRequests, hasMore: hasMoreParties, loadingMore: loadingMoreParties, retry: retryParties } = usePartyFeed(partyOnly ? myProfile : null, campusSpots, null, targetPartyId);
@@ -140,18 +82,8 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   const [detailSpot, setDetailSpot] = useState(null);
   const [mapTargetSpot, setMapTargetSpot] = useState(null);
   const [mapModal, setMapModal] = useState(false);
-  const [scheduleModal, setScheduleModal] = useState(false);
-  const scheduleSubmitLock = useRef(false);
-  const [scheduleSubmitting, setScheduleSubmitting] = useState(false);
-  const [placePickerVisible, setPlacePickerVisible] = useState(false);
-  const [pendingSpot, setPendingSpot] = useState(null);
-  const [schedDate, setSchedDate] = useState(null);
-  const [schedStart, setSchedStart] = useState('14:00');
-  const [schedEnd, setSchedEnd] = useState('16:00');
-  const [maxPeople, setMaxPeople] = useState('2');
-  const [message, setMessage] = useState('');
-
-  const nextDays = useMemo(() => getNextDays(7), []);
+  const [composerVisible, setComposerVisible] = useState(false);
+  const [composerSpot, setComposerSpot] = useState(null);
   const selectedSpot = useMemo(() => {
     if (!selectedMeetup) return null;
     return {
@@ -172,6 +104,10 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     setBusyPartyId(party.id);
     try {
       await requestJoinParty(party.id);
+      AnalyticsManager.track('party_join_requested', {
+        spot_id: party.spotId || party.location?.spotId || 'spot-lib-the-forest-24h',
+        variant: 'one_tap',
+      });
       onToast?.('ส่งคำขอเข้าร่วมแล้ว รอเจ้าของตี้อนุมัติ');
     } catch (err) {
       onToast?.('ส่งคำขอเข้าร่วมตี้ไม่สำเร็จ ลองใหม่อีกครั้ง', 'info');
@@ -216,18 +152,12 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     catch (reason) { onToast?.(reason?.message || 'ยกเลิกตี้ไม่สำเร็จ', 'info'); }
     finally { setBusyPartyId(null); }
   }, [confirm, onToast]);
-  const visibleSpots = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    return campusSpots.filter((spot) => (
-      (selectedCategory === 'all' || spot.category === selectedCategory)
-      && matchesSpotQuery(spot, normalizedQuery)
-    ));
-  }, [campusSpots, searchQuery, selectedCategory]);
+  const visibleSpots = useMemo(() => filterActivitySpots(campusSpots, { query: searchQuery, category: selectedCategory }), [campusSpots, searchQuery, selectedCategory]);
   const categoryCounts = useMemo(() => countByCategory(campusSpots), [campusSpots]);
   // Distances exist only when the profile has a location; without them the
   // carousel must not claim to show what is nearest.
   const hasDistance = visibleSpots.some((spot) => Number.isFinite(spot.distanceKm));
-  const featuredSpots = !searchQuery.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
+  const featuredSpots = selectedCategory !== 'popular' && !searchQuery.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
   const listSpots = featuredSpots.length ? visibleSpots.slice(featuredSpots.length) : visibleSpots;
 
   const openMapForSpot = useCallback((spot) => {
@@ -236,64 +166,17 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   }, [selectedMeetup, visibleSpots]);
 
   const openScheduleFor = useCallback((spot) => {
-    if (scheduleSubmitLock.current) return;
-    const win = defaultScheduleWindow();
-    const defaultDateStr = win.date.toISOString().slice(0, 10);
-    const defaultStartStr = `${String(win.start.getHours()).padStart(2, '0')}:${String(win.start.getMinutes()).padStart(2, '0')}`;
-    const defaultEndStr = `${String(win.end.getHours()).padStart(2, '0')}:${String(win.end.getMinutes()).padStart(2, '0')}`;
-    const savedDate = spot?.schedule?.date || selectedMeetup?.schedule?.date;
-    setPendingSpot(spot);
-    setSchedDate(nextDays.some((day) => day.value === savedDate) ? savedDate : (nextDays.some((day) => day.value === defaultDateStr) ? defaultDateStr : nextDays[0].value));
-    setSchedStart(spot?.schedule?.startTime || selectedMeetup?.schedule?.startTime || defaultStartStr);
-    setSchedEnd(spot?.schedule?.endTime || selectedMeetup?.schedule?.endTime || defaultEndStr);
-    setMaxPeople(String(spot?.schedule?.maxPeople || selectedMeetup?.schedule?.maxPeople || 2));
-    setMessage(spot?.schedule?.message || selectedMeetup?.schedule?.message || '');
-    setScheduleModal(true);
-  }, [nextDays, selectedMeetup]);
+    setComposerSpot(spot || null);
+    setComposerVisible(true);
+  }, []);
 
-  const confirmSchedule = async () => {
-    if (scheduleSubmitLock.current) return;
-    if (!pendingSpot || !schedDate) {
-      console.warn('[MeetupScreen] confirmSchedule missing pendingSpot or schedDate', { pendingSpot, schedDate });
-      return;
-    }
-    const scheduleValidation = validatePartySchedule({
-      date: schedDate,
-      startTime: schedStart,
-      endTime: schedEnd,
-    });
-    if (!scheduleValidation.ok) {
-      onToast?.(scheduleValidation.message, 'info');
-      return;
-    }
-    const schedule = {
-      date: schedDate,
-      startTime: schedStart,
-      endTime: schedEnd,
-      maxPeople: parseInt(maxPeople, 10) || 2,
-      message: message.trim(),
-    };
-    scheduleSubmitLock.current = true;
-    setScheduleSubmitting(true);
-    try {
-      const location = pendingSpot?.location?.kind === 'google'
-        ? { kind: 'google', placeId: pendingSpot.location.placeId }
-        : { kind: 'pin', latitude: Number(pendingSpot.latitude), longitude: Number(pendingSpot.longitude), name: pendingSpot.name };
-      console.log('[MeetupScreen] calling createParty with:', { location, schedule, maxPeople: schedule.maxPeople });
-      const res = await createParty({ location, schedule, maxPeople: schedule.maxPeople });
-      console.log('[MeetupScreen] createParty success:', res);
-      const successMessage = `สร้างตี้ที่ ${pendingSpot.name} แล้ว`;
-      setScheduleModal(false);
-      setPendingSpot(null);
-      setTimeout(() => onToast?.(successMessage), 350);
-    } catch (error) {
-      console.error('[MeetupScreen] createParty error:', error);
-      onToast?.(error?.message || 'สร้างตี้ไม่สำเร็จ ลองใหม่อีกครั้ง', 'info');
-    } finally {
-      scheduleSubmitLock.current = false;
-      setScheduleSubmitting(false);
-    }
-  };
+  const submitMeetup = useCallback(async ({ spot, schedule }) => {
+    const location = spot?.location?.kind === 'google'
+      ? { kind: 'google', placeId: spot.location.placeId }
+      : { kind: 'pin', latitude: Number(spot.latitude), longitude: Number(spot.longitude), name: spot.name };
+    await createParty({ location, schedule, maxPeople: schedule.maxPeople });
+    AnalyticsManager.track('party_created', { spot_id: spot.id || 'pin', max_people: schedule.maxPeople });
+  }, []);
 
   const handleQuickChoose = useCallback(async (spot) => {
     try {
@@ -329,9 +212,10 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         onPress={setDetailSpot}
         selected={selectedMeetup?.id === item.id}
         spot={item}
+        showUsage={selectedCategory === 'popular'}
       />
     </StaggerIn>
-  ), [isTablet, selectedMeetup?.id]);
+  ), [isTablet, selectedMeetup?.id, selectedCategory]);
 
   // Lets the first-run tour scroll the hero / party finder into view.
   const listRef = useRef(null);
@@ -341,6 +225,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
 
   const header = (
     <View style={styles.header}>
+      <UpcomingAppointmentCard />
       <StaggerIn index={0}>
         <TourTarget id="meetup.party" scrollRef={tourScrollRef} scrollOffset={24}>
           <PartyFinderEntry onCreateParty={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
@@ -355,9 +240,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
       <View style={styles.headerBlock}>
         <TourTarget id="meetup.spots" scrollRef={tourScrollRef} scrollOffset={30}>
           <ActivitySectionTitle
-            icon="mappin.and.ellipse"
-            iconColor={colors.coral}
-            subtitle={hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'}
+            icon={selectedCategory === 'popular' ? 'flame.fill' : 'mappin.and.ellipse'}
+            iconColor={selectedCategory === 'popular' ? colors.coral : colors.coral}
+            subtitle={
+              selectedCategory === 'popular'
+                ? 'ยอดนัดหมายและตี้จริงใน 30 วัน ไม่รวมรายการที่ยกเลิก'
+                : hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'
+            }
             title="เลือกกิจกรรมที่สนใจ"
           />
         </TourTarget>
@@ -373,10 +262,10 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
       {featuredSpots.length ? (
         <View style={styles.headerBlock}>
           <ActivitySectionTitle
-            icon={hasDistance ? 'location.fill' : 'sparkles'}
+            icon={selectedCategory === 'popular' ? 'flame.fill' : (hasDistance ? 'location.fill' : 'sparkles')}
             iconColor={colors.coral}
-            title={hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ'}
-            trailing={`${featuredSpots.length} แห่ง`}
+            title={selectedCategory === 'popular' ? 'ยอดนิยมใน 30 วัน' : (hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ')}
+            trailing={`${featuredSpots.length} แห่ง${selectedCategory === 'popular' ? ' · นัดหมายและตี้จริง' : ''}`}
           />
           <NearbySpotsCarousel
             bleed={spacing.lg}
@@ -391,8 +280,12 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
 
       {listSpots.length ? (
         <ActivitySectionTitle
-          title={featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ'}
-          trailing={`${listSpots.length} แห่ง${hasDistance ? ' · ใกล้สุดก่อน' : ''}`}
+          title={
+            selectedCategory === 'popular'
+              ? 'ยอดนิยมใน 30 วัน'
+              : (featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ')
+          }
+          trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · เรียงตามยอดนัดหมายและตี้' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
         />
       ) : null}
     </View>
@@ -458,8 +351,19 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         ItemSeparatorComponent={SpotSeparator}
         ListEmptyComponent={visibleSpots.length ? null : (
           <ActivitiesEmptyState
-            onShowAll={selectedCategory !== 'all' ? () => setSelectedCategory('all') : null}
+            onClearSearch={() => setSearchQuery('')}
+            onSelectSuggestion={(text) => {
+              setSelectedCategory('all');
+              setSearchQuery(text);
+            }}
+            onShowAll={() => {
+              setSearchQuery('');
+              setSelectedCategory('all');
+            }}
+            suggestions={campusSpots.slice(0, 3).map(spot => spot.name).filter(Boolean)}
+                query={searchQuery}
             searching={Boolean(searchQuery.trim())}
+            selectedCategory={selectedCategory}
           />
         )}
         ListHeaderComponent={header}
@@ -501,39 +405,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         visible={mapModal}
       />
 
-      <ScheduleModal
-        submitting={scheduleSubmitting}
-        maxPeople={maxPeople}
-        message={message}
-        nextDays={nextDays}
-        onClose={() => setScheduleModal(false)}
-        onConfirm={() => void confirmSchedule()}
-        onDate={setSchedDate}
-        onEnd={(value) => setSchedEnd(value)}
-        onMaxPeople={setMaxPeople}
-        onMessage={setMessage}
-        onStart={(value) => {
-          setSchedStart(value);
-          const startMinutes = timeValueToMinutes(value);
-          if (startMinutes >= timeValueToMinutes(schedEnd)) {
-            setSchedEnd(minutesToTimeValue(startMinutes + 60));
-          }
-        }}
-        onSelectSpot={setPendingSpot}
-        onPickPlace={() => { setScheduleModal(false); setPlacePickerVisible(true); }}
-        pendingSpot={pendingSpot}
-        schedDate={schedDate}
-        schedEnd={schedEnd}
-        schedStart={schedStart}
+      <MeetupComposer
+        campus={campus}
+        initialSpot={composerSpot}
+        onClose={() => setComposerVisible(false)}
+        onSubmit={submitMeetup}
         spots={campusSpots}
-        visible={scheduleModal}
-      />
-      <AppointmentPlacePicker
-        visible={placePickerVisible}
-        spots={campusSpots}
-        initialSpot={pendingSpot}
-        onClose={() => { setPlacePickerVisible(false); setScheduleModal(true); }}
-        onSelect={(spot) => { setPendingSpot(spot); setPlacePickerVisible(false); setScheduleModal(true); }}
+        visible={composerVisible}
       />
     </IosLikeScreen>
   );
@@ -670,16 +548,6 @@ function Tag({ icon, text }) {
   return <View style={[styles.tag, { backgroundColor: colors.primarySoft }]}><FeatureIcon color={colors.primary} name={icon} size={12} /><Text numberOfLines={1} style={[styles.tagText, { color: colors.primary }]}>{text}</Text></View>;
 }
 
-function ActionButton({ disabled = false, emphasized = false, icon, label, onPress, tintColor }) {
-  const { colors } = useTheme();
-  return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.actionButton, { backgroundColor: emphasized ? tintColor : colors.surfaceRaised, borderColor: emphasized ? tintColor : colors.line }, pressed && styles.pressed, disabled && styles.disabled]}>
-      <FeatureIcon color={emphasized ? '#FFFFFF' : tintColor} name={icon} size={14} />
-      <Text style={[styles.actionText, { color: emphasized ? '#FFFFFF' : tintColor }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 function SpotSeparator() {
   return <View style={{ height: spacing.md }} />;
 }
@@ -799,273 +667,6 @@ function MapModal({ mapTargetSpot, onClose, onOpenCampusMap, onQuickChoose, onSc
       </GestureHandlerRootView>
     </Modal>
   );
-}
-
-function ScheduleModal({ submitting = false, maxPeople, message, nextDays, onClose, onConfirm, onDate, onEnd, onMaxPeople, onMessage, onPickPlace, onSelectSpot, onStart, pendingSpot, schedDate, schedEnd, schedStart, spots = [], visible }) {
-  const { colors, isDark } = useTheme();
-  const [activePicker, setActivePicker] = useState(null);
-  const [keyboardOffset, setKeyboardOffset] = useState(0);
-  const selectedDay = nextDays.find((day) => day.value === schedDate);
-  const validTimeRange = timeValueToMinutes(schedEnd) > timeValueToMinutes(schedStart);
-  const selectableDates = {
-    start: dateValueToDate(nextDays[0]?.value),
-    end: dateValueToDate(nextDays[nextDays.length - 1]?.value),
-  };
-
-  const translateY = useSharedValue(600);
-  const fadeAnim = useSharedValue(0);
-  const dragStartY = useSharedValue(0);
-  const isClosingRef = useRef(false);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-
-  const unlockClose = useCallback(() => {
-    isClosingRef.current = false;
-  }, []);
-
-  const finishClose = useCallback(() => {
-    closeRef.current?.();
-    isClosingRef.current = false;
-  }, []);
-
-  const closeWithAnimation = useCallback(() => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    setActivePicker(null);
-    Keyboard.dismiss();
-    translateY.set(withSpring(700, { duration: 300, dampingRatio: 0.8 }, (finished) => {
-      if (finished) scheduleOnRN(finishClose);
-      else scheduleOnRN(unlockClose);
-    }));
-    fadeAnim.set(withTiming(0, { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-  }, [fadeAnim, finishClose, translateY, unlockClose]);
-
-  useEffect(() => {
-    if (visible) {
-      isClosingRef.current = false;
-      translateY.set(600);
-      fadeAnim.set(0);
-      translateY.set(withSpring(0, { duration: 300, dampingRatio: 0.8 }));
-      fadeAnim.set(withTiming(1, { duration: 180, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-    } else {
-      setKeyboardOffset(0);
-    }
-  }, [fadeAnim, translateY, visible]);
-
-  // Lift the sheet with keyboard height instead of shrinking the container
-  // (KeyboardAvoidingView behavior="height" made the top edge slide down).
-  useEffect(() => {
-    if (!visible) return undefined;
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const showSub = Keyboard.addListener(showEvent, (event) => {
-      setKeyboardOffset(Math.max(0, event?.endCoordinates?.height || 0));
-    });
-    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardOffset(0));
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, [visible]);
-
-  const panGesture = useMemo(() => Gesture.Pan()
-    .enabled(keyboardOffset <= 0 && !submitting)
-    .onStart(() => {
-      cancelAnimation(translateY);
-      dragStartY.set(translateY.get());
-      scheduleOnRN(unlockClose);
-    })
-    .onUpdate((event) => {
-      const next = dragStartY.get() + event.translationY;
-      if (next > 0) translateY.set(next);
-      else translateY.set(rubberband(next, 600));
-    })
-    .onEnd((event) => {
-      const projected = translateY.get() + project(event.velocityY);
-      if (projected > 70 || event.velocityY > 500) {
-        scheduleOnRN(closeWithAnimation);
-      } else {
-        translateY.set(withSpring(0, { duration: 300, dampingRatio: 0.8, velocity: event.velocityY }));
-        fadeAnim.set(withTiming(1, { duration: 180, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-      }
-    })
-    .onFinalize((_, success) => {
-      if (!success) {
-        translateY.set(withSpring(0, { duration: 300, dampingRatio: 0.8 }));
-        fadeAnim.set(withTiming(1, { duration: 180, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-      }
-    }), [closeWithAnimation, dragStartY, fadeAnim, keyboardOffset, submitting, translateY, unlockClose]);
-
-  const fadeStyle = useAnimatedStyle(() => ({ opacity: fadeAnim.get() }));
-  const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: translateY.get() }] }));
-
-  return (
-    <Modal animationType="none" transparent visible={visible} onRequestClose={submitting ? () => {} : closeWithAnimation}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-      <View style={styles.modalOverlay}>
-        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.45)' }, fadeStyle]}>
-          <Pressable disabled={submitting} accessibilityLabel="ปิดหน้าต่างนัดหมาย" onPress={closeWithAnimation} style={StyleSheet.absoluteFill} />
-        </Animated.View>
-        <View style={[styles.scheduleKeyboardAvoiding, { paddingBottom: keyboardOffset }]}>
-          <Animated.View
-            style={[
-              styles.scheduleModalContent,
-              {
-                backgroundColor: colors.card,
-              },
-              sheetStyle,
-            ]}
-          >
-            <GestureDetector gesture={panGesture}>
-            <View
-              accessibilityHint="ลากลงเพื่อปิดหน้านัดหมาย"
-              style={styles.sheetHeaderDraggable}
-            >
-              <View style={[styles.modalHandle, { backgroundColor: colors.line }]} />
-              <Text numberOfLines={1} style={[styles.modalTitle, { color: colors.ink }]}>ตั้งวันเวลานัดหมาย</Text>
-              {pendingSpot ? (
-                <View style={styles.modalSpot}>
-                  <FeatureIcon color={colors.coral} name="mappin.and.ellipse" size={15} />
-                  <Text numberOfLines={1} style={[styles.modalSpotName, { color: colors.coral }]}>{pendingSpot.name}</Text>
-                </View>
-              ) : null}
-            </View>
-            </GestureDetector>
-            <ScrollView
-              pointerEvents={submitting ? 'none' : 'auto'}
-              contentContainerStyle={styles.scheduleScroll}
-              keyboardDismissMode="on-drag"
-              keyboardShouldPersistTaps="handled"
-              nestedScrollEnabled
-              showsVerticalScrollIndicator={false}
-            >
-              <PickerLabel icon="mappin.and.ellipse" label="สถานที่นัดหมาย" />
-              <PickerField icon="map.fill" label="ค้นหาหรือปักหมุดบนแผนที่" onPress={onPickPlace} value={pendingSpot?.name || 'เลือกสถานที่'} />
-              {spots && spots.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modalSpotSelectorScroll}>
-                  {spots.slice(0, 10).map((spot) => {
-                    const isSelected = pendingSpot?.id === spot.id;
-                    return (
-                      <Pressable
-                        key={spot.id}
-                        onPress={() => onSelectSpot?.(spot)}
-                        style={[
-                          styles.modalSpotChip,
-                          {
-                            backgroundColor: isSelected ? colors.primarySoft : colors.surfaceRaised,
-                            borderColor: isSelected ? colors.primary : colors.line,
-                          },
-                        ]}
-                      >
-                        <FeatureIcon name="mappin.circle.fill" size={13} color={isSelected ? colors.primary : colors.inkMuted} />
-                        <Text style={[styles.modalSpotChipText, { color: isSelected ? colors.primary : colors.ink }]} numberOfLines={1}>
-                          {spot.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              ) : null}
-
-              <PickerLabel icon="calendar" label="เลือกวัน" />
-              <PickerField icon="calendar" label="วันที่นัดหมาย" onPress={() => setActivePicker('date')} value={selectedDay?.label || schedDate || 'เลือกวัน'} />
-
-              <PickerLabel icon="clock.fill" label="เลือกเวลา" />
-              <View style={styles.timePickerRow}>
-                <PickerField compact icon="clock.fill" label="เวลาเริ่ม" onPress={() => setActivePicker('start')} value={schedStart} />
-                <PickerField compact icon="clock.fill" label="เวลาสิ้นสุด" onPress={() => setActivePicker('end')} value={schedEnd} />
-              </View>
-              {!validTimeRange ? <View style={[styles.timeError, { backgroundColor: colors.dangerSoft }]}><FeatureIcon color={colors.danger} name="exclamationmark.circle.fill" size={14} /><Text style={[styles.timeErrorText, { color: colors.danger }]}>เวลาสิ้นสุดต้องอยู่หลังเวลาเริ่ม</Text></View> : null}
-
-              <PickerLabel icon="person.2.fill" label="จำนวนคน (รวมตัวเอง)" />
-              <TextInput keyboardAppearance={isDark ? 'dark' : 'light'} cursorColor={colors.primary} selectionColor={colors.primary} keyboardType="number-pad" onChangeText={onMaxPeople} placeholder="เช่น 2, 4" placeholderTextColor={colors.inkSoft} style={[styles.textInput, { backgroundColor: colors.surfaceRaised, color: colors.ink }]} value={maxPeople} />
-              <PickerLabel icon="text.bubble.fill" label="ประกาศ/รายละเอียด" />
-              <TextInput keyboardAppearance={isDark ? 'dark' : 'light'} cursorColor={colors.primary} selectionColor={colors.primary} multiline numberOfLines={3} onChangeText={onMessage} placeholder="เช่น หาเพื่อนไปวิ่งครับ" placeholderTextColor={colors.inkSoft} style={[styles.textInput, styles.textArea, { backgroundColor: colors.surfaceRaised, color: colors.ink }]} textAlignVertical="top" value={message} />
-              <View style={[styles.summaryBox, { backgroundColor: validTimeRange ? colors.coralSoft : colors.dangerSoft }]}><Text style={[styles.summaryText, { color: validTimeRange ? colors.coral : colors.danger }]}>{selectedDay?.label || '—'} · {schedStart}–{schedEnd}</Text></View>
-            </ScrollView>
-            <View style={styles.modalActions}>
-              <ActionButton disabled={submitting || !pendingSpot || !validTimeRange} emphasized icon="checkmark.circle.fill" label={submitting ? 'กำลังสร้างกิจกรรม…' : 'ยืนยันนัดหมาย'} onPress={onConfirm} tintColor={colors.primary} />
-              <Pressable disabled={submitting} accessibilityRole="button" accessibilityState={{ disabled: submitting }} onPress={closeWithAnimation} style={({ pressed }) => [styles.cancelModalButton, { borderColor: colors.line }, pressed && styles.pressed, submitting && styles.disabled]}>
-                <Text style={[styles.cancelModalText, { color: colors.inkMuted }]}>ยกเลิก</Text>
-              </Pressable>
-            </View>
-          </Animated.View>
-        </View>
-      </View>
-      {visible && activePicker === 'date' ? (
-        <Host colorScheme={isDark ? 'dark' : 'light'}>
-          <DatePickerDialog
-            color={colors.coral}
-            confirmButtonLabel="ตกลง"
-            dismissButtonLabel="ยกเลิก"
-            initialDate={dateValueToDate(schedDate).toISOString()}
-            onDateSelected={(date) => {
-              onDate(formatLocalDateValue(date));
-              setActivePicker(null);
-            }}
-            onDismissRequest={() => setActivePicker(null)}
-            selectableDates={selectableDates}
-            showVariantToggle={false}
-            variant="picker"
-          />
-        </Host>
-      ) : null}
-      {visible && activePicker === 'start' ? (
-        <Host colorScheme={isDark ? 'dark' : 'light'}>
-          <TimePickerDialog
-            color={colors.coral}
-            confirmButtonLabel="ตกลง"
-            dismissButtonLabel="ยกเลิก"
-            initialDate={dateTimeValueToDate(schedDate, schedStart).toISOString()}
-            is24Hour
-            onDateSelected={(date) => {
-              onStart(formatTimeValue(date));
-              setActivePicker(null);
-            }}
-            onDismissRequest={() => setActivePicker(null)}
-          />
-        </Host>
-      ) : null}
-      {visible && activePicker === 'end' ? (
-        <Host colorScheme={isDark ? 'dark' : 'light'}>
-          <TimePickerDialog
-            color={colors.coral}
-            confirmButtonLabel="ตกลง"
-            dismissButtonLabel="ยกเลิก"
-            initialDate={dateTimeValueToDate(schedDate, schedEnd).toISOString()}
-            is24Hour
-            onDateSelected={(date) => {
-              onEnd(formatTimeValue(date));
-              setActivePicker(null);
-            }}
-            onDismissRequest={() => setActivePicker(null)}
-          />
-        </Host>
-      ) : null}
-      </GestureHandlerRootView>
-    </Modal>
-  );
-}
-
-function PickerField({ compact = false, icon, label, onPress, value }) {
-  const { colors } = useTheme();
-  return (
-    <Pressable
-      accessibilityLabel={`${label} ${value}`}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [styles.pickerField, compact && styles.pickerFieldCompact, { backgroundColor: colors.surfaceRaised }, pressed && styles.pressed]}
-    >
-      <View style={[styles.pickerFieldIcon, { backgroundColor: colors.coralSoft }]}><FeatureIcon color={colors.coral} name={icon} size={17} /></View>
-      <View style={styles.pickerFieldCopy}><Text style={[styles.pickerFieldLabel, { color: colors.inkMuted }]}>{label}</Text><Text numberOfLines={1} style={[styles.pickerFieldValue, { color: colors.ink }]}>{value}</Text></View>
-      <FeatureIcon color={colors.inkSoft} name="chevron.right" size={14} />
-    </Pressable>
-  );
-}
-
-function PickerLabel({ icon, label }) {
-  const { colors } = useTheme();
-  return <View style={styles.pickerLabel}><FeatureIcon color={colors.coral} name={icon} size={14} /><Text style={{ color: colors.ink, fontSize: type.body, fontWeight: '800' }}>{label}</Text></View>;
 }
 
 const styles = StyleSheet.create({

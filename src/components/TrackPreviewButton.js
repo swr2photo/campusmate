@@ -5,10 +5,13 @@ import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import FeatureIcon from './FeatureIcon';
 import { resolvePlayablePreview } from '../services/previewAudioService';
 import { ensureAudioPlaybackMode } from '../services/chatMediaService';
-import { getPlaybackRange, isReliablePreviewUrl } from '../utils/trackPlayback';
-
-// Claim ownership before any request or seek, including a player still loading.
-let stopCurrentPreview = null;
+import {
+  getPlaybackRange,
+  isReliablePreviewUrl,
+  registerActiveTrackPlayback,
+  stopActiveTrackPlayback,
+  unregisterActiveTrackPlayback,
+} from '../utils/trackPlayback';
 
 function NativePreview({ track, onStop, onReady, onFail }) {
   const source = useRef({ uri: track.previewUrl });
@@ -101,7 +104,7 @@ function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = 
 
   const stop = useCallback((message = '') => {
     request.current += 1;
-    if (stopCurrentPreview === stop) stopCurrentPreview = null;
+    unregisterActiveTrackPlayback(stop);
     setActive(false); setLoading(false); setError(message); setPlayUri('');
     if (message && !onStatusChange) Alert.alert('เล่นเพลงไม่สำเร็จ', message);
   }, [onStatusChange]);
@@ -141,7 +144,7 @@ function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = 
     const sub = AppState.addEventListener('change', state => { if (state !== 'active') stop(); });
     return () => {
       mounted.current = false; request.current += 1; sub.remove();
-      if (stopCurrentPreview === stop) stopCurrentPreview = null;
+      unregisterActiveTrackPlayback(stop);
     };
   }, [stop]);
   useEffect(() => {
@@ -167,8 +170,7 @@ function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = 
 
   const play = async () => {
     if (active) { stop(); return; }
-    stopCurrentPreview?.();
-    stopCurrentPreview = stop;
+    registerActiveTrackPlayback(stop);
     const token = ++request.current;
     nativeFailures.current = 0;
     heard.current = false;

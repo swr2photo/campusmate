@@ -12,7 +12,7 @@ import { getOfflineQueue, getFailedOfflineOperations, subscribeOfflineQueueChang
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useIsPreview, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppProfile } from '../context/AppContext';
 import { useConfirm } from '../context/ConfirmContext';
@@ -77,6 +77,7 @@ export default function GroupChatRoomScreen() {
   const { profile } = useAppProfile();
   const userId = profile?.id;
   const { messages: imageUploadMessages, enqueue: enqueueImages } = useChatImageOutbox(partyId, 'group');
+  const isPreview = Boolean(useIsPreview?.());
   const [chat, setChat] = useState(null);
   const [epochs, setEpochs] = useState([]);
   const [keys, setKeys] = useState({});
@@ -221,19 +222,34 @@ export default function GroupChatRoomScreen() {
     return mergeGroupMessages(base, pending).map((item) => item.imageOutbox ? item : keys[item.epoch]
       ? decryptGroupMessage(item, keys) : { ...item, text: 'กำลังโหลดกุญแจข้อความ', keyPending: true });
   }, [history.recent, history.older, imageUploadMessages, keys, outbox]);
+  const displayMessages = useMemo(() => {
+    if (!ready.keys) return [];
+    return isPreview ? visibleMessages.slice(-10) : visibleMessages;
+  }, [isPreview, ready.keys, visibleMessages]);
   const lastReadable = [...visibleMessages].reverse().find((message) => !message.pendingSync && !message.keyPending && !message.decryptionFailed && message.createdAt?.toMillis);
   useEffect(() => {
-    if (!focused || !foreground || !atBottom || !lastReadable || !chat?.memberIds?.includes(userId)) return undefined;
+    if (isPreview || !focused || !foreground || !atBottom || !lastReadable || !chat?.memberIds?.includes(userId)) return undefined;
     if ((receipts[userId]?.lastReadMessageAt?.toMillis?.() || 0) >= messageMillis(lastReadable)) return undefined;
     const timer = setTimeout(() => { void markGroupRead(partyId, userId, lastReadable).catch(() => {}); }, 500);
     return () => clearTimeout(timer);
-  }, [focused, foreground, atBottom, lastReadable?.id, receipts, chat, partyId, userId]);
+  }, [isPreview, focused, foreground, atBottom, lastReadable?.id, receipts, chat, partyId, userId]);
   const latestMessageId = history.recent[0]?.id;
   useEffect(() => {
     if (!latestMessageId || !initialScrollDone.current || !nearLatest.current) return undefined;
     const frame = requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
     return () => cancelAnimationFrame(frame);
   }, [latestMessageId]);
+  useEffect(() => {
+    if (isPreview && displayMessages.length > 0) {
+      listRef.current?.scrollToEnd({ animated: false });
+      setIsListAnchored(true);
+      const timer = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: false });
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [isPreview, displayMessages.length]);
   useEffect(() => {
     if (!Object.keys(keys).length) return;
     const failures = visibleMessages.filter((item) => item.decryptionFailed).length;
@@ -507,41 +523,52 @@ export default function GroupChatRoomScreen() {
 
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: colors.canvas }]}>
-      <View style={[styles.header, { borderBottomColor: colors.line }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: colors.card }]}>
-          <FeatureIcon name="chevron.left" size={22} color={colors.ink} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isHost ? 'แก้ไขชื่อและรูปกลุ่ม' : 'ดูรายชื่อสมาชิก'}
-          onPress={isHost ? openProfileEditor : () => setMembersOpen(true)}
-          style={styles.headerIdentity}
-        >
-          <IosLikeAvatar cacheScope={`group:${partyId}`} color={colors.primarySoft} icon="person.3.fill" size={44} uri={chat?.avatarUri || null} />
-          <View style={styles.headerCopy}>
-            <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.ink }]}>{chat?.title || 'แชตกลุ่มของตี้'}</Text>
-            <Text numberOfLines={1} style={[styles.headerSub, { color: colors.inkMuted }]}>{chat?.memberCount || 0} คน · เข้ารหัส</Text>
-          </View>
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: colors.card }]}>
-          <FeatureIcon name="ellipsis" size={18} color={colors.ink} />
-        </Pressable>
-      </View>
-      {chat?.rekeyRequired ? <View style={[styles.banner, { backgroundColor: colors.amberSoft }]}>
+      {!isPreview && (
+        <View style={[styles.header, { borderBottomColor: colors.line }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: colors.card }]}>
+            <FeatureIcon name="chevron.left" size={22} color={colors.ink} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isHost ? 'แก้ไขชื่อและรูปกลุ่ม' : 'ดูรายชื่อสมาชิก'}
+            onPress={isHost ? openProfileEditor : () => setMembersOpen(true)}
+            style={styles.headerIdentity}
+          >
+            <IosLikeAvatar cacheScope={`group:${partyId}`} color={colors.primarySoft} icon="person.3.fill" size={44} uri={chat?.avatarUri || null} />
+            <View style={styles.headerCopy}>
+              <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.ink }]}>{chat?.title || 'แชตกลุ่มของตี้'}</Text>
+              <Text numberOfLines={1} style={[styles.headerSub, { color: colors.inkMuted }]}>{chat?.memberCount || 0} คน · เข้ารหัส</Text>
+            </View>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: colors.card }]}>
+            <FeatureIcon name="ellipsis" size={18} color={colors.ink} />
+          </Pressable>
+        </View>
+      )}
+      {!isPreview && chat?.rekeyRequired ? <View style={[styles.banner, { backgroundColor: colors.amberSoft }]}>
         <Text style={[styles.bannerText, { color: colors.ink }]}>สมาชิกออกจากตี้ กรุณาเปลี่ยนกุญแจก่อนส่งข้อความใหม่</Text>
         <Pressable onPress={rotate} disabled={busy} accessibilityRole="button"><Text style={{ color: colors.primary, fontWeight: '800' }}>เปลี่ยนกุญแจ</Text></Pressable>
       </View> : null}
-      {error ? <View style={styles.banner}><Text style={[styles.error, { color: colors.danger, flex: 1 }]}>{error}</Text>
+      {!isPreview && error ? <View style={styles.banner}><Text style={[styles.error, { color: colors.danger, flex: 1 }]}>{error}</Text>
         <Pressable accessibilityRole="button" onPress={() => setRetry((old) => old + 1)}><Text style={{ color: colors.primary }}>ลองใหม่</Text></Pressable></View> : null}
       <FlatList
         ref={listRef}
-        data={ready.keys ? visibleMessages : []}
+        data={displayMessages}
         keyExtractor={(item) => item.id}
         style={{ flex: 1, opacity: isListAnchored || visibleMessages.length === 0 ? 1 : 0 }}
         contentContainerStyle={styles.messages}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+        onLayout={() => {
+          if (isPreview && displayMessages.length > 0) {
+            listRef.current?.scrollToEnd({ animated: false });
+            setIsListAnchored(true);
+          }
+        }}
         onContentSizeChange={() => {
-          if (!initialScrollDone.current && visibleMessages.length) {
+          if (isPreview) {
+            listRef.current?.scrollToEnd({ animated: false });
+            setIsListAnchored(true);
+          } else if (!initialScrollDone.current && visibleMessages.length) {
             listRef.current?.scrollToEnd({ animated: false });
             initialScrollDone.current = true;
             setIsListAnchored(true);
@@ -599,7 +626,8 @@ export default function GroupChatRoomScreen() {
         }}
         ListEmptyComponent={<View style={styles.empty}>{!ready.chat || !ready.messages || !ready.keys ? <ActivityIndicator color={colors.primary} /> : <FeatureIcon name="bubble.left.and.bubble.right.fill" size={30} color={colors.inkMuted} />}<Text style={{ color: colors.inkMuted }}>{error ? 'โหลดแชตไม่สำเร็จ' : !ready.chat || !ready.messages || !ready.keys ? 'กำลังโหลดแชตและกุญแจ' : 'เริ่มสนทนากับสมาชิกในตี้'}</Text></View>}
       />
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {!isPreview && (
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={[styles.composer, { borderTopColor: colors.line }]}>
           {isRecordingAudio || recordedAudio ? (
             <View style={styles.voiceBar}>
@@ -681,6 +709,7 @@ export default function GroupChatRoomScreen() {
         ) : null}
         {mediaPickerOpen ? <View style={{ height: MEDIA_PICKER_COLLAPSED_HEIGHT + (insets.bottom || 0) }} /> : null}
       </KeyboardAvoidingView>
+      )}
       {cameraOpen ? (
         <ChatCameraModal
           recipientAvatar={chat?.avatarUri}

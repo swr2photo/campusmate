@@ -1,5 +1,6 @@
 import { formatPersonDistance } from './distance';
 import { SELECTABLE_ACTIVITY_CATEGORIES } from '../data/activityCategories';
+import { genderOptionLabel } from '../data/genders';
 
 export const ACTIVITY_LABELS = {
   ...Object.fromEntries(SELECTABLE_ACTIVITY_CATEGORIES.map((category) => [category.id, category.label])),
@@ -20,19 +21,7 @@ export function getActivityLabel(activity, activityLabel, activities) {
 }
 
 export function genderLabel(gender) {
-  return ({
-    male: 'ชาย',
-    female: 'หญิง',
-    trans_male: 'ชายข้ามเพศ',
-    trans_female: 'หญิงข้ามเพศ',
-    nonbinary: 'นอนไบนารี',
-    genderfluid: 'เจนเดอร์ฟลูอิด',
-    bigender: 'ไบเจนเดอร์',
-    agender: 'อะเจนเดอร์',
-    queer: 'เควียร์',
-    unspecified: 'ไม่ระบุ',
-    other: 'อื่น ๆ',
-  })[gender] || gender;
+  return genderOptionLabel(gender);
 }
 
 export function formatDistance(distKm) {

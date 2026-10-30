@@ -1,28 +1,32 @@
+import { detectUniversityFromEmail, SPECIAL_THAI_UNI_DOMAINS } from '../data/thaiUniversities.js';
+
+export { detectUniversityFromEmail };
+
 export const CAMPUS_EMAIL_DOMAIN = 'psu.ac.th';
 export const LEGACY_GMAIL_DOMAIN = 'gmail.com';
-export const CAMPUS_EMAIL_PLACEHOLDER = 'name@psu.ac.th';
+export const CAMPUS_EMAIL_PLACEHOLDER = 'student@university.ac.th หรือ 6912345678@psu.ac.th';
 export const CAMPUS_LOGIN_HINT =
-  'สมัครใหม่ใช้ @psu.ac.th เท่านั้น บัญชี Gmail เดิมยังเข้าได้ แต่ต้องยืนยันอีเมลมหาวิทยาลัยก่อนใช้งาน';
-export const CAMPUS_SIGNUP_HINT = 'ใช้ได้เฉพาะอีเมล @psu.ac.th ของมหาวิทยาลัยสงขลานครินทร์';
-export const CAMPUS_SIGNUP_REQUIRED_MESSAGE = 'CampusMate รับสมัครเฉพาะอีเมล @psu.ac.th';
+  'รองรับอีเมลมหาวิทยาลัยทั่วประเทศ (@*.ac.th, @ku.th, @kkumail.com, @bumail.net ฯลฯ) บัญชี Gmail เดิมยังเข้าได้โดยยืนยันอีเมลมหาวิทยาลัย';
+export const CAMPUS_SIGNUP_HINT = 'ใช้อีเมลนักศึกษามหาวิทยาลัยในไทย (@*.ac.th เช่น @psu.ac.th, @chula.ac.th, @dome.tu.ac.th, @cmu.ac.th, @ku.th, @kkumail.com)';
+export const CAMPUS_SIGNUP_REQUIRED_MESSAGE = 'CampusMate รับสมัครเฉพาะอีเมลมหาวิทยาลัยในประเทศไทย (@*.ac.th หรือโดเมนมหาวิทยาลัยที่รับรอง)';
 export const CAMPUS_EMAIL_ALREADY_USED_MESSAGE =
-  'อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมล @psu.ac.th ของคุณ';
+  'อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมลมหาวิทยาลัยของคุณ';
 export const CAMPUS_STUDENT_ID_REQUIRED_MESSAGE =
-  'อีเมลมหาวิทยาลัยต้องขึ้นต้นด้วยรหัสนักศึกษา 10 หลัก เช่น 6912345678@psu.ac.th';
+  'สำหรับ @psu.ac.th ต้องขึ้นต้นด้วยรหัสนักศึกษา 10 หลัก เช่น 6912345678@psu.ac.th (มหาวิทยาลัยอื่นใช้อีเมลนักศึกษา @*.ac.th ได้เลย)';
 export const CAMPUS_EMAIL_NOT_IN_WORKSPACE_MESSAGE =
-  'ไม่พบอีเมลนี้ในระบบ Google Workspace ของมหาวิทยาลัย กรุณาตรวจสอบอีเมลอีกครั้ง';
+  'ไม่พบอีเมลนี้ในระบบของมหาวิทยาลัย กรุณาตรวจสอบอีเมลอีกครั้ง';
 export const CAMPUS_EMAIL_CHECK_UNAVAILABLE_MESSAGE =
   'ระบบตรวจสอบอีเมลมหาวิทยาลัยยังไม่พร้อมใช้งาน กรุณาลองใหม่ภายหลัง';
 export const CAMPUS_LOGIN_ALLOWED_MESSAGE =
-  'เข้าสู่ระบบได้เฉพาะอีเมล @psu.ac.th หรือบัญชี Gmail เดิมที่สมัครไว้แล้ว';
+  'เข้าสู่ระบบได้เฉพาะอีเมลมหาวิทยาลัย (@*.ac.th) หรือบัญชี Gmail เดิมที่สมัครไว้แล้ว';
 export const CAMPUS_EMAIL_SENDER = 'noreply@getcampusmate.app';
 export const CAMPUS_EMAIL_INBOX_HINT =
   'ระบบส่งจากโดเมน getcampusmate.app ในชื่อ CampusMate หากไม่เห็นใน Inbox '
   + 'ให้เปิด Junk ของ Outlook แล้วกด Not junk / รายงานว่าไม่ใช่สแปม '
   + 'เพื่อให้เมลถัดไปเข้ากล่องเข้า';
 
-const CAMPUS_EMAIL_PATTERN = /^[a-z0-9._%+\-]+@psu\.ac\.th$/i;
-const CAMPUS_STUDENT_EMAIL_PATTERN = /^\d{10}@psu\.ac\.th$/i;
+const THAI_AC_TH_PATTERN = /^[a-z0-9._%+\-]+@([a-z0-9\-]+\.)*ac\.th$/i;
+const PSU_STUDENT_EMAIL_PATTERN = /^\d{10}@(email\.)?psu\.ac\.th$/i;
 const GMAIL_EMAIL_PATTERN = /^[a-z0-9._%+\-]+@(gmail\.com|googlemail\.com)$/i;
 const NEW_USER_WINDOW_MS = 20000;
 
@@ -31,11 +35,20 @@ export function normalizeEmail(email) {
 }
 
 export function isCampusEmail(email) {
-  return CAMPUS_EMAIL_PATTERN.test(normalizeEmail(email));
+  const norm = normalizeEmail(email);
+  if (!norm.includes('@')) return false;
+  if (THAI_AC_TH_PATTERN.test(norm)) return true;
+  const domain = norm.split('@')[1] || '';
+  return SPECIAL_THAI_UNI_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
 export function isCampusStudentEmail(email) {
-  return CAMPUS_STUDENT_EMAIL_PATTERN.test(normalizeEmail(email));
+  const norm = normalizeEmail(email);
+  if (!isCampusEmail(norm)) return false;
+  if (norm.endsWith('@psu.ac.th')) {
+    return PSU_STUDENT_EMAIL_PATTERN.test(norm);
+  }
+  return true;
 }
 
 export function isLegacyGmailEmail(email) {

@@ -38,10 +38,11 @@ import useGroupChatInbox from '../hooks/useGroupChatInbox';
 import { spacing, type, radius, useTheme } from '../theme';
 import { TourTarget } from '../context/AppTourContext';
 import { prefetchBrowseMusicTracks } from '../services/spotifyService';
+import ChatScreenIOS from './ChatScreen.ios';
 
 const SWIPE_DELETE_WIDTH = 88;
 
-export default function ChatScreen() {
+function ChatScreenNonIOS() {
   // Background warm-up only: a slow/cold function (deadline-exceeded) must not
   // become an unhandled promise rejection. The search sheet retries on open.
   useEffect(() => { void prefetchBrowseMusicTracks().catch(() => {}); }, []);
@@ -479,3 +480,10 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: type.caption, lineHeight: 18, marginTop: spacing.sm, textAlign: 'center' },
   pressed: { opacity: 0.76, transform: [{ scale: 0.985 }] },
 });
+
+export default function ChatScreen(props) {
+  if (Platform.OS === 'ios') {
+    return <ChatScreenIOS {...props} />;
+  }
+  return <ChatScreenNonIOS {...props} />;
+}

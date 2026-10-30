@@ -318,6 +318,129 @@ fn validate_version(data: &Value) -> Result<Value, ApiError> {
     Ok(Value::Object(raw.clone()))
 }
 
+async fn email_logs(state: &AppState, data: &Value) -> Result<Value, ApiError> {
+    let limit = data["limit"].as_i64().unwrap_or(50).clamp(1, 100);
+    let offset = data["offset"].as_i64().unwrap_or(0).max(0);
+    let search = data["search"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let kind = data["kind"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let status = data["status"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+
+    let stats_row = sqlx::query(
+        "SELECT
+            count(*)::bigint AS total,
+            count(*) FILTER (WHERE delivered_at IS NOT NULL)::bigint AS delivered,
+            count(*) FILTER (WHERE delivered_at IS NULL AND finished_at IS NOT NULL)::bigint AS failed,
+            count(*) FILTER (WHERE delivered_at IS NULL AND finished_at IS NULL)::bigint AS pending
+         FROM outbox"
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    let stats = json!({
+        "total": stats_row.get::<i64, _>("total"),
+        "delivered": stats_row.get::<i64, _>("delivered"),
+        "failed": stats_row.get::<i64, _>("failed"),
+        "pending": stats_row.get::<i64, _>("pending"),
+    });
+
+    let search_like = search.map(|s| format!("%{}%", s.to_ascii_lowercase()));
+
+    let rows = sqlx::query(
+        "SELECT
+            o.id,
+            o.kind,
+            o.user_id,
+            COALESCE(a.email, o.user_id) AS email,
+            COALESCE(a.email_verified, false) AS email_verified,
+            o.created_at,
+            o.delivered_at,
+            o.finished_at,
+            o.attempts,
+            o.last_error_code
+         FROM outbox o
+         LEFT JOIN accounts a ON a.id = o.user_id
+         WHERE ($1::text IS NULL OR LOWER(COALESCE(a.email, o.user_id)) LIKE $1 OR o.user_id = $2)
+           AND ($3::text IS NULL OR o.kind = $3)
+           AND ($4::text IS NULL OR (
+                ($4 = 'delivered' AND o.delivered_at IS NOT NULL) OR
+                ($4 = 'failed' AND o.delivered_at IS NULL AND o.finished_at IS NOT NULL) OR
+                ($4 = 'pending' AND o.delivered_at IS NULL AND o.finished_at IS NULL)
+           ))
+         ORDER BY o.created_at DESC, o.id DESC
+         LIMIT $5 OFFSET $6"
+    )
+    .bind(search_like.as_deref())
+    .bind(search)
+    .bind(kind)
+    .bind(status)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let count_row: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint
+         FROM outbox o
+         LEFT JOIN accounts a ON a.id = o.user_id
+         WHERE ($1::text IS NULL OR LOWER(COALESCE(a.email, o.user_id)) LIKE $1 OR o.user_id = $2)
+           AND ($3::text IS NULL OR o.kind = $3)
+           AND ($4::text IS NULL OR (
+                ($4 = 'delivered' AND o.delivered_at IS NOT NULL) OR
+                ($4 = 'failed' AND o.delivered_at IS NULL AND o.finished_at IS NOT NULL) OR
+                ($4 = 'pending' AND o.delivered_at IS NULL AND o.finished_at IS NULL)
+           ))"
+    )
+    .bind(search_like.as_deref())
+    .bind(search)
+    .bind(kind)
+    .bind(status)
+    .fetch_one(&state.db)
+    .await?;
+
+    let items: Vec<Value> = rows.iter().map(|r| {
+        let id: Uuid = r.get("id");
+        let kind: String = r.get("kind");
+        let user_id: String = r.get("user_id");
+        let email: String = r.get("email");
+        let email_verified: bool = r.get("email_verified");
+        let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
+        let delivered_at: Option<chrono::DateTime<chrono::Utc>> = r.get("delivered_at");
+        let finished_at: Option<chrono::DateTime<chrono::Utc>> = r.get("finished_at");
+        let attempts: i32 = r.get("attempts");
+        let last_error_code: Option<String> = r.get("last_error_code");
+
+        let status_str = if delivered_at.is_some() {
+            "delivered"
+        } else if finished_at.is_some() {
+            "failed"
+        } else {
+            "pending"
+        };
+
+        json!({
+            "id": id.to_string(),
+            "kind": kind,
+            "userId": user_id,
+            "email": email,
+            "emailVerified": email_verified,
+            "createdAt": created_at.to_rfc3339(),
+            "deliveredAt": delivered_at.map(|t| t.to_rfc3339()),
+            "finishedAt": finished_at.map(|t| t.to_rfc3339()),
+            "attempts": attempts,
+            "lastErrorCode": last_error_code,
+            "status": status_str,
+        })
+    }).collect();
+
+    Ok(json!({
+        "items": items,
+        "total": count_row,
+        "offset": offset,
+        "limit": limit,
+        "stats": stats,
+    }))
+}
+
 pub async fn console(
     state: &AppState,
     headers: &HeaderMap,
@@ -326,6 +449,31 @@ pub async fn console(
     let actor = actor(state, headers).await?;
     let op = data["op"].as_str().unwrap_or_default().to_owned();
     match op.as_str() {
+        "iosWaitlist" => crate::waitlist::list(state, &data).await,
+        "deleteIosWaitlist" => {
+            let id = data["id"].as_str().and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| ApiError::invalid("รหัสรายการไม่ถูกต้อง"))?;
+            let mut tx = state.db.begin().await?;
+            sqlx::query("DELETE FROM ios_waitlist WHERE id=$1").bind(id).execute(&mut *tx).await?;
+            audit(&mut tx, &actor.uid, "deleteIosWaitlist", Some(&id.to_string()), json!({})).await?;
+            tx.commit().await?;
+            Ok(json!({"success":true}))
+        }
+        "emailLogs" => email_logs(state, &data).await,
+        "resendVerificationEmail" => {
+            let user_id = data["userId"].as_str().ok_or_else(|| ApiError::invalid("ระบุรหัสผู้ใช้"))?;
+            let mut tx = state.db.begin().await?;
+            let row = sqlx::query("SELECT id AS user_id,email,email_verified,role FROM accounts WHERE id=$1 AND deleted_at IS NULL")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| ApiError::invalid("ไม่พบบัญชีผู้ใช้ หรือบัญชีถูกลบแล้ว"))?;
+            let target_user = auth::principal(&row)?;
+            auth::enqueue_challenge(&mut tx, &target_user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+            audit(&mut tx, &actor.uid, "resendVerificationEmail", Some(user_id), json!({"email": target_user.email})).await?;
+            tx.commit().await?;
+            Ok(json!({"success": true, "email": target_user.email}))
+        }
         "overview" => {
             let mut counts = Vec::new();
             for status in ["pending", "reviewing", "resolved", "dismissed"] {
@@ -481,7 +629,7 @@ pub async fn console(
         }
         "users" => {
             let after = data["cursor"].as_str().unwrap_or_default();
-            let rows = sqlx::query("SELECT a.id,a.email,a.email_verified,a.suspended,a.role,a.deleted_at IS NOT NULL AS deleted,COALESCE(p.raw,'{}') AS raw,p.face_verified,(extract(epoch FROM a.created_at)*1000)::bigint AS created_ms,(extract(epoch FROM a.last_sign_in_at)*1000)::bigint AS signed_ms FROM accounts a LEFT JOIN profiles p ON p.user_id=a.id WHERE a.id>$1 ORDER BY a.id LIMIT 100")
+            let rows = sqlx::query("SELECT a.id,a.email,a.email_verified,a.suspended,a.role,a.deleted_at IS NOT NULL AS deleted,COALESCE(p.raw,'{}') AS raw,p.face_verified,p.user_id IS NOT NULL AS profile_exists,(extract(epoch FROM a.created_at)*1000)::bigint AS created_ms,(extract(epoch FROM a.last_sign_in_at)*1000)::bigint AS signed_ms FROM accounts a LEFT JOIN profiles p ON p.user_id=a.id WHERE a.id>$1 ORDER BY a.id LIMIT 100")
                 .bind(after).fetch_all(&state.db).await?;
             let cursor = (rows.len() == 100)
                 .then(|| rows.last().map(|r| r.get::<String, _>("id")))
@@ -490,31 +638,66 @@ pub async fn console(
                 json!({"rows": rows.iter().map(|r| { let raw: Value = r.get("raw"); json!({
                 "uid": r.get::<String,_>("id"), "email": r.get::<String,_>("email"), "emailVerified": r.get::<bool,_>("email_verified"),
                 "disabled": r.get::<bool,_>("suspended") || r.get::<bool,_>("deleted"), "isAdmin": r.get::<String,_>("role")=="admin",
-                "name": raw["name"].as_str().unwrap_or_default(), "avatarUrl": raw["avatarUri"].as_str().unwrap_or_default(),
+                "name": raw["name"].as_str().unwrap_or_default(), "nickname": raw["nickname"].as_str().unwrap_or_default(),
+                "faculty": raw["faculty"].as_str().unwrap_or_default(), "studentId": raw["studentId"].as_str().unwrap_or_default(),
+                "year": raw["year"].as_str().unwrap_or_default(), "campus": raw["campus"].as_str().unwrap_or_default(),
+                "avatarUrl": raw["avatarUri"].as_str().unwrap_or_default(), "profileExists": r.get::<bool,_>("profile_exists"),
                 "isFaceVerified": r.get::<Option<bool>,_>("face_verified").unwrap_or(false),
+                "faceMatchScore": raw["faceMatchScore"].as_i64(),
                 "createdAt": iso(r.get("created_ms")), "lastSignIn": iso(r.get("signed_ms"))})}).collect::<Vec<_>>(), "cursor": cursor}),
             )
         }
+        "updateUserAcademic" => {
+            let uid = id(&data["uid"])?;
+            let student_id = data["studentId"].as_str().unwrap_or_default().trim().to_owned();
+            let faculty = data["faculty"].as_str().unwrap_or_default().trim().to_owned();
+            let year = data["year"].as_str().unwrap_or_default().trim().to_owned();
+            let campus = data["campus"].as_str().unwrap_or_default().trim().to_owned();
+            let mut tx = state.db.begin().await?;
+            let patch = json!({
+                "studentId": student_id,
+                "faculty": faculty,
+                "year": year,
+                "campus": campus,
+            });
+            sqlx::query(
+                "INSERT INTO profiles(user_id, raw, updated_at) VALUES($1, $2, now())
+                 ON CONFLICT (user_id) DO UPDATE SET raw = COALESCE(profiles.raw, '{}'::jsonb) || $2, revision = profiles.revision + 1, updated_at = now()",
+            )
+            .bind(&uid)
+            .bind(&patch)
+            .execute(&mut *tx)
+            .await?;
+            audit(&mut tx, &actor.uid, "updateUserAcademic", Some(&uid), patch.clone()).await?;
+            events::publish_one(&mut tx, &uid, "profile", Some(&uid)).await?;
+            tx.commit().await?;
+            Ok(json!({"success": true, "uid": uid}))
+        }
         "user" => {
-            let term = data["query"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            if term.is_empty() || term.len() > 254 {
+            let raw_term = data["query"].as_str().unwrap_or_default().trim();
+            let term = raw_term.to_ascii_lowercase();
+            if raw_term.is_empty() || raw_term.len() > 254 {
                 return Err(ApiError::invalid("กรุณาระบุอีเมลหรือ UID"));
             }
-            let uid: String =
-                sqlx::query_scalar("SELECT id FROM accounts WHERE email=$1 OR id=$1 LIMIT 1")
-                    .bind(&term)
-                    .fetch_optional(&state.db)
-                    .await?
-                    .ok_or_else(|| ApiError::new("not-found", "ไม่พบบัญชี"))?;
-            let row = sqlx::query("SELECT a.email,a.email_verified,a.suspended,a.role,a.google_subject IS NOT NULL AS google,a.password_hash IS NOT NULL OR a.legacy_password AS password,
+            let uid: String = sqlx::query_scalar(
+                "SELECT id FROM accounts WHERE lower(email)=$1 OR id=$2 OR lower(id)=$1 LIMIT 1",
+            )
+            .bind(&term)
+            .bind(raw_term)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::new("not-found", "ไม่พบบัญชี"))?;
+            let row = sqlx::query(
+                "SELECT a.email,a.email_verified,a.suspended,a.role,a.google_subject IS NOT NULL AS google,a.password_hash IS NOT NULL OR a.legacy_password AS password,
                     (extract(epoch FROM a.created_at)*1000)::bigint AS created_ms,(extract(epoch FROM a.last_sign_in_at)*1000)::bigint AS signed_ms,
-                    p.raw,p.face_verified,p.visibility,e.record FROM accounts a JOIN profiles p ON p.user_id=a.id LEFT JOIN entitlements e ON e.user_id=a.id WHERE a.id=$1")
-                .bind(&uid).fetch_one(&state.db).await?;
+                    COALESCE(p.raw,'{}'::jsonb) AS raw,COALESCE(p.face_verified,false) AS face_verified,COALESCE(p.visibility,'public') AS visibility,p.user_id IS NOT NULL AS profile_exists,e.record
+                 FROM accounts a LEFT JOIN profiles p ON p.user_id=a.id LEFT JOIN entitlements e ON e.user_id=a.id WHERE a.id=$1",
+            )
+            .bind(&uid)
+            .fetch_one(&state.db)
+            .await?;
             let raw: Value = row.get("raw");
+            let profile_exists: bool = row.get("profile_exists");
             let audits = sqlx::query("SELECT id::text AS id,actor_id,action,details,(extract(epoch FROM created_at)*1000)::bigint AS ms FROM admin_audit WHERE target_id=$1 ORDER BY created_at DESC LIMIT 25")
                 .bind(&uid).fetch_all(&state.db).await?;
             let mut providers = Vec::new();
@@ -531,9 +714,10 @@ pub async fn console(
                 "isAdmin": row.get::<String,_>("role")=="admin", "isSuperAdmin": is_super_admin(&email, true),
                 "createdAt": iso(row.get("created_ms")), "lastSignIn": iso(row.get("signed_ms")),
                 "name": raw["name"], "nickname": raw["nickname"], "avatarUrl": raw["avatarUri"], "avatarRevision": raw["avatarRevision"],
-                "providers": providers, "profile": raw, "profileExists": true, "publicProfileExists": true,
+                "providers": providers, "profile": raw, "profileExists": profile_exists, "publicProfileExists": profile_exists,
                 "isFaceVerified": row.get::<bool,_>("face_verified"),
                 "faceVerificationStatus": if row.get::<bool,_>("face_verified") {"verified"} else {"unverified"},
+                "faceMatchScore": raw["faceMatchScore"].as_i64(),
                 "auditLogs": audits.iter().map(|a| json!({"id":a.get::<String,_>("id"),"actor":a.get::<String,_>("actor_id"),"action":a.get::<String,_>("action"),"details":a.get::<Value,_>("details"),"createdAt":iso(a.get("ms"))})).collect::<Vec<_>>(),
                 "faceSessions": [], "membership": record.unwrap_or(json!({})), "visibility": {"mode": row.get::<String,_>("visibility")},
                 "stats": {
@@ -608,9 +792,40 @@ pub async fn console(
             let verified = data["isVerified"]
                 .as_bool()
                 .ok_or_else(|| ApiError::invalid("ต้องระบุค่าการยืนยันใบหน้า (true/false)"))?;
+            let score = data["score"].as_i64().unwrap_or(100);
             let mut tx = state.db.begin().await?;
             if verified {
-                sqlx::query("UPDATE profiles SET face_verified=true,revision=revision+1,updated_at=now() WHERE user_id=$1").bind(&uid).execute(&mut *tx).await?;
+                sqlx::query(
+                    "INSERT INTO profiles(user_id, raw, face_verified, discoverable, is_new, revision, updated_at)
+                     VALUES ($1, jsonb_build_object('isFaceVerified', true, 'faceVerificationStatus', 'verified', 'faceMatchScore', $2), true, true, false, 1, now())
+                     ON CONFLICT (user_id) DO UPDATE SET
+                       face_verified = true,
+                       discoverable = true,
+                       is_new = false,
+                       raw = COALESCE(profiles.raw, '{}'::jsonb) || jsonb_build_object('isFaceVerified', true, 'faceVerificationStatus', 'verified', 'faceMatchScore', $2),
+                       revision = profiles.revision + 1,
+                       updated_at = now()",
+                )
+                .bind(&uid)
+                .bind(score)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    "INSERT INTO user_photo_verifications(user_id, status, method, policy_version, verified_at, revoked_at, revoke_reason, updated_at)
+                     VALUES ($1, 'VERIFIED', 'HUMAN_REVIEW', 'ADMIN_MANUAL', now(), NULL, NULL, now())
+                     ON CONFLICT (user_id) DO UPDATE SET
+                       status = 'VERIFIED',
+                       method = 'HUMAN_REVIEW',
+                       policy_version = 'ADMIN_MANUAL',
+                       verified_at = COALESCE(user_photo_verifications.verified_at, now()),
+                       revoked_at = NULL,
+                       revoke_reason = NULL,
+                       updated_at = now()",
+                )
+                .bind(&uid)
+                .execute(&mut *tx)
+                .await?;
             } else {
                 crate::identity::revoke_in(
                     &mut tx,
@@ -619,6 +834,12 @@ pub async fn console(
                     ("admin", Some(&actor.uid)),
                 )
                 .await?;
+                sqlx::query(
+                    "UPDATE profiles SET raw = COALESCE(raw, '{}'::jsonb) || jsonb_build_object('isFaceVerified', false, 'faceVerificationStatus', 'unverified', 'faceMatchScore', null), revision = revision + 1, updated_at = now() WHERE user_id = $1"
+                )
+                .bind(&uid)
+                .execute(&mut *tx)
+                .await?;
             }
             notify::sync_face_inbox(&mut tx, &uid).await?;
             audit(
@@ -626,14 +847,37 @@ pub async fn console(
                 &actor.uid,
                 "setFaceVerification",
                 Some(&uid),
-                json!({"after":{"isFaceVerified":verified},"note":note(&data)}),
+                json!({"after":{"isFaceVerified":verified, "faceMatchScore": if verified { Some(score) } else { None }},"note":note(&data)}),
             )
             .await?;
             events::publish_one(&mut tx, &uid, "profile", Some(&uid)).await?;
             tx.commit().await?;
             Ok(
-                json!({"success":true,"uid":uid,"isFaceVerified":verified,"faceMatchScore":Value::Null}),
+                json!({"success":true,"uid":uid,"isFaceVerified":verified,"faceMatchScore": if verified { json!(score) } else { json!(null) }}),
             )
+        }
+        "setEmailVerification" => {
+            let uid = id(&data["uid"])?;
+            let verified = data["isVerified"]
+                .as_bool()
+                .ok_or_else(|| ApiError::invalid("ต้องระบุค่าการยืนยันอีเมล (true/false)"))?;
+            let mut tx = state.db.begin().await?;
+            sqlx::query("UPDATE accounts SET email_verified=$2 WHERE id=$1")
+                .bind(&uid)
+                .bind(verified)
+                .execute(&mut *tx)
+                .await?;
+            audit(
+                &mut tx,
+                &actor.uid,
+                "setEmailVerification",
+                Some(&uid),
+                json!({"after":{"emailVerified":verified},"note":note(&data)}),
+            )
+            .await?;
+            events::publish_one(&mut tx, &uid, "account", None).await?;
+            tx.commit().await?;
+            Ok(json!({"success":true,"uid":uid,"emailVerified":verified}))
         }
         "switchMyRole" => switch_mode(state, headers, data).await,
         "audit" => {
@@ -651,8 +895,110 @@ pub async fn console(
             )
         }
         "spots" => {
-            let spots = crate::social::spots(state, headers, json!({})).await?;
+            let spots = crate::social::all_spots(state).await?;
             Ok(json!({"rows": spots["spots"]}))
+        }
+        "createSpot" => {
+            let spot = if let Some(s) = data["id"].as_str().filter(|s| !s.trim().is_empty()) {
+                id(&json!(s.trim().to_ascii_lowercase()))?
+            } else {
+                format!("spot-{}", Utc::now().timestamp_millis())
+            };
+            let name = data["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() {
+                return Err(ApiError::invalid("กรุณาระบุชื่อสถานที่"));
+            }
+            let mut spot_data = Map::new();
+            spot_data.insert("name".into(), json!(name));
+            for (key, max) in [
+                ("description", 2000),
+                ("category", 50),
+                ("categoryLabel", 50),
+                ("group", 100),
+                ("emoji", 10),
+                ("rating", 10),
+                ("busyTime", 100),
+                ("campusId", 80),
+                ("campusName", 160),
+                ("universityId", 80),
+                ("universityName", 200),
+                ("region", 50),
+                ("province", 100),
+            ] {
+                let val = data[key].as_str().unwrap_or("").trim();
+                let val: String = val.chars().take(max).collect();
+                spot_data.insert(key.into(), json!(val));
+            }
+            for key in ["latitude", "longitude"] {
+                let default_val = if key == "latitude" { 7.0086 } else { 100.4984 };
+                let val = data[key]
+                    .as_f64()
+                    .or_else(|| data[key].as_str().and_then(|s| s.parse::<f64>().ok()))
+                    .unwrap_or(default_val);
+                spot_data.insert(key.into(), json!(val));
+            }
+            if let Some(photo) = data["placePhoto"].as_object() {
+                let url = photo.get("url").and_then(Value::as_str).unwrap_or_default().trim();
+                let thumb = photo.get("thumbnailUrl").and_then(Value::as_str).unwrap_or(url).trim();
+                if url.starts_with("https://") && url.len() <= 2048 {
+                    spot_data.insert("placePhoto".into(), json!({
+                        "spotId": spot,
+                        "url": url,
+                        "thumbnailUrl": thumb,
+                        "credit": photo.get("credit").and_then(Value::as_str).unwrap_or("CampusMate"),
+                        "sourceUrl": photo.get("sourceUrl").and_then(Value::as_str).unwrap_or("https://getcampusmate.app"),
+                        "license": photo.get("license").and_then(Value::as_str).unwrap_or("owned"),
+                        "modifications": "Created via Admin Console",
+                        "revision": Uuid::new_v4().simple().to_string()
+                    }));
+                }
+            }
+            let mut tx = state.db.begin().await?;
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM spots WHERE id=$1)")
+                .bind(&spot)
+                .fetch_one(&mut *tx)
+                .await?;
+            if exists {
+                return Err(ApiError::new("already-exists", "มีสถานที่รหัสนี้อยู่ในระบบแล้ว"));
+            }
+            sqlx::query("INSERT INTO spots (id, data, updated_at) VALUES ($1, $2, now())")
+                .bind(&spot)
+                .bind(Value::Object(spot_data.clone()))
+                .execute(&mut *tx)
+                .await?;
+            audit(
+                &mut tx,
+                &actor.uid,
+                "createSpot",
+                Some(&spot),
+                json!({"after": spot_data}),
+            ).await?;
+            tx.commit().await?;
+            let mut spot_json = Value::Object(spot_data);
+            spot_json["id"] = json!(spot);
+            Ok(json!({"success": true, "spot": spot_json}))
+        }
+        "deleteSpot" => {
+            let spot = id(&data["id"])?;
+            let mut tx = state.db.begin().await?;
+            let before: Option<Value> = sqlx::query_scalar("SELECT data FROM spots WHERE id=$1 FOR UPDATE")
+                .bind(&spot)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let before = before.ok_or_else(|| ApiError::new("not-found", "ไม่พบสถานที่ที่ต้องการลบ"))?;
+            sqlx::query("DELETE FROM spots WHERE id=$1")
+                .bind(&spot)
+                .execute(&mut *tx)
+                .await?;
+            audit(
+                &mut tx,
+                &actor.uid,
+                "deleteSpot",
+                Some(&spot),
+                json!({"before": before}),
+            ).await?;
+            tx.commit().await?;
+            Ok(json!({"success": true, "deletedId": spot}))
         }
         "saveSpot" => {
             let spot = id(&data["id"])?;
@@ -666,6 +1012,12 @@ pub async fn console(
                 ("emoji", 10),
                 ("rating", 10),
                 ("busyTime", 100),
+                ("campusId", 80),
+                ("campusName", 160),
+                ("universityId", 80),
+                ("universityName", 200),
+                ("region", 50),
+                ("province", 100),
             ] {
                 if let Some(value) = data[key].as_str() {
                     let value: String = value.trim().chars().take(max).collect();
@@ -675,10 +1027,15 @@ pub async fn console(
                 }
             }
             for key in ["latitude", "longitude"] {
-                if let Some(value) = data[key].as_f64().filter(|v| v.is_finite()) {
+                if let Some(value) = data[key]
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .or_else(|| data[key].as_str().and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite()))
+                {
                     patch.insert(key.into(), json!(value));
                 }
             }
+            let remove_photo = data["removePhoto"].as_bool().unwrap_or(false) || data["placePhoto"].is_null();
             if let Some(photo) = data["placePhoto"].as_object() {
                 let url = photo
                     .get("url")
@@ -709,12 +1066,25 @@ pub async fn console(
                 .bind(&spot)
                 .fetch_optional(&mut *tx)
                 .await?
-                .ok_or_else(|| ApiError::new("not-found", "ไม่พบสถานที่"))?;
+                .unwrap_or_else(|| json!({}));
+            let mut new_data = before.clone();
+            if remove_photo {
+                if let Some(obj) = new_data.as_object_mut() {
+                    obj.remove("placePhoto");
+                }
+            }
+            if let Some(obj) = new_data.as_object_mut() {
+                for (k, v) in patch.clone() {
+                    obj.insert(k, v);
+                }
+            }
             let updated: Value = sqlx::query_scalar(
-                "UPDATE spots SET data=data||$2,updated_at=now() WHERE id=$1 RETURNING data",
+                "INSERT INTO spots (id, data, updated_at) VALUES ($1, $2, now())
+                 ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()
+                 RETURNING data",
             )
             .bind(&spot)
-            .bind(Value::Object(patch.clone()))
+            .bind(&new_data)
             .fetch_one(&mut *tx)
             .await?;
             audit(
@@ -722,7 +1092,7 @@ pub async fn console(
                 &actor.uid,
                 "saveSpot",
                 Some(&spot),
-                json!({"before":before,"after":patch}),
+                json!({"before":before,"after":patch,"removedPhoto":remove_photo}),
             )
             .await?;
             tx.commit().await?;
@@ -987,12 +1357,136 @@ pub async fn console(
             "failed-precondition",
             "การลบบัญชีต้องให้เจ้าของยืนยันด้วยรหัสจากอีเมล หรือระงับบัญชีแทน",
         )),
-        "emailHealth" | "sendEmail" => Err(ApiError::new(
-            "unimplemented",
-            "ส่งอีเมลจากระบบงานอีเมลแยก (email-worker)",
-        )),
+        "emailHealth" => email_health(state).await,
+        "sendEmail" => send_email(state, &actor, &data).await,
         _ => Err(ApiError::invalid("คำสั่งไม่รองรับ")),
     }
+}
+
+const MAIL_SENDER: &str = "noreply@getcampusmate.app";
+
+/// Health of the mail queue. The API holds no SMTP secrets: the separate mail
+/// worker sends, so a queued email that waits too long means it has stopped.
+async fn email_health(state: &AppState) -> Result<Value, ApiError> {
+    let row = sqlx::query(
+        "SELECT count(*) FILTER (WHERE finished_at IS NULL) AS pending,
+                coalesce(extract(epoch FROM now()-min(created_at) FILTER (WHERE finished_at IS NULL)),0)::bigint AS oldest,
+                count(*) FILTER (WHERE delivered_at > now()-interval '24 hours') AS delivered,
+                count(*) FILTER (WHERE finished_at > now()-interval '24 hours' AND delivered_at IS NULL) AS failed,
+                (extract(epoch FROM max(delivered_at))*1000)::bigint AS last_ms
+         FROM outbox WHERE created_at > now()-interval '7 days'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let pending: i64 = row.get("pending");
+    let oldest: i64 = row.get("oldest");
+    if pending > 0 && oldest > 15 * 60 {
+        return Err(ApiError::new(
+            "unavailable",
+            format!("ระบบส่งอีเมลค้าง: มี {pending} ฉบับรอส่งนานกว่า {} นาที", oldest / 60),
+        ));
+    }
+    Ok(json!({
+        "sender": MAIL_SENDER,
+        "pending": pending,
+        "deliveredLast24h": row.get::<i64, _>("delivered"),
+        "failedLast24h": row.get::<i64, _>("failed"),
+        "lastDeliveredAt": iso(row.get("last_ms")),
+    }))
+}
+
+/// Queues an account email for the mail worker on an admin's behalf, the
+/// same way the app does. `requestId` makes a repeated click queue one email.
+async fn send_email(state: &AppState, actor: &Actor, data: &Value) -> Result<Value, ApiError> {
+    let uid = id(&data["uid"])?;
+    let kind = data["kind"].as_str().unwrap_or_default();
+    let request_id = data["requestId"].as_str().filter(|v| !v.is_empty() && v.len() <= 100);
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query("SELECT id AS user_id,email,email_verified,role FROM accounts WHERE id=$1 AND NOT suspended AND deleted_at IS NULL FOR UPDATE")
+        .bind(&uid)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::invalid("ไม่พบบัญชีที่ใช้งานได้ หรือบัญชีถูกระงับ"))?;
+    let user = auth::principal(&row)?;
+    if let Some(request_id) = request_id {
+        let earlier: Option<String> = sqlx::query_scalar("SELECT details->>'to' FROM admin_audit WHERE action='sendEmail' AND target_id=$1 AND details->>'requestId'=$2 LIMIT 1")
+            .bind(&uid)
+            .bind(request_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(to) = earlier {
+            return Ok(json!({"to": to, "kind": kind, "queued": true, "sender": MAIL_SENDER}));
+        }
+    }
+    let outbox_kind = match kind {
+        "verification" => "verify_email",
+        "passwordReset" => "reset_password",
+        "campusChange" => "change_email",
+        "googleNotice" => {
+            return Err(ApiError::new(
+                "failed-precondition",
+                "ยังไม่มีอีเมลแนะนำการเข้าสู่ระบบด้วย Google ส่งลิงก์รีเซ็ตรหัสผ่านแทนเพื่อให้ตั้งรหัสผ่านได้",
+            ))
+        }
+        _ => return Err(ApiError::invalid("ประเภทอีเมลไม่ถูกต้อง")),
+    };
+    if kind == "verification" && user.email_verified {
+        return Err(ApiError::new("failed-precondition", "บัญชีนี้ยืนยันอีเมลแล้ว"));
+    }
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox WHERE user_id=$1 AND kind=$2 AND created_at>now()-interval '60 seconds')")
+        .bind(&uid)
+        .bind(outbox_kind)
+        .fetch_one(&mut *tx)
+        .await?;
+    if recent {
+        return Err(ApiError::new("resource-exhausted", "เพิ่งส่งอีเมลประเภทนี้ไป กรุณารอ 1 นาทีแล้วลองใหม่"));
+    }
+    let to = match kind {
+        "verification" => {
+            auth::enqueue_challenge(&mut tx, &user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+            user.email.clone()
+        }
+        "passwordReset" => {
+            auth::enqueue_challenge(&mut tx, &user, "reset_password", 60.0 * 60.0).await?;
+            user.email.clone()
+        }
+        _ => {
+            // Resends the pending university-address change with a fresh link.
+            let new_email: String = sqlx::query_scalar("SELECT new_email FROM auth_challenges WHERE user_id=$1 AND kind='change_email' AND new_email IS NOT NULL ORDER BY expires_at DESC LIMIT 1")
+                .bind(&uid)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| ApiError::new("failed-precondition", "บัญชีนี้ไม่มีคำขอเปลี่ยนอีเมลมหาวิทยาลัย"))?;
+            let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE email=$1 AND id<>$2)")
+                .bind(&new_email)
+                .bind(&uid)
+                .fetch_one(&mut *tx)
+                .await?;
+            if taken {
+                return Err(ApiError::new("already-exists", "อีเมลใหม่นี้ถูกใช้กับบัญชีอื่นแล้ว"));
+            }
+            let token = auth::new_token()?;
+            sqlx::query("UPDATE auth_challenges SET used_at=now() WHERE user_id=$1 AND kind='change_email' AND used_at IS NULL")
+                .bind(&uid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO auth_challenges(user_id,kind,token_hash,expires_at,new_email) VALUES($1,'change_email',$2,now()+interval '24 hours',$3)")
+                .bind(&uid)
+                .bind(auth::token_hash(&token)?)
+                .bind(&new_email)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO outbox(kind,user_id,payload) VALUES('change_email',$1,$2)")
+                .bind(&uid)
+                .bind(json!({"email": new_email, "token": token}))
+                .execute(&mut *tx)
+                .await?;
+            new_email
+        }
+    };
+    audit(&mut tx, &actor.uid, "sendEmail", Some(uid.as_str()), json!({"kind": kind, "to": to, "requestId": request_id})).await?;
+    tx.commit().await?;
+    Ok(json!({"to": to, "kind": kind, "queued": true, "sender": MAIL_SENDER}))
 }
 
 /// Admin announcements: preview counts recipients; send enqueues one inbox

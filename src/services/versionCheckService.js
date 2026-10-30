@@ -2,7 +2,7 @@ import { Platform, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import * as Application from 'expo-application';
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { requireFirebase } from './dbService';
 import { evaluateVersionPolicy } from '../utils/versionUpdatePolicy';
@@ -88,16 +88,26 @@ export function getCurrentAppBuild() {
 
 /**
  * ดึงการตั้งค่าเวอร์ชันล่าสุดจาก Firestore collection app_config/version
+ * @param {boolean} forceRefresh บังคับดึงข้อมูลสดจากเซิร์ฟเวอร์โดยตรง ไม่ใช้แคช
  */
-export async function fetchRemoteVersionConfig() {
+export async function fetchRemoteVersionConfig({ forceRefresh = false } = {}) {
   if (RUST_BACKEND) {
     try { return (await publicRpc('getAppConfig', { id: 'version' }))?.config || null; } catch { return null; }
   }
   try {
     const { db } = requireFirebase();
     const configDocRef = doc(db, 'app_config', 'version');
-    const snapshot = await getDoc(configDocRef);
-    if (!snapshot.exists()) {
+    let snapshot;
+    if (forceRefresh) {
+      try {
+        snapshot = await getDocFromServer(configDocRef);
+      } catch {
+        snapshot = await getDoc(configDocRef);
+      }
+    } else {
+      snapshot = await getDoc(configDocRef);
+    }
+    if (!snapshot || !snapshot.exists()) {
       return null;
     }
     return snapshot.data();
@@ -141,9 +151,10 @@ async function evaluateUpdateFromConfig(config, { ignoreSnooze = false } = {}) {
 /**
  * ตรวจสอบว่าเวอร์ชันปัจจุบันต้องอัปเดตหรือไม่
  * @param {boolean} ignoreSnooze ข้ามการตรวจ snooze หรือไม่ (เช่น กรณีกดเช็คแบบ manual)
+ * @param {boolean} forceRefresh บังคับดึงข้อมูลสดจากเซิร์ฟเวอร์โดยตรง (ดึงล่าสุดเสมอ)
  */
-export async function checkAppUpdate({ ignoreSnooze = false } = {}) {
-  const config = await fetchRemoteVersionConfig();
+export async function checkAppUpdate({ ignoreSnooze = false, forceRefresh = false } = {}) {
+  const config = await fetchRemoteVersionConfig({ forceRefresh });
   return evaluateUpdateFromConfig(config, { ignoreSnooze });
 }
 
@@ -229,9 +240,27 @@ export async function snoozeUpdate(updateKey) {
 }
 
 /**
- * เปิดหน้า Google Play Store (หรือ App Store บน iOS)
+ * ล้างแคชเว็บและรีโหลดเพื่อดึงสคริปต์/แอสเซตเวอร์ชันล่าสุด (บนเว็บ)
+ */
+export async function forceReloadWeb() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  try {
+    if ('caches' in window) {
+      const names = await window.caches.keys();
+      await Promise.all(names.map((name) => window.caches.delete(name)));
+    }
+  } catch {}
+  window.location.reload(true);
+}
+
+/**
+ * เปิดหน้า Google Play Store (หรือ App Store บน iOS) หรือรีโหลดหน้าเว็บเวอร์ชันล่าสุดบน Web
  */
 export async function openAppStore(customUrl, webFallbackUrl) {
+  if (Platform.OS === 'web') {
+    await forceReloadWeb();
+    return;
+  }
   const isAndroid = Platform.OS === 'android';
   const targetMarketUrl = customUrl || (isAndroid ? DEFAULT_MARKET_URL : '');
   const targetWebUrl = webFallbackUrl || (isAndroid ? DEFAULT_WEB_URL : customUrl);

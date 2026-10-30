@@ -303,6 +303,54 @@ export function buildGoogleSignInNoticeEmail() {
   return { subject, text, html };
 }
 
+export function buildIosWaitlistConfirmationEmail({
+  email,
+  universityName = 'มหาวิทยาลัยสงขลานครินทร์ (ม.อ.)',
+  waitlistUrl = 'https://getcampusmate.app',
+}) {
+  const safeUrl = String(waitlistUrl || 'https://getcampusmate.app').trim();
+  const subject = 'ยืนยันการลงทะเบียนรอเปิดตัว CampusMate บน iOS 📱';
+  const text = [
+    'สวัสดี',
+    '',
+    `เราได้รับคำขอลงทะเบียนรับสิทธิ์ล่วงหน้าและรับการแจ้งเตือนเปิดตัว CampusMate บน iOS สำหรับ ${email} (${universityName}) เรียบร้อยแล้ว`,
+    '',
+    'สิทธิประโยชน์ที่คุณจะได้รับ:',
+    '- สิทธิ์เข้าใช้งานตั้งแต่วันแรกที่เปิดให้ดาวน์โหลดบน App Store และ TestFlight',
+    '- ได้รับตรายืนยันตัวตนนศ. ทันทีเมื่อเข้าสู่ระบบ',
+    '- สิทธิ์เชื่อมต่อเพื่อนร่วมสถาบันและคอมมูนิตี้ในแคมปัสก่อนใคร',
+    '',
+    `ติดตามความคืบหน้าได้ที่: ${safeUrl}`,
+    '',
+    'หากคุณไม่ได้เป็นผู้ลงทะเบียน สามารถละเว้นข้อความนี้ได้',
+    '',
+    'ทีมงาน CampusMate',
+    DEFAULT_FROM_ADDRESS,
+  ].join('\n');
+  const html = buildFormalEmailHtml({
+    preheader: 'ลงทะเบียนรอรับสิทธิ์ใช้งาน CampusMate สำหรับ iOS เรียบร้อยแล้ว',
+    eyebrow: 'ลงทะเบียนล่วงหน้าสำเร็จ',
+    title: 'คุณอยู่ในคิวเปิดตัวบน iOS แล้ว!',
+    bodyHtml: [
+      '<p style="margin:0 0 12px">สวัสดีนักศึกษา</p>',
+      `<p style="margin:0 0 14px">เราบันทึกข้อมูลการลงทะเบียนรับสิทธิ์ล่วงหน้าของอีเมล <strong style="color:#10203a">${escapeHtml(email)}</strong> (${escapeHtml(universityName)}) สำหรับเวอร์ชัน <strong>iOS (iPhone &amp; iPad)</strong> เรียบร้อยแล้ว</p>`,
+      '<div style="margin:0 0 16px;padding:14px 16px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0">',
+      '<div style="font-weight:700;color:#10203a;margin-bottom:8px;font-size:13px">สิทธิประโยชน์สำหรับผู้ลงทะเบียนล่วงหน้า:</div>',
+      '<ul style="margin:0;padding-left:18px;color:#475569;font-size:13px;line-height:1.7">',
+      '<li>รับการแจ้งเตือนทางอีเมลทันทีที่เปิดให้ดาวน์โหลดบน App Store &amp; TestFlight</li>',
+      '<li>สิทธิ์รับตรายืนยันสถานะนักศึกษา (Verified Student Badge)</li>',
+      '<li>เชื่อมต่อคอมมูนิตี้และเพื่อนร่วมสถาบันได้ทันทีก่อนใคร</li>',
+      '</ul>',
+      '</div>',
+      '<p style="margin:0">ทีมงานกำลังเร่งพัฒนาและทดสอบความพร้อมเพื่อให้ผู้ใช้ทุกคนได้รับประสบการณ์ที่ดีที่สุด</p>',
+    ].join(''),
+    actionLabel: 'ดูความคืบหน้าบนเว็บไซต์',
+    actionUrl: safeUrl,
+    securityNote: 'อีเมลนี้ส่งถึงคุณเนื่องจากมีการลงทะเบียนล่วงหน้าบนเว็บไซต์ getcampusmate.app หากคุณไม่ได้เป็นผู้ดำเนินการ สามารถละเว้นอีเมลฉบับนี้ได้',
+  });
+  return { subject, text, html };
+}
+
 export function buildPasswordResetEmail({ resetUrl }) {
   const safeUrl = String(resetUrl || '').trim();
   const subject = 'ตั้งรหัสผ่าน CampusMate ใหม่';

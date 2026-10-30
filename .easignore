@@ -56,3 +56,15 @@ android/build/
 .idea/
 .vscode/
 tmp/
+# Local unpacked packages, extracted APKs and design/tool caches are not app sources.
+.pnpm-livekit-sdk58-patch/
+temp_assets_all/
+temp_base/
+temp_update_apk/
+native-spikes/
+.claude/
+.cursor/
+.firebase/
+.qa/
+.stitch/
+.wrangler/

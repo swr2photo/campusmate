@@ -74,6 +74,7 @@ export function planForRecord(record, now = Date.now()) {
 // Matching preferences that only CampusMate Plus may use
 // ("ตัวกรองคณะ ชั้นปี เวลาและจังหวะกิจกรรม").
 export const FREE_MATCHING_DEFAULTS = Object.freeze({
+  university: 'own',
   faculty: 'all',
   sameFacultyOnly: false,
   years: [],

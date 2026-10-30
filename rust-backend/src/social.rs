@@ -573,13 +573,53 @@ pub async fn report(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
     Ok(json!({"success":true,"reportId":id}))
 }
 
-pub async fn spots(state: &AppState, _: &HeaderMap, _: Value) -> Result<Value, ApiError> {
-    let rows = sqlx::query("SELECT id,data FROM spots ORDER BY id LIMIT 1000")
-        .fetch_all(&state.db)
-        .await?;
+/// Places on the caller's own campus only (see `campus`), with that campus
+/// and the other campuses of their institution for the picker.
+pub async fn spots(state: &AppState, headers: &HeaderMap, _: Value) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let campus = crate::campus::for_user(&state.db, &user.uid, &user.email).await?;
+    let mut all = all_spots(state).await?;
+    let spots: Vec<Value> = match campus {
+        Some(campus) => all["spots"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|spot| campus.holds(spot))
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(json!({
+        "spots": spots,
+        "campus": campus.map(crate::campus::Campus::summary),
+        "campuses": crate::campus::choices(&user.email),
+    }))
+}
+
+/// Every place, for the admin console.
+pub async fn all_spots(state: &AppState) -> Result<Value, ApiError> {
+    // Count persisted uses, not client taps or hand-picked ratings. Cancelled
+    // plans are excluded; identities and private schedules never leave the API.
+    let rows = sqlx::query(
+        "WITH uses AS (
+            SELECT location->>'spotId' AS spot_id FROM parties
+            WHERE location->>'kind'='campus' AND status<>'cancelled'
+              AND created_at >= now()-interval '30 days'
+            UNION ALL
+            SELECT meetup->>'id' AS spot_id FROM appointments
+            WHERE status='active' AND created_at >= now()-interval '30 days'
+        ), counts AS (
+            SELECT spot_id,count(*)::bigint AS uses FROM uses GROUP BY spot_id
+        )
+        SELECT s.id,s.data,coalesce(c.uses,0)::bigint AS usage_count
+        FROM spots s LEFT JOIN counts c ON c.spot_id=s.id ORDER BY s.id LIMIT 1000",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(json!({"spots": rows.iter().map(|r| {
         let mut spot: Value = r.get("data");
         spot["id"] = json!(r.get::<String,_>("id"));
+        spot["usageCount30d"] = json!(r.get::<i64,_>("usage_count"));
         spot
     }).collect::<Vec<_>>()}))
 }

@@ -21,7 +21,13 @@ import FeatureIcon from './FeatureIcon';
 import { browseMusicTracks, getCachedBrowseMusicTracks, searchSpotifyTracksPage } from '../services/spotifyService';
 import { getValidAccessToken, fetchSpotifyTopTracks } from '../services/spotifyAuthService';
 import { resolvePlayablePreview } from '../services/previewAudioService';
-import { isReliablePreviewUrl, spotifyListenUrl } from '../utils/trackPlayback';
+import {
+  isReliablePreviewUrl,
+  registerActiveTrackPlayback,
+  spotifyListenUrl,
+  stopActiveTrackPlayback,
+  unregisterActiveTrackPlayback,
+} from '../utils/trackPlayback';
 import { ensureAudioPlaybackMode } from '../services/chatMediaService';
 import { scheduleIdleTask } from '../utils/scheduleIdleTask';
 import { getAlbumCardColor } from '../utils/albumArtColor';
@@ -249,6 +255,12 @@ export default function SpotifyTrackSearchSheet({
   const showTrimRef = useRef(false);
   showTrimRef.current = showTrim;
 
+  const pauseAudio = useCallback(() => {
+    try { player?.pause?.(); } catch (_) {}
+    try { ytPlayerRef.current?.pause?.(); } catch (_) {}
+    unregisterActiveTrackPlayback(pauseAudio);
+  }, [player]);
+
   const [hookStartMs, setHookStartMs] = useState(0);
   const hookStartMsRef = useRef(0);
   const hasJumpedToHookRef = useRef(false);
@@ -266,15 +278,16 @@ export default function SpotifyTrackSearchSheet({
       try { ytPlayerRef.current?.pause?.(); } catch (_) {}
       if (player) {
         try {
+          registerActiveTrackPlayback(pauseAudio);
           await player.seekTo(0);
           player.play();
         } catch (_) {}
       }
     } else {
-      // If no preview, YouTube is our main source in list mode too, so keep it playing (or start it)
+      registerActiveTrackPlayback(pauseAudio);
       ytPlayerRef.current?.play?.();
     }
-  }, [hasPreview, player]);
+  }, [hasPreview, pauseAudio, player]);
 
   const translateY = useSharedValue(700);
   const fadeAnim = useSharedValue(0);
@@ -299,15 +312,17 @@ export default function SpotifyTrackSearchSheet({
       player?.pause?.();
       ytPlayerRef.current?.pause?.();
     } catch (_) {}
+    unregisterActiveTrackPlayback(pauseAudio);
     translateY.set(withSpring(700, { duration: 300, dampingRatio: 0.8 }, (finished) => {
       if (finished) scheduleOnRN(finishClose);
       else scheduleOnRN(unlockClose);
     }));
     fadeAnim.set(withTiming(0, { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-  }, [fadeAnim, finishClose, player, translateY, unlockClose]);
+  }, [fadeAnim, finishClose, pauseAudio, player, translateY, unlockClose]);
 
   useEffect(() => {
     if (!open) return;
+    stopActiveTrackPlayback();
     isClosingRef.current = false;
     translateY.set(700);
     fadeAnim.set(0);
@@ -448,15 +463,17 @@ export default function SpotifyTrackSearchSheet({
       : (durationMs > 0 ? durationMs : 30000));
   const activeCurrentMs = showTrim && isFullSongActive ? ytCurrentMs : (hasPreview ? currentMs : ytCurrentMs);
 
-  const pauseAudio = useCallback(() => {
-    try { player?.pause?.(); } catch (_) {}
-    try { ytPlayerRef.current?.pause?.(); } catch (_) {}
-  }, [player]);
+  useEffect(() => {
+    if (playerPlaying || ytIsPlaying) {
+      registerActiveTrackPlayback(pauseAudio);
+    }
+  }, [playerPlaying, ytIsPlaying, pauseAudio]);
 
   useEffect(() => () => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     idleRef.current?.cancel?.();
-  }, []);
+    pauseAudio();
+  }, [pauseAudio]);
 
   useEffect(() => {
     if (!player) return undefined;
@@ -481,6 +498,7 @@ export default function SpotifyTrackSearchSheet({
     let cancelled = false;
     (async () => {
       try {
+        registerActiveTrackPlayback(pauseAudio);
         await ensureAudioPlaybackMode();
         if (cancelled) return;
         await player.seekTo(0);
@@ -489,7 +507,7 @@ export default function SpotifyTrackSearchSheet({
       } catch (_) {}
     })();
     return () => { cancelled = true; };
-  }, [autoPlayToken, hasPreview, player, selectedTrack?.id, showTrim, isFullSongActive, status?.isLoaded]);
+  }, [autoPlayToken, hasPreview, pauseAudio, player, selectedTrack?.id, showTrim, isFullSongActive, status?.isLoaded]);
 
   const loadBrowse = useCallback(async () => {
     const cached = getCachedBrowseMusicTracks();
@@ -691,6 +709,7 @@ export default function SpotifyTrackSearchSheet({
     if (!hasPreview || !player) return false;
     try { ytPlayerRef.current?.pause?.(); } catch (_) {}
     try {
+      registerActiveTrackPlayback(pauseAudio);
       await ensureAudioPlaybackMode();
       await player.seekTo(Math.max(0, ms) / 1000);
       player.play();
@@ -698,7 +717,7 @@ export default function SpotifyTrackSearchSheet({
     } catch (_) {
       return false;
     }
-  }, [hasPreview, player]);
+  }, [hasPreview, pauseAudio, player]);
 
   const openFullSong = useCallback(() => {
     pendingPlayMsRef.current = null;
@@ -748,13 +767,11 @@ export default function SpotifyTrackSearchSheet({
       return;
     }
     setShowTrim(false);
-    try {
-      player?.pause?.();
-      ytPlayerRef.current?.pause?.();
-    } catch (_) {}
+    pauseAudio();
+    stopActiveTrackPlayback();
     setSelectedTrack(track);
     setAutoPlayToken((value) => value + 1);
-  }, [excludeSet, openTrimForTrack, player, selectedTrack?.id]);
+  }, [excludeSet, openTrimForTrack, pauseAudio, selectedTrack?.id]);
 
   const handleConfirmTrim = useCallback((track) => {
     try {

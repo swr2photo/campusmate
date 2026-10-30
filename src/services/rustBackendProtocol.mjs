@@ -1,13 +1,17 @@
 // A native-backend session has no Firebase token, app instance or automatic legacy fallback.
 export function normalizeRustOrigin(value) {
-  const url = new URL(value);
+  let raw = String(value || '').trim();
+  if (raw.includes('campusmate-backend-502731779521.fly.dev')) {
+    raw = 'https://api.getcampusmate.app';
+  }
+  const url = new URL(raw);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
     throw new Error('Rust backend ต้องใช้ HTTPS origin ที่ไม่มี path หรือข้อมูลล็อกอิน');
   }
   return url.origin;
 }
 
-export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 25000, now = Date.now }) {
+export function createRustBackendClient({ baseURL, fetch, storage, performSecondFactor, timeoutMs = 25000, now = Date.now }) {
   const origin = normalizeRustOrigin(baseURL);
   let session = null, epoch = 0, refreshing = null, restoring = null, launching = true, writes = Promise.resolve();
   const listeners = new Set();
@@ -34,8 +38,14 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
     try {
       const response = await fetch(`${origin}${path}`, {
         method, redirect: 'error', signal: controller.signal,
-        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: {
+          Accept: 'application/json',
+          'X-CampusMate-Client': 'mobile-native',
+          'X-CampusMate-Version': '3.1.15',
+          'X-CampusMate-Request-Time': String(now()),
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       if (response.redirected || (response.url && new URL(response.url).origin !== origin)) throw new Error('Backend redirect ถูกปฏิเสธ');
@@ -79,6 +89,17 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
     session = { ...value, expiresAt: now() + value.expiresIn * 1000 };
     notify();
     return value.user;
+  }
+  async function acceptLogin(value, expected) {
+    if (value?.mfa?.required === true) {
+      if (typeof performSecondFactor !== 'function') throw Object.assign(new Error('ต้องยืนยันสองชั้น กรุณาอัปเดตแอป'), { code: 'mfa-required' });
+      if (epoch !== expected) throw changed();
+      value = await performSecondFactor(value.mfa, (path, options) => {
+        if (epoch !== expected) throw changed();
+        return call(path, options);
+      }, { origin, isCurrent: () => epoch === expected });
+    }
+    return accept(value, expected);
   }
   async function refresh() {
     if (refreshing) return refreshing;
@@ -134,6 +155,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
   }
   return {
     origin,
+    get sessionVersion() { return epoch; },
     get user() { return session?.user ?? null; },
     subscribe(listener) { listeners.add(listener); try { listener(session?.user ?? null); } catch { /* Same isolation as notify. */ } return () => listeners.delete(listener); },
     async signIn(email, password) {
@@ -142,7 +164,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
       session = null; notify();
       await persist(() => storage.clear());
       const value = await call('/v1/auth/login', { body: { email, password } });
-      return accept(value, expected);
+      return acceptLogin(value, expected);
     },
     // One-time move of a signed-in Firebase session (same UID) to a native session.
     async exchangeFirebase(idToken) {
@@ -151,7 +173,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
       session = null; notify();
       await persist(() => storage.clear());
       const value = await call('/v1/auth/firebase-exchange', { body: { idToken } });
-      return accept(value, expected);
+      return acceptLogin(value, expected);
     },
     async signInWithGoogle(idToken) {
       const expected = ++epoch;
@@ -159,7 +181,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
       session = null; notify();
       await persist(() => storage.clear());
       const value = await call('/v1/auth/google', { body: { idToken } });
-      return accept(value, expected);
+      return acceptLogin(value, expected);
     },
     async signUp(email, password) {
       const expected = ++epoch;
@@ -167,7 +189,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, timeoutMs = 2
       session = null; notify();
       await persist(() => storage.clear());
       const value = await call('/v1/auth/signup', { body: { email, password } });
-      return accept(value, expected);
+      return acceptLogin(value, expected);
     },
     restore,
     // The signed-in user (null when signed out), after the launch restore.

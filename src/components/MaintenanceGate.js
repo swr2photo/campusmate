@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable } from './NativePressable';
 import Text from './AppText';
 import FeatureIcon from './FeatureIcon';
-import { RUST_BACKEND, publicRpc, rpc, rustUid } from '../services/rust/backend';
+import { RUST_BACKEND, publicRpc, rpc, rustClient, rustUid } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
 import { clearLocalIncident, setNetworkOnline, setServiceNotice, setServiceRefresher, useServiceStatus } from '../services/serviceStatusService';
 import { useTheme } from '../theme';
@@ -44,8 +44,28 @@ function formatEnd(iso) {
   return today ? `วันนี้ ${time} น.` : `${date.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} ${time} น.`;
 }
 
+function isUserBypassed(notice) {
+  if (!notice || !RUST_BACKEND) return false;
+  try {
+    const user = rustClient().user;
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    const uid = String(user.uid || '').trim();
+    const email = String(user.email || '').trim().toLowerCase();
+    if (uid && Array.isArray(notice.allowedUids) && notice.allowedUids.some((u) => String(u).trim() === uid)) {
+      return true;
+    }
+    if (email && Array.isArray(notice.allowedEmails) && notice.allowedEmails.some((e) => String(e).trim().toLowerCase() === email)) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 function checkStatus() {
-  // Signed-in admins are let through by the server and told so here.
+  // Signed-in admins and allowed users are let through by the server and told so here.
   return rustUid() ? rpc('getServiceStatus') : publicRpc('getServiceStatus');
 }
 
@@ -65,7 +85,8 @@ export default function MaintenanceGate() {
     setChecking(true);
     try {
       const result = await checkStatus();
-      setServiceNotice(result?.notice || null);
+      const rawNotice = result?.notice || null;
+      setServiceNotice(isUserBypassed(rawNotice) ? null : rawNotice);
       clearLocalIncident();
     } catch {
       // A failed check keeps whatever is shown; the outcome was counted.
@@ -78,7 +99,15 @@ export default function MaintenanceGate() {
   useEffect(() => {
     if (!RUST_BACKEND) return undefined;
     setServiceRefresher(refresh);
-    query.current = liveQuery('config', checkStatus, (result) => setServiceNotice(result?.notice || null), () => {});
+    query.current = liveQuery(
+      'config',
+      checkStatus,
+      (result) => {
+        const rawNotice = result?.notice || null;
+        setServiceNotice(isUserBypassed(rawNotice) ? null : rawNotice);
+      },
+      () => {},
+    );
     const net = NetInfo.addEventListener((info) => setNetworkOnline(info.isConnected !== false && info.isInternetReachable !== false));
     const app = AppState.addEventListener('change', (next) => { if (next === 'active') void refresh(); });
     return () => {
@@ -89,7 +118,8 @@ export default function MaintenanceGate() {
     };
   }, [refresh]);
 
-  const shown = notice || local;
+  const effectiveNotice = isUserBypassed(notice) ? null : notice;
+  const shown = effectiveNotice || local;
   useEffect(() => {
     if (!shown) return undefined;
     const timer = setInterval(() => { void refresh(); }, RECHECK_MS);
@@ -97,16 +127,16 @@ export default function MaintenanceGate() {
   }, [refresh, shown]);
 
   if (!RUST_BACKEND || !shown) return null;
-  const copy = notice ? COPY[notice.kind] || COPY.incident : COPY.local;
+  const copy = effectiveNotice ? COPY[effectiveNotice.kind] || COPY.incident : COPY.local;
   return (
     <MaintenanceScreen
       checkedAt={checkedAt}
       checking={checking}
-      endsAt={notice?.endsAt ? formatEnd(notice.endsAt) : null}
+      endsAt={effectiveNotice?.endsAt ? formatEnd(effectiveNotice.endsAt) : null}
       icon={copy.icon}
-      message={notice?.message || copy.message}
+      message={effectiveNotice?.message || copy.message}
       onRetry={refresh}
-      title={notice?.title || copy.title}
+      title={effectiveNotice?.title || copy.title}
     />
   );
 }

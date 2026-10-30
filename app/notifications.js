@@ -2,7 +2,7 @@ import { Pressable } from '../src/components/NativePressable';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, View } from 'react-native';
 import { router, Stack } from 'expo-router';
-import { Feather } from '@expo/vector-icons';
+import NotificationIcon, { notificationIconName } from '../src/components/NotificationIcon';
 import AppText from '../src/components/AppText';
 import NotificationDetail from '../src/components/NotificationDetail';
 import FilterSegment from '../src/components/FilterSegment';
@@ -15,7 +15,7 @@ import { useAppConversations } from '../src/context/AppContext';
 import { notificationPresentation } from '../src/utils/inboxPresentation';
 import NativeCard from '../src/components/NativeCard';
 
-const iconFor = type => type === 'face_verification' ? 'shield' : type === 'like' || type === 'match' ? 'heart' : type.includes('message') ? 'message-circle' : type.includes('party') ? 'users' : type === 'appointment' ? 'calendar' : 'bell';
+const iconFor = notificationIconName;
 
 export default function NotificationsRoute() {
   const { colors, isDark } = useTheme(), inbox = useNotificationInbox(), face = useFaceVerificationFlow();
@@ -84,7 +84,7 @@ export default function NotificationsRoute() {
               <ActivityIndicator color={colors.primary} />
             ) : (
               <>
-                <Feather name="bell" size={32} color={colors.inkMuted} />
+                <NotificationIcon name="bell" size={32} color={colors.inkMuted} />
                 <AppText style={styles.emptyTitle}>{unread ? (inbox.hasMore ? 'ยังไม่มีรายการที่ยังไม่อ่านในประวัติที่โหลดไว้' : 'อ่านครบแล้ว') : 'ยังไม่มีแจ้งเตือน'}</AppText>
                 <AppText style={styles.note}>{unread && inbox.hasMore ? 'โหลดเพิ่มเติมเพื่อตรวจรายการก่อนหน้า' : 'แจ้งเตือนใหม่และประวัติย้อนหลังจะอยู่ที่นี่'}</AppText>
               </>
@@ -124,7 +124,7 @@ export default function NotificationsRoute() {
                     },
                   ]}
                 >
-                  <Feather
+                  <NotificationIcon
                     name={iconFor(item.type)}
                     size={20}
                     color={!item.readAt ? colors.primary : colors.ink}

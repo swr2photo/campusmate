@@ -16,16 +16,16 @@ export default function ChatAttachmentMenu({ color, colorScheme, onPhotos, onCam
     menuStyle('button'),
     buttonStyle('plain'),
     menuIndicator('hidden'),
-    frame({ width: 36, height: 36 }),
+    frame({ width: 32, height: 32 }),
     accessibilityLabel('เพิ่มไฟล์แนบ'),
   ], []);
 
   return (
     <RNHostView matchContents>
-      <View collapsable={false} style={{ width: 36, height: 36 }}>
-        <Host colorScheme={colorScheme} ignoreSafeArea="all" style={{ width: 36, height: 36 }}>
+      <View collapsable={false} style={{ width: 32, height: 32 }}>
+        <Host colorScheme={colorScheme} ignoreSafeArea="all" style={{ width: 32, height: 32 }}>
           <Menu
-            label={<Image color={color} size={20} systemName="plus" />}
+            label={<Image color={color} size={19} systemName="plus" />}
             modifiers={menuModifiers}
           >
             <Button label="รูปภาพและวิดีโอ" systemImage="photo.on.rectangle" onPress={onPhotos} />

@@ -13,6 +13,7 @@ class FaceGestureCameraModule : Module() {
       Prop("active") { view: FaceGestureCameraView, active: Boolean -> view.setActive(active) }
       AsyncFunction("capture") { view: FaceGestureCameraView, promise: Promise -> view.capture(promise) }
       AsyncFunction("captureFrame") { view: FaceGestureCameraView, frameId: Int, promise: Promise -> view.captureFrame(frameId, promise) }
+      AsyncFunction("stop") { view: FaceGestureCameraView, promise: Promise -> view.stop(promise) }
       OnViewDestroys { view: FaceGestureCameraView -> view.release() }
     }
   }

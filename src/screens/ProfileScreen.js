@@ -42,7 +42,8 @@ import BentoPhotoGrid from '../components/BentoPhotoGrid';
 import { ScreenChrome, ScreenScrollView } from '../components/ScreenChrome';
 import { radius, spacing, type, useTheme } from '../theme';
 
-import { FACULTIES } from '../data/faculties';
+import { educationFaculties, canonicalEducationFaculty } from '../data/education';
+import { useEducationCatalog } from '../hooks/useEducationCatalog';
 import {
   ACADEMIC_YEARS,
   getAcademicYearFromStudentId,
@@ -53,26 +54,14 @@ import {
   STUDENT_YEAR_UNAVAILABLE_MESSAGE,
 } from '../utils/studentId';
 import { showAlert } from '../utils/appAlert';
+import { canonicalGender, GENDER_OPTIONS } from '../data/genders';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from '../components/LiquidGlassSurface';
-const FACULTY_OPTIONS = FACULTIES.map((faculty) => ({ label: faculty, value: faculty }));
 const YEAR_OPTIONS = ACADEMIC_YEARS.map((year) => ({ label: year, value: year }));
 export const AGES = Array.from({ length: 17 }, (_, i) => ({
   label: `${i + 19} ปี`,
   value: String(i + 19),
 }));
-export const GENDERS = [
-  { label: 'ชาย', value: 'male' },
-  { label: 'หญิง', value: 'female' },
-  { label: 'ชายข้ามเพศ', value: 'trans_male' },
-  { label: 'หญิงข้ามเพศ', value: 'trans_female' },
-  { label: 'นอนไบนารี', value: 'nonbinary' },
-  { label: 'เจนเดอร์ฟลูอิด', value: 'genderfluid' },
-  { label: 'ไบเจนเดอร์', value: 'bigender' },
-  { label: 'อะเจนเดอร์', value: 'agender' },
-  { label: 'เควียร์', value: 'queer' },
-  { label: 'เพศอื่น ๆ', value: 'other' },
-  { label: 'ไม่ประสงค์ระบุ', value: 'unspecified' },
-];
+export const GENDERS = GENDER_OPTIONS.map(({ label, value }) => ({ label, value }));
 const DEFAULT_AGE = '20';
 const DEFAULT_GENDER = 'unspecified';
 const DEFAULT_ACTIVITY = 'other';
@@ -286,12 +275,14 @@ export default function ProfileScreen({
     email: profile?.email || user?.email || '',
     campusEmail: profile?.campusEmail || user?.campusEmail || user?.email || '',
   }), [profile, user]);
+  const { catalog: educationCatalog } = useEducationCatalog(user?.id || profile?.id);
+  const FACULTY_OPTIONS = educationFaculties(safeProfile, undefined, educationCatalog).map(value => ({ label: value, value }));
   const canUseSpotify = useMemo(() => isSpotifyFeatureAllowed(user, safeProfile), [user, safeProfile]);
   const academicProfile = useMemo(() => getStudentAcademicProfile(safeProfile), [safeProfile]);
-  const derivedFacultyFromId = academicProfile.studentId ? getFacultyFromStudentId(academicProfile.studentId) : '';
-  const derivedYearFromId = academicProfile.studentId ? getAcademicYearFromStudentId(academicProfile.studentId) : '';
+  const derivedFacultyFromId = academicProfile.studentId ? canonicalEducationFaculty(safeProfile, getFacultyFromStudentId(academicProfile.studentId, safeProfile.campusEmail || safeProfile.email)) : '';
+  const derivedYearFromId = academicProfile.studentId ? getAcademicYearFromStudentId(academicProfile.studentId, undefined, safeProfile.campusEmail || safeProfile.email) : '';
   const studentId = academicProfile.studentId || safeProfile.studentId || '';
-  const isFacultyLocked = Boolean(derivedFacultyFromId) || Boolean(safeProfile.faculty && !isFirstSetup);
+  const isFacultyLocked = Boolean(derivedFacultyFromId) || Boolean(canonicalEducationFaculty(safeProfile, safeProfile.faculty) && !isFirstSetup);
   const isYearLocked = Boolean(derivedYearFromId) || Boolean(safeProfile.year && !isFirstSetup);
   const facultyHelper = isFirstSetup || derivedFacultyFromId ? null : 'ล็อกตามที่ตั้งไว้ในการสร้างโปรไฟล์ครั้งแรก';
   const yearHelper = isFirstSetup || derivedYearFromId ? null : 'ล็อกตามที่ตั้งไว้ในการสร้างโปรไฟล์ครั้งแรก';
@@ -300,7 +291,7 @@ export default function ProfileScreen({
   const [faculty, setFaculty] = useState(derivedFacultyFromId || safeProfile.faculty || academicProfile.faculty || '');
   const [year, setYear] = useState(derivedYearFromId || safeProfile.year || academicProfile.year || '');
   const [age, setAge] = useState(safeProfile.age ? String(safeProfile.age) : DEFAULT_AGE);
-  const [gender, setGender] = useState(safeProfile.gender || DEFAULT_GENDER);
+  const [gender, setGender] = useState(canonicalGender(safeProfile.gender) || DEFAULT_GENDER);
   const [activityDetails, setActivityDetails] = useState(() => getInitialActivityDetails(safeProfile));
   const [skill, setSkill] = useState(safeProfile.skill || '');
   const [availability, setAvailability] = useState(safeProfile.availability || '');
@@ -537,7 +528,7 @@ export default function ProfileScreen({
       setFaculty(derivedFacultyFromId || profile.faculty || academicProfile.faculty || '');
       setYear(derivedYearFromId || profile.year || academicProfile.year || '');
       setAge(profile.age ? String(profile.age) : DEFAULT_AGE);
-      setGender(profile.gender || DEFAULT_GENDER);
+      setGender(canonicalGender(profile.gender) || DEFAULT_GENDER);
       setActivityDetails(getInitialActivityDetails(profile));
       setSkill(profile.skill || '');
       setAvailability(profile.availability || '');
@@ -869,6 +860,8 @@ export default function ProfileScreen({
             />
             {isFacultyLocked ? (
               <AndroidReadOnlyRow helper={facultyHelper} icon="building.columns.fill" label="คณะ" value={faculty || 'ไม่พบข้อมูล'} />
+            ) : FACULTY_OPTIONS.length === 0 ? (
+              <AndroidInputField icon="building.columns.fill" label="คณะ / สำนักวิชา" onChangeText={setFaculty} placeholder="ระบุคณะตามมหาวิทยาลัยของคุณ" required value={faculty} />
             ) : (
               <AndroidSelectionRow
                 icon="building.columns.fill"

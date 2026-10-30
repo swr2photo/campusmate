@@ -15,6 +15,7 @@ import NativeButton from './NativeButton';
 import { CheckingScene, FaceScanScene, Mascot, ResultScene } from './illustrations';
 import { useResponsiveSize } from '../hooks/useResponsiveSize';
 import { useTheme } from '../theme';
+import AnalyticsManager from '../services/analyticsManager';
 
 // Liveness check backed by the Rust server: the server alone decides, this
 // screen only collects consent, runs the Face ID-style gestures and the
@@ -49,6 +50,8 @@ const APPEALABLE = ['FACE_NOT_MATCHED', 'LIVENESS_NOT_CONFIRMED', 'REFERENCE_IMA
 const NOT_STARTED = new Set([
   'EMAIL_NOT_VERIFIED', 'CAMPUS_EMAIL_REQUIRED', 'unauthenticated', 'resource-exhausted', 'CONSENT_REQUIRED',
   'NATIVE_UNAVAILABLE', 'SERVICE_UNAVAILABLE', 'IDENTITY_UNAVAILABLE', 'CAMERA_UNAVAILABLE', 'PHOTO_UPLOAD_FAILED',
+  'RATE_LIMITED', 'VERIFICATION_IN_PROGRESS',
+  'DEVICE_MEMORY_LOW',
 ]);
 // The server only verifies faces for accounts with a confirmed campus email.
 const EMAIL_GATES = ['EMAIL_NOT_VERIFIED', 'CAMPUS_EMAIL_REQUIRED'];
@@ -114,6 +117,15 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
     };
   }, [candidateAvatarUri, visible]);
 
+  useEffect(() => {
+    if (visible) {
+      AnalyticsManager.trackScreen('face-verification', {
+        provider: 'rekognition',
+        biometric_guard: 'active',
+      });
+    }
+  }, [visible]);
+
   const close = useCallback(() => {
     generation.current += 1;
     attempt.current?.abort();
@@ -158,6 +170,8 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
     attempt.current?.abort();
     const controller = new AbortController();
     attempt.current = controller;
+    setResult(null);
+    setNotice('');
     setStep('running');
     setStage('creating');
     // A new main photo may still be uploading; it started when it was chosen.
@@ -194,6 +208,18 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
       try { await onSuccess?.(outcome); }
       catch { setNotice('ยืนยันแล้ว แต่โหลดโปรไฟล์ใหม่ไม่สำเร็จ กรุณาลองเปิดหน้าโปรไฟล์อีกครั้ง'); }
     }
+  };
+
+  const retry = () => {
+    if (attempt.current) return;
+    setResult(null);
+    setGestureRun(null);
+    setNotice('');
+    setStage('creating');
+    // The same sheet still has the person's explicit consent. A retry is a
+    // new server request, never a reuse of the previous result/session.
+    if (consent) return start();
+    setStep('consent');
   };
 
   const resendEmail = async () => {
@@ -260,11 +286,15 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
   const failed = step === 'result' && !verified && !review;
   const notStarted = failed && NOT_STARTED.has(result?.reason);
   const emailGate = failed && EMAIL_GATES.includes(result?.reason);
+  const rateLimited = failed && ['RATE_LIMITED', 'resource-exhausted'].includes(result?.reason);
+  const previousRunning = failed && result?.reason === 'VERIFICATION_IN_PROGRESS';
   const stageCopy = STAGES[stage] || STAGES.creating;
   const title = step === 'alternative' ? 'ขอวิธียืนยันอื่น'
     : step === 'running' ? stageCopy[0]
       : step === 'result' ? (verified ? 'ยืนยันใบหน้าสำเร็จแล้ว!' : review ? 'ส่งให้เจ้าหน้าที่ช่วยดูแล้ว'
-        : emailGate ? 'ยืนยันอีเมลก่อนนะ' : notStarted ? 'ยังเริ่มตรวจใบหน้าไม่ได้' : 'ยังไม่ผ่าน ไม่เป็นไรนะ')
+        : emailGate ? 'ยืนยันอีเมลก่อนนะ' : rateLimited ? 'พักการสแกนสักครู่' : previousRunning ? 'รอบก่อนยังไม่สิ้นสุด'
+          : result?.reason === 'DEVICE_MEMORY_LOW' ? 'การสแกนหยุดชั่วคราว'
+            : notStarted ? 'ยังเริ่มตรวจใบหน้าไม่ได้' : 'ยังไม่ผ่าน ไม่เป็นไรนะ')
         : 'ยืนยันว่าเป็นคุณจริง';
   const description = step === 'running' ? stageCopy[1]
     : step === 'result' ? (verified ? result?.message : messageFor(result?.reason || outcome))
@@ -380,7 +410,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
             </>
           ) : null}
 
-          {failed ? (
+          {failed && !notStarted ? (
             <NativeCard style={[styles.panel, { backgroundColor: card, borderColor: colors.line }]}>
               <Text style={[styles.sectionTitle, { color: ink }]}>เคล็ดลับให้ผ่านง่ายขึ้น</Text>
               {[
@@ -466,7 +496,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
             <View style={styles.actions}>
               <Pressable
                 accessibilityRole="button"
-                onPress={verified || review ? close : () => { setNotice(''); setStep('consent'); }}
+                onPress={verified || review ? close : retry}
                 style={({ pressed }) => [styles.primary, { backgroundColor: colors.primary, opacity: pressed ? 0.8 : 1 }]}
               >
                 <Text style={styles.primaryText}>{verified || review ? 'กลับไปที่โปรไฟล์' : emailGate ? 'ยืนยันอีเมลแล้ว ลองอีกครั้ง' : 'ลองอีกครั้ง'}</Text>

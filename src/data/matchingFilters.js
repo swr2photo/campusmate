@@ -4,6 +4,7 @@ import {
   getActivityCategory,
   getActivityDetailFields,
 } from './activityCategories';
+import { GENDER_OPTIONS } from './genders';
 
 export const MATCHING_AGE_MIN = 18;
 export const MATCHING_AGE_MAX = 35;
@@ -28,19 +29,8 @@ export const MATCHING_YEAR_OPTIONS = [
   { value: 'ปริญญาเอก', label: 'ป.เอก', icon: 'graduationcap.fill' },
 ];
 
-export const MATCHING_GENDER_OPTIONS = [
-  { value: 'male', label: 'ชาย', icon: 'person.fill' },
-  { value: 'female', label: 'หญิง', icon: 'person.fill' },
-  { value: 'trans_male', label: 'ชายข้ามเพศ', icon: 'person.2.fill' },
-  { value: 'trans_female', label: 'หญิงข้ามเพศ', icon: 'person.2.fill' },
-  { value: 'nonbinary', label: 'นอนไบนารี', icon: 'person.2.fill' },
-  { value: 'genderfluid', label: 'เจนเดอร์ฟลูอิด', icon: 'person.2.fill' },
-  { value: 'bigender', label: 'ไบเจนเดอร์', icon: 'person.2.fill' },
-  { value: 'agender', label: 'อะเจนเดอร์', icon: 'person.2.fill' },
-  { value: 'queer', label: 'เควียร์', icon: 'person.2.fill' },
-  { value: 'other', label: 'เพศอื่น ๆ', icon: 'person.2.fill' },
-  { value: 'unspecified', label: 'ไม่ประสงค์ระบุ', icon: 'person.2.fill' },
-];
+// Whom to meet: men, women, or (nothing selected) everyone.
+export const MATCHING_GENDER_OPTIONS = GENDER_OPTIONS.filter((option) => option.value !== 'unspecified');
 
 export const MATCHING_ACTIVITY_OPTIONS = ACTIVITY_CATEGORIES
   .filter((category) => category.id !== 'all')
@@ -71,9 +61,6 @@ export const MATCHING_AVAILABILITY_OPTIONS = [
 export const MATCHING_PRIMARY_GENDER_VALUES = ['male', 'female'];
 export const MATCHING_PRIMARY_GENDER_OPTIONS = MATCHING_GENDER_OPTIONS.filter(
   (option) => MATCHING_PRIMARY_GENDER_VALUES.includes(option.value)
-);
-export const MATCHING_MORE_GENDER_OPTIONS = MATCHING_GENDER_OPTIONS.filter(
-  (option) => !MATCHING_PRIMARY_GENDER_VALUES.includes(option.value)
 );
 
 export const MATCHING_WEEKDAY_OPTIONS = [

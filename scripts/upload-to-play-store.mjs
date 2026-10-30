@@ -12,11 +12,28 @@ const appVersion = appConfig.expo?.version || '3.1.6';
 const KEY_PATH = 'C:\\Users\\This PC\\Downloads\\campusmate-7f1ab-5a54a4f99711.json';
 const PACKAGE_NAME = 'com.campusmate.app';
 const AAB_PATH = 'D:/project-mobile application/android/app/build/outputs/bundle/release/app-release.aab';
-const TARGET_TRACK = process.argv[2] || 'beta'; // default to beta (open testing)
+const rawArgs = process.argv.slice(2);
+let targetTracks = [];
+if (rawArgs.length === 0) {
+  targetTracks = ['beta'];
+} else {
+  for (const arg of rawArgs) {
+    for (const part of arg.split(',')) {
+      const trimmed = part.trim().toLowerCase();
+      if (trimmed === 'product' || trimmed === 'prod') {
+        targetTracks.push('production');
+      } else if (trimmed) {
+        targetTracks.push(trimmed);
+      }
+    }
+  }
+}
+targetTracks = Array.from(new Set(targetTracks));
+const TARGET_TRACK = targetTracks.join(', ');
 
 async function uploadToPlayStore() {
   console.log('====================================================');
-  console.log(` อัปโหลด App Bundle ขึ้น Google Play Console (${TARGET_TRACK})`);
+  console.log(` อัปโหลด App Bundle ขึ้น Google Play Console (${targetTracks.join(', ')})`);
   console.log('====================================================\n');
 
   if (!existsSync(AAB_PATH)) {
@@ -68,132 +85,151 @@ async function uploadToPlayStore() {
   console.log(`  Edit ID: ${editId}`);
 
   try {
-    // 3. Initiate Resumable Upload
-    console.log('\n[3/5] เริ่มกระบวนการ Resumable Upload ไปยัง Google Play...');
-    const initRes = await fetch(
-      `https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/${PACKAGE_NAME}/edits/${editId}/bundles?uploadType=resumable`,
-      {
-        method: 'POST',
-        headers: {
-          ...apiHeaders,
-          'X-Upload-Content-Type': 'application/octet-stream',
-          'X-Upload-Content-Length': String(fileSize),
-        },
-      }
+    // 3. Check Existing Bundle or Initiate Resumable Upload
+    let uploadedBundle = null;
+    const existingBundlesRes = await fetch(
+      `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE_NAME}/edits/${editId}/bundles`,
+      { headers: apiHeaders }
     );
-
-    if (!initRes.ok) {
-      const err = await initRes.text();
-      throw new Error(`เริ่ม Resumable Upload ล้มเหลว (${initRes.status}): ${err}`);
+    if (existingBundlesRes.ok) {
+      const existingBundles = await existingBundlesRes.json();
+      const found = (existingBundles.bundles || []).find((b) => Number(b.versionCode) === Number(appConfig.expo?.android?.versionCode));
+      if (found) {
+        console.log(`\n[3/5] พบ Bundle versionCode ${found.versionCode} (sha256: ${found.sha256?.slice(0, 12)}...) ใน Play Console แล้ว ไม่ต้องอัปโหลดซ้ำ`);
+        uploadedBundle = found;
+      }
     }
 
-    const uploadUrl = initRes.headers.get('location');
-    if (!uploadUrl) {
-      throw new Error('ไม่พบ Location Header สำหรับ Resumable Upload URL');
-    }
-    console.log('  ได้รับ Resumable Upload URL แล้ว กำลังเริ่มสตรีมข้อมูล...');
+    if (!uploadedBundle) {
+      console.log('\n[3/5] เริ่มกระบวนการ Resumable Upload ไปยัง Google Play...');
+      const initRes = await fetch(
+        `https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/${PACKAGE_NAME}/edits/${editId}/bundles?uploadType=resumable`,
+        {
+          method: 'POST',
+          headers: {
+            ...apiHeaders,
+            'X-Upload-Content-Type': 'application/octet-stream',
+            'X-Upload-Content-Length': String(fileSize),
+          },
+        }
+      );
 
-    // Upload the file via stream with progress
-    const uploadedBundle = await new Promise((resolve, reject) => {
-      const parsedUrl = new URL(uploadUrl);
-      const options = {
-        hostname: parsedUrl.hostname,
-        path: parsedUrl.pathname + parsedUrl.search,
-        method: 'PUT',
-        headers: {
-          'Content-Length': fileSize,
-          'Content-Type': 'application/octet-stream',
-        },
-      };
+      if (!initRes.ok) {
+        const err = await initRes.text();
+        throw new Error(`เริ่ม Resumable Upload ล้มเหลว (${initRes.status}): ${err}`);
+      }
 
-      const req = https.request(options, (res) => {
-        let responseBody = '';
-        res.on('data', (chunk) => {
-          responseBody += chunk;
-        });
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-              const bundleData = JSON.parse(responseBody);
-              resolve(bundleData);
-            } catch {
-              resolve({ raw: responseBody });
+      const uploadUrl = initRes.headers.get('location');
+      if (!uploadUrl) {
+        throw new Error('ไม่พบ Location Header สำหรับ Resumable Upload URL');
+      }
+      console.log('  ได้รับ Resumable Upload URL แล้ว กำลังเริ่มสตรีมข้อมูล...');
+
+      // Upload the file via stream with progress
+      uploadedBundle = await new Promise((resolve, reject) => {
+        const parsedUrl = new URL(uploadUrl);
+        const options = {
+          hostname: parsedUrl.hostname,
+          path: parsedUrl.pathname + parsedUrl.search,
+          method: 'PUT',
+          headers: {
+            'Content-Length': fileSize,
+            'Content-Type': 'application/octet-stream',
+          },
+        };
+
+        const req = https.request(options, (res) => {
+          let responseBody = '';
+          res.on('data', (chunk) => {
+            responseBody += chunk;
+          });
+          res.on('end', () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              try {
+                const bundleData = JSON.parse(responseBody);
+                resolve(bundleData);
+              } catch {
+                resolve({ raw: responseBody });
+              }
+            } else {
+              reject(new Error(`Upload ล้มเหลว HTTP ${res.statusCode}: ${responseBody}`));
             }
-          } else {
-            reject(new Error(`Upload ล้มเหลว HTTP ${res.statusCode}: ${responseBody}`));
+          });
+        });
+
+        req.on('error', (err) => reject(err));
+
+        const readStream = createReadStream(AAB_PATH);
+        let uploadedBytes = 0;
+        let lastReport = 0;
+
+        readStream.on('data', (chunk) => {
+          uploadedBytes += chunk.length;
+          const now = Date.now();
+          if (now - lastReport > 2500 || uploadedBytes === fileSize) {
+            lastReport = now;
+            const pct = ((uploadedBytes / fileSize) * 100).toFixed(1);
+            const mb = (uploadedBytes / (1024 * 1024)).toFixed(1);
+            const totalMb = (fileSize / (1024 * 1024)).toFixed(1);
+            process.stdout.write(`\r  กำลังอัปโหลด: ${pct}% (${mb}/${totalMb} MB)`);
           }
         });
+
+        readStream.pipe(req);
       });
 
-      req.on('error', (err) => reject(err));
+      console.log('\n  อัปโหลดไฟล์ AAB สำเร็จ!');
+    }
 
-      const readStream = createReadStream(AAB_PATH);
-      let uploadedBytes = 0;
-      let lastReport = 0;
-
-      readStream.on('data', (chunk) => {
-        uploadedBytes += chunk.length;
-        const now = Date.now();
-        if (now - lastReport > 2500 || uploadedBytes === fileSize) {
-          lastReport = now;
-          const pct = ((uploadedBytes / fileSize) * 100).toFixed(1);
-          const mb = (uploadedBytes / (1024 * 1024)).toFixed(1);
-          const totalMb = (fileSize / (1024 * 1024)).toFixed(1);
-          process.stdout.write(`\r  กำลังอัปโหลด: ${pct}% (${mb}/${totalMb} MB)`);
-        }
-      });
-
-      readStream.pipe(req);
-    });
-
-    console.log('\n  อัปโหลดไฟล์ AAB สำเร็จ!');
     console.log(`  Bundle Version Code: ${uploadedBundle.versionCode}`);
     console.log(`  Bundle SHA256: ${uploadedBundle.sha256}`);
 
     const bundleVersionCode = uploadedBundle.versionCode;
 
-    // 4. Update Target Track
-    console.log(`\n[4/5] กำลังอัปเดต Release ใน Track [${TARGET_TRACK}] ด้วย Version Code [${bundleVersionCode}]...`);
-    const trackPayload = {
-      track: TARGET_TRACK,
-      releases: [
+    // 4. Update Target Tracks
+    console.log(`\n[4/5] กำลังอัปเดต Release ใน Tracks [${targetTracks.join(', ')}] ด้วย Version Code [${bundleVersionCode}]...`);
+    for (const trackName of targetTracks) {
+      const trackPayload = {
+        track: trackName,
+        releases: [
+          {
+            name: `${bundleVersionCode} (${appVersion})`,
+            versionCodes: [String(bundleVersionCode)],
+            status: 'completed',
+            releaseNotes: [
+              {
+                language: 'th',
+                text: `อัปเดตเวอร์ชัน ${appVersion}: ปรับปรุงประสิทธิภาพและเสถียรภาพการทำงานของระบบห้องแชตและโปรไฟล์`,
+              },
+              {
+                language: 'en-US',
+                text: `Version ${appVersion}: Performance and stability improvements for chat and user profile.`,
+              },
+            ],
+          },
+        ],
+      };
+
+      const trackRes = await fetch(
+        `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE_NAME}/edits/${editId}/tracks/${trackName}`,
         {
-          name: `${bundleVersionCode} (${appVersion})`,
-          versionCodes: [String(bundleVersionCode)],
-          status: 'completed',
-          releaseNotes: [
-            {
-              language: 'th',
-              text: `อัปเดตเวอร์ชัน ${appVersion}: ปรับปรุงประสิทธิภาพและเสถียรภาพการทำงานของระบบห้องแชตและโปรไฟล์`,
-            },
-            {
-              language: 'en-US',
-              text: `Version ${appVersion}: Performance and stability improvements for chat and user profile.`,
-            },
-          ],
-        },
-      ],
-    };
+          method: 'PUT',
+          headers: {
+            ...apiHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(trackPayload),
+        }
+      );
 
-    const trackRes = await fetch(
-      `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE_NAME}/edits/${editId}/tracks/${TARGET_TRACK}`,
-      {
-        method: 'PUT',
-        headers: {
-          ...apiHeaders,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(trackPayload),
+      if (!trackRes.ok) {
+        const err = await trackRes.text();
+        throw new Error(`อัปเดต Track [${trackName}] ล้มเหลว (${trackRes.status}): ${err}`);
       }
-    );
 
-    if (!trackRes.ok) {
-      const err = await trackRes.text();
-      throw new Error(`อัปเดต Track [${TARGET_TRACK}] ล้มเหลว (${trackRes.status}): ${err}`);
+      const trackData = await trackRes.json();
+      console.log(`  ✓ Track [${trackData.track}] ได้รับการอัปเดตแล้ว: status = ${trackData.releases?.[0]?.status}`);
     }
-
-    const trackData = await trackRes.json();
-    console.log(`  Track [${trackData.track}] ได้รับการอัปเดตแล้ว: status = ${trackData.releases?.[0]?.status}`);
 
     // 5. Commit Edit Session
     console.log('\n[5/5] กำลัง Commit การเปลี่ยนแปลงขึ้น Google Play Store...');
@@ -215,7 +251,7 @@ async function uploadToPlayStore() {
 
     console.log('\n====================================================');
     console.log(` สำเร็จ! เวอร์ชัน ${appVersion} (versionCode ${bundleVersionCode}) เผยแพร่ขึ้น Google Play แล้ว`);
-    console.log(` Track: ${TARGET_TRACK} (Open Testing / Beta)`);
+    console.log(` Tracks: ${targetTracks.join(', ')}`);
     console.log('====================================================\n');
   } catch (error) {
     console.error('\n[ERROR]', error.message);

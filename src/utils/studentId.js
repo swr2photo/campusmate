@@ -1,17 +1,30 @@
 import {
+  getAdmissionYearCode,
   getCampusFromStudentId,
   getFacultyCodeFromStudentId,
   getFacultyFromStudentId,
+  getStudentGeneration,
+  getStudentIdRule,
+  getStudentLevelFromId,
+  resolveUniversityRuleKey,
+  UNIVERSITY_STUDENT_ID_RULES,
 } from '../data/faculties.js';
+import { isCampusEmail } from './campusEmail.js';
 
 export {
+  getAdmissionYearCode,
   getCampusFromStudentId,
   getFacultyCodeFromStudentId,
   getFacultyFromStudentId,
+  getStudentGeneration,
+  getStudentLevelFromId,
+  resolveUniversityRuleKey,
+  UNIVERSITY_STUDENT_ID_RULES,
 };
 
 export const STUDENT_ID_LENGTH = 10;
 export const STUDENT_ID_PATTERN = /^\d{10}$/;
+export const MULTI_UNI_STUDENT_ID_PATTERN = /^\d{7,13}$/;
 export const STUDENT_ID_REQUIRED_MESSAGE =
   'อีเมลมหาวิทยาลัยต้องขึ้นต้นด้วยรหัสนักศึกษา 10 หลัก เช่น 6912345678@psu.ac.th';
 export const STUDENT_YEAR_UNAVAILABLE_MESSAGE =
@@ -39,20 +52,40 @@ export function isValidStudentId(value) {
 export function getStudentIdFromEmail(email) {
   const normalized = String(email || '').trim().toLowerCase();
   const [localPart, domain] = normalized.split('@');
-  if (domain !== 'psu.ac.th' || !isValidStudentId(localPart)) return '';
-  return localPart;
+  if (!localPart || !domain) return '';
+  if (domain === 'psu.ac.th' || domain === 'email.psu.ac.th') {
+    return isValidStudentId(localPart) ? localPart : '';
+  }
+  if (!isCampusEmail(normalized)) return '';
+  // A university with a known layout (including SUT/WU's letter prefix); any
+  // other university's numeric ID still gives the admission year.
+  if (getStudentIdRule(localPart, normalized)) return localPart;
+  return MULTI_UNI_STUDENT_ID_PATTERN.test(localPart) ? localPart : '';
 }
 
 export function getStudentIdFromProfile(profile = {}) {
-  return getStudentIdFromEmail(profile.campusEmail)
+  const fromEmail = getStudentIdFromEmail(profile.campusEmail)
     || getStudentIdFromEmail(profile.email);
+  if (fromEmail) return fromEmail;
+  const activeEmail = String(profile.campusEmail || profile.email || '').trim().toLowerCase();
+  if (activeEmail && !activeEmail.endsWith('@psu.ac.th') && isCampusEmail(activeEmail)) {
+    const manualId = normalizeStudentId(profile.studentId);
+    if (MULTI_UNI_STUDENT_ID_PATTERN.test(manualId)) return manualId;
+  }
+  return '';
 }
 
-export function getAcademicYearFromStudentId(studentId, date = new Date()) {
+export function getAcademicYearFromStudentId(studentId, date = new Date(), universityOrEmail = '') {
   const normalized = normalizeStudentId(studentId);
-  if (!isValidStudentId(normalized)) return '';
+  // Universities whose IDs encode the degree level say so instead of a year.
+  const level = universityOrEmail ? getStudentLevelFromId(normalized, universityOrEmail) : null;
+  if (level === 'master') return 'ปริญญาโท';
+  if (level === 'doctoral') return 'ปริญญาเอก';
+  if (level === 'graduate') return '';
+  const ruled = universityOrEmail ? getAdmissionYearCode(normalized, universityOrEmail) : null;
+  if (ruled == null && !MULTI_UNI_STUDENT_ID_PATTERN.test(normalized)) return '';
 
-  const admissionYearCode = Number(normalized.slice(0, 2));
+  const admissionYearCode = ruled ?? Number(normalized.slice(0, 2));
   const currentYearCode = getCurrentAcademicYearCode(date);
   const yearsSinceAdmission = currentYearCode - admissionYearCode;
   if (yearsSinceAdmission < 0 || yearsSinceAdmission > 3) return '';
@@ -80,14 +113,17 @@ export const ACADEMIC_YEARS = [
 
 export function getStudentAcademicProfile(profile = {}, date = new Date()) {
   const studentId = getStudentIdFromProfile(profile);
-  const derivedYear = getAcademicYearFromStudentId(studentId, date);
-  const derivedFaculty = getFacultyFromStudentId(studentId);
+  const emailContext = String(profile.campusEmail || profile.email || '').trim().toLowerCase();
+  const isNonPsu = emailContext && !emailContext.endsWith('@psu.ac.th') && !emailContext.endsWith('@email.psu.ac.th');
+  const uniContext = isNonPsu ? emailContext : '';
+  const derivedYear = getAcademicYearFromStudentId(studentId, date, uniContext);
+  const derivedFaculty = getFacultyFromStudentId(studentId, uniContext);
   return {
     studentId,
     year: profile.year || derivedYear || '',
     faculty: profile.faculty || derivedFaculty || '',
-    facultyCode: getFacultyCodeFromStudentId(studentId) || profile.facultyCode || '',
-    campus: getCampusFromStudentId(studentId) || profile.campus || '',
+    facultyCode: getFacultyCodeFromStudentId(studentId, uniContext) || profile.facultyCode || '',
+    campus: getCampusFromStudentId(studentId, uniContext) || profile.campus || '',
   };
 }
 

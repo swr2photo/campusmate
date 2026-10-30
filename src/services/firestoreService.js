@@ -88,6 +88,7 @@ const publicProfileFields = [
   'tags',
   'interests',
   'favoriteTracks',
+  'interestCards',
   'spotifyTopArtists',
   'spotifyTopGenres',
   'gender',
@@ -107,6 +108,7 @@ const privateProfileFields = [
   'locationEnabled',
   'consentAcceptedAt',
   'campusEmail',
+  'campusId',
 ];
 
 const matchingPreferenceFields = [
@@ -159,6 +161,7 @@ const profileTextLimits = {
   avatarUri: 5000,
   gender: 100,
   studentId: 10,
+  campusId: 80,
 };
 
 function withoutUndefined(obj) {
@@ -651,6 +654,7 @@ function toPublicProfile(userId, data) {
     activityDetails: privacy.showActivity !== false,
     skill: privacy.showActivity !== false,
     pace: privacy.showActivity !== false,
+    interestCards: privacy.showActivity !== false,
   };
 
   publicProfileFields.forEach((field) => {
@@ -3844,6 +3848,96 @@ export async function unsendMessage(conversationId, messageId, currentUserId) {
   return removed;
 }
 
+export async function editMessage(conversationId, messageId, currentUserId, newText) {
+  const safeText = String(newText || '').trim();
+  if (!safeText) return false;
+  const editedAt = Date.now();
+
+  if (RUST_BACKEND) {
+    const encryptionSetup = await ensureConversationEncryption(conversationId, currentUserId);
+    const message = {
+      id: messageId,
+      senderId: currentUserId,
+      text: safeText,
+      editedAt,
+      isEdited: true,
+    };
+    const encrypted = encryptMessageRecord(message, encryptionSetup.conversationKey);
+    const result = await rpc('chatEdit', {
+      conversationId,
+      messageId,
+      encrypted: true,
+      encryptionVersion: encrypted.encryptionVersion,
+      nonce: encrypted.nonce,
+      ciphertext: encrypted.ciphertext,
+      meta: rustMessageMeta(encrypted),
+      editedAt,
+    });
+    return result?.edited === true;
+  }
+
+  const { db } = requireFirebase();
+  const convRef = doc(db, 'conversations', conversationId);
+  const messageRef = conversationMessageRef(db, conversationId, messageId);
+  const encryptionSetup = await ensureConversationEncryption(conversationId, currentUserId);
+  let edited = false;
+
+  await runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(convRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    if (!(data.participants || []).includes(currentUserId)) return;
+
+    const messageSnap = await transaction.get(messageRef);
+    if (messageSnap.exists()) {
+      const msgData = messageSnap.data();
+      if (msgData.senderId !== currentUserId) return;
+      const createdAt = msgData.createdAt?.toDate ? msgData.createdAt.toDate().getTime() : (msgData.createdAt || msgData.time || 0);
+      if (createdAt && (Date.now() - createdAt > 5 * 60 * 1000)) {
+        throw new Error('ไม่สามารถแก้ไขข้อความที่ส่งเกิน 5 นาทีแล้ว');
+      }
+      const existingDecrypted = decryptMessageRecord(msgData, encryptionSetup.conversationKey);
+      const updatedRecord = {
+        ...existingDecrypted,
+        text: safeText,
+        editedAt,
+        isEdited: true,
+      };
+      const encrypted = encryptMessageRecord(updatedRecord, encryptionSetup.conversationKey);
+      transaction.update(messageRef, encrypted);
+      transaction.update(convRef, {
+        updatedAt: serverTimestamp(),
+      });
+      edited = true;
+    } else {
+      const existingMessages = Array.isArray(data.messages) ? data.messages : [];
+      const targetIndex = findStoredMessageIndex(convRef.id, existingMessages, messageId);
+      if (targetIndex === -1 || existingMessages[targetIndex].senderId !== currentUserId) return;
+      const targetMsg = existingMessages[targetIndex];
+      const createdAt = targetMsg.createdAt?.toDate ? targetMsg.createdAt.toDate().getTime() : (targetMsg.createdAt || targetMsg.time || 0);
+      if (createdAt && (Date.now() - createdAt > 5 * 60 * 1000)) {
+        throw new Error('ไม่สามารถแก้ไขข้อความที่ส่งเกิน 5 นาทีแล้ว');
+      }
+      const existingDecrypted = decryptMessageRecord(targetMsg, encryptionSetup.conversationKey);
+      const updatedRecord = {
+        ...existingDecrypted,
+        text: safeText,
+        editedAt,
+        isEdited: true,
+      };
+      const encrypted = encryptMessageRecord(updatedRecord, encryptionSetup.conversationKey);
+      const updatedMessages = [...existingMessages];
+      updatedMessages[targetIndex] = encrypted;
+      transaction.update(convRef, {
+        messages: updatedMessages,
+        updatedAt: serverTimestamp(),
+      });
+      edited = true;
+    }
+  });
+  return edited;
+}
+
 export async function reactToMessage(conversationId, messageId, currentUserId, emoji, desiredReaction) {
   if (RUST_BACKEND) {
     const data = { conversationId, messageId, emoji: String(emoji || '').trim().slice(0, 16) };
@@ -3982,7 +4076,7 @@ const RUST_PROFILE_FIELDS = [
   'availabilitySlots', 'privacy', 'avatarUri', 'avatar', 'avatarColor', 'gallery', 'favoriteTracks',
   'meetup', 'matchingPreferences', 'locationEnabled', 'latitude', 'longitude', 'avatarRevision',
   'compatibility', 'spotifyTopArtists', 'spotifyTopGenres', 'studentId', 'notificationsEnabled',
-  'consentAcceptedAt',
+  'consentAcceptedAt', 'interestCards', 'campusId',
 ];
 
 function rustProfileRecord(userId, result) {
@@ -4069,8 +4163,24 @@ async function rustCreateUserProfile(userId, data, { onlyIfMissing = false } = {
   return { ...profileData, ...(rustProfileRecord(userId, saved) || {}) };
 }
 
+// The server returns only the caller's campus places, plus that campus and
+// the other campuses of their university for the picker.
 function rustSpotsSubscription(callback, onError) {
-  return liveQuery('config', () => rpc('listSpots'), (result) => callback(result?.spots || []), onError);
+  return liveQuery(['config', 'parties', 'appointments', 'profile', 'account'], () => rpc('listSpots'), (result) => callback(result?.spots || [], {
+    campus: result?.campus || null,
+    campuses: Array.isArray(result?.campuses) ? result.campuses : [],
+  }), onError);
+}
+
+// A campus change must be acknowledged by the server; do not queue a new place
+// scope offline or replace unrelated profile fields from a stale form.
+export async function updateUserCampus(userId, campusId) {
+  if (!RUST_BACKEND) throw new Error('ระบบนี้ยังไม่รองรับการเลือกวิทยาเขต');
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(campusId) || campusId.length > 80) throw new Error('วิทยาเขตไม่ถูกต้อง');
+  await rustSaveProfile({ campusId });
+  const record = rustProfileRecord(userId, await rustMyProfile());
+  if (record?.campusId !== campusId) throw new Error('ยังยืนยันการเปลี่ยนวิทยาเขตไม่ได้ กรุณาโหลดใหม่');
+  return record;
 }
 
 function rustAppointment(entry) {
@@ -4180,6 +4290,8 @@ function rustMessageMeta(encrypted) {
     if (encrypted[key] !== undefined && encrypted[key] !== null) meta[key] = encrypted[key];
   }
   if (encrypted.isSystem) meta.isSystem = true;
+  if (encrypted.isEdited) meta.isEdited = true;
+  if (encrypted.editedAt) meta.editedAt = encrypted.editedAt;
   if (encrypted.forwarded) meta.forwarded = true;
   if (encrypted.forwardedFrom) meta.forwardedFrom = encrypted.forwardedFrom;
   return meta;

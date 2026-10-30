@@ -1,0 +1,168 @@
+[
+  {
+    "id": "psu",
+    "name": "มหาวิทยาลัยสงขลานครินทร์",
+    "domains": [
+      "psu.ac.th",
+      "email.psu.ac.th",
+      "phuket.psu.ac.th",
+      "pn.psu.ac.th"
+    ]
+  },
+  {
+    "id": "cu",
+    "name": "จุฬาลงกรณ์มหาวิทยาลัย",
+    "domains": [
+      "chula.ac.th",
+      "student.chula.ac.th"
+    ]
+  },
+  {
+    "id": "tu",
+    "name": "มหาวิทยาลัยธรรมศาสตร์",
+    "domains": [
+      "dome.tu.ac.th",
+      "tu.ac.th",
+      "tbs.tu.ac.th"
+    ]
+  },
+  {
+    "id": "ku",
+    "name": "มหาวิทยาลัยเกษตรศาสตร์",
+    "domains": [
+      "ku.th",
+      "ku.ac.th"
+    ]
+  },
+  {
+    "id": "mu",
+    "name": "มหาวิทยาลัยมหิดล",
+    "domains": [
+      "student.mahidol.ac.th",
+      "mahidol.ac.th",
+      "mahidol.edu"
+    ]
+  },
+  {
+    "id": "kmitl",
+    "name": "สถาบันเทคโนโลยีพระจอมเกล้าเจ้าคุณทหารลาดกระบัง",
+    "domains": [
+      "kmitl.ac.th"
+    ]
+  },
+  {
+    "id": "kmutt",
+    "name": "มหาวิทยาลัยเทคโนโลยีพระจอมเกล้าธนบุรี",
+    "domains": [
+      "mail.kmutt.ac.th",
+      "kmutt.ac.th"
+    ]
+  },
+  {
+    "id": "kmutnb",
+    "name": "มหาวิทยาลัยเทคโนโลยีพระจอมเกล้าพระนครเหนือ",
+    "domains": [
+      "email.kmutnb.ac.th",
+      "kmutnb.ac.th"
+    ]
+  },
+  {
+    "id": "swu",
+    "name": "มหาวิทยาลัยศรีนครินทรวิโรฒ",
+    "domains": [
+      "g.swu.ac.th",
+      "swu.ac.th"
+    ]
+  },
+  {
+    "id": "bu",
+    "name": "มหาวิทยาลัยกรุงเทพ",
+    "domains": [
+      "bumail.net",
+      "bu.ac.th"
+    ]
+  },
+  {
+    "id": "cmu",
+    "name": "มหาวิทยาลัยเชียงใหม่",
+    "domains": [
+      "cmu.ac.th"
+    ]
+  },
+  {
+    "id": "mfu",
+    "name": "มหาวิทยาลัยแม่ฟ้าหลวง",
+    "domains": [
+      "lamduan.mfu.ac.th",
+      "mfu.ac.th"
+    ]
+  },
+  {
+    "id": "nu",
+    "name": "มหาวิทยาลัยนเรศวร",
+    "domains": [
+      "nu.ac.th"
+    ]
+  },
+  {
+    "id": "up",
+    "name": "มหาวิทยาลัยพะเยา",
+    "domains": [
+      "up.ac.th"
+    ]
+  },
+  {
+    "id": "kku",
+    "name": "มหาวิทยาลัยขอนแก่น",
+    "domains": [
+      "kkumail.com",
+      "kku.ac.th"
+    ]
+  },
+  {
+    "id": "sut",
+    "name": "มหาวิทยาลัยเทคโนโลยีสุรนารี",
+    "domains": [
+      "g.sut.ac.th",
+      "sut.ac.th"
+    ]
+  },
+  {
+    "id": "msu",
+    "name": "มหาวิทยาลัยมหาสารคาม",
+    "domains": [
+      "msu.ac.th"
+    ]
+  },
+  {
+    "id": "ubu",
+    "name": "มหาวิทยาลัยอุบลราชธานี",
+    "domains": [
+      "ubu.ac.th"
+    ]
+  },
+  {
+    "id": "buu",
+    "name": "มหาวิทยาลัยบูรพา",
+    "domains": [
+      "go.buu.ac.th",
+      "buu.ac.th"
+    ]
+  },
+  {
+    "id": "su",
+    "name": "มหาวิทยาลัยศิลปากร",
+    "domains": [
+      "su.ac.th",
+      "silpakorn.edu"
+    ]
+  },
+  {
+    "id": "wu",
+    "name": "มหาวิทยาลัยวลัยลักษณ์",
+    "domains": [
+      "wu.ac.th",
+      "mail.wu.ac.th"
+    ]
+  }
+]

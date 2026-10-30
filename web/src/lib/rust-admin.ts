@@ -1,97 +1,115 @@
-// Admin console session for the native (Rust) backend. Tokens stay in memory
-// only: closing the tab signs the administrator out.
-type Principal = { uid: string; email: string; emailVerified: boolean; role: string };
-type Session = { accessToken: string; refreshToken: string; expiresAt: number; user: Principal };
-type Listener = (user: Principal | null) => void;
+import { adminOrigin, createAdminAuth } from './admin-auth';
 
 export const RUST_ADMIN = (import.meta.env.VITE_BACKEND || 'rust') === 'rust';
-const ORIGIN = String(import.meta.env.VITE_RUST_BACKEND_URL || 'https://campusmate-backend-502731779521.fly.dev').replace(/\/+$/, '');
-const SESSION_KEY = 'campusmate_admin_rust_session';
+const ORIGIN = adminOrigin(String(import.meta.env.VITE_RUST_BACKEND_URL || 'https://api.getcampusmate.app'));
+const storage = (() => { try { return window.sessionStorage; } catch { return null; } })();
+const adminAuth = createAdminAuth({ origin: ORIGIN, storage });
+if (import.meta.hot) import.meta.hot.dispose(() => adminAuth.dispose());
 
-let session: Session | null = (() => {
-  try {
-    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(SESSION_KEY) : null;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.accessToken && parsed.refreshToken && parsed.user?.uid) {
-      return parsed as Session;
-    }
-  } catch {}
-  return null;
-})();
-let refreshing: Promise<void> | null = null;
-const listeners = new Set<Listener>();
-const persistSession = (next: Session | null) => {
-  session = next;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      if (next) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
-      else sessionStorage.removeItem(SESSION_KEY);
-    }
-  } catch {}
-  listeners.forEach((listener) => listener(session?.user ?? null));
-};
+/**
+ * Compresses and normalizes an image File/Blob in the browser using HTML5 Canvas
+ * so it is guaranteed to be a clean JPEG under 6 MB before uploading to Cloudflare R2.
+ */
+export async function compressImageForR2(
+  file: File | Blob,
+  maxDimension = 1440,
+  quality = 0.86,
+): Promise<Blob> {
+  if (typeof document === 'undefined') return file;
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      let width = img.naturalWidth || img.width || 800;
+      let height = img.naturalHeight || img.height || 600;
+      if (width > maxDimension || height > maxDimension) {
+        if (width >= height) {
+          height = Math.max(1, Math.round((height * maxDimension) / width));
+          width = maxDimension;
+        } else {
+          width = Math.max(1, Math.round((width * maxDimension) / height));
+          height = maxDimension;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('ไม่สามารถแปลงไฟล์รูปภาพได้'));
+        },
+        'image/jpeg',
+        quality,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('ไฟล์รูปภาพไม่ถูกต้องหรือเสียหาย'));
+    };
+    img.src = objectUrl;
+  });
+}
 
-async function call(path: string, body?: unknown, token?: string) {
+async function putRawMedia(path: string, blob: Blob, token: string) {
   if (!ORIGIN.startsWith('https://')) throw new Error('ยังไม่ได้ตั้งค่า VITE_RUST_BACKEND_URL');
   const response = await fetch(`${ORIGIN}${path}`, {
-    method: 'POST',
+    method: 'PUT',
     redirect: 'error',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body ?? {}),
+    headers: {
+      'Content-Type': blob.type || 'image/jpeg',
+      Authorization: `Bearer ${token}`,
+    },
+    body: blob,
   });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw Object.assign(new Error(value?.error?.message || 'บริการไม่พร้อมใช้งาน'), {
-      code: value?.error?.code || 'internal', status: response.status, details: value?.error?.details,
+    throw Object.assign(new Error(value?.error?.message || 'อัปโหลดรูปภาพขึ้น Cloudflare R2 ไม่สำเร็จ'), {
+      code: value?.error?.code || 'internal',
+      status: response.status,
+      details: value?.error?.details,
     });
   }
   return value;
 }
 
-function accept(value: any) {
-  persistSession({ accessToken: value.accessToken, refreshToken: value.refreshToken, expiresAt: Date.now() + value.expiresIn * 1000, user: value.user });
-}
-
-async function refresh() {
-  if (!session) throw Object.assign(new Error('กรุณาเข้าสู่ระบบ'), { code: 'unauthenticated' });
-  if (!refreshing) {
-    const current = session;
-    refreshing = call('/v1/auth/refresh', { refreshToken: current.refreshToken })
-      .then(accept)
-      .catch((error) => { persistSession(null); throw error; })
-      .finally(() => { refreshing = null; });
-  }
-  return refreshing;
-}
-
 export const rustAdmin = {
-  subscribe(listener: Listener) {
-    listeners.add(listener);
-    listener(session?.user ?? null);
-    return () => { listeners.delete(listener); };
-  },
-  async signIn(email: string, password: string) {
-    accept(await call('/v1/auth/login', { email, password }));
-  },
-  /** Exchanges a Google ID token (from the Google sign-in popup) for a session. */
-  async signInWithGoogle(idToken: string) {
-    accept(await call('/v1/auth/google', { idToken }));
-  },
-  async signOut() {
-    const current = session;
-    persistSession(null);
-    if (current) await call('/v1/auth/logout', {}, current.accessToken).catch(() => {});
-  },
+  subscribe: adminAuth.subscribe,
+  subscribeMfa: adminAuth.subscribeMfa,
+  signIn: adminAuth.signIn,
+  signInWithGoogle: adminAuth.signInWithGoogle,
+  signOut: adminAuth.signOut,
+  openMfa: adminAuth.openMfa,
+  cancelMfa: adminAuth.cancelMfa,
+  recoverMfa: adminAuth.recoverMfa,
   async console(op: string, data: Record<string, unknown> = {}) {
-    if (!session) throw Object.assign(new Error('กรุณาเข้าสู่ระบบ'), { code: 'unauthenticated' });
-    if (session.expiresAt <= Date.now() + 30_000) await refresh();
-    try {
-      return (await call('/v1/rpc/adminConsole', { data: { op, ...data } }, session!.accessToken)).result;
-    } catch (error: any) {
-      if (error?.status !== 401) throw error;
-      await refresh();
-      return (await call('/v1/rpc/adminConsole', { data: { op, ...data } }, session!.accessToken)).result;
+    return (await adminAuth.request('/v1/rpc/adminConsole', { data: { op, ...data } })).result;
+  },
+  async rpc(name: string, data: Record<string, unknown> = {}) {
+    return (await adminAuth.request(`/v1/rpc/${name}`, { data })).result;
+  },
+  /**
+   * Uploads an image File/Blob directly to Cloudflare R2 via the Rust backend
+   * and returns the public HTTPS R2 URL.
+   */
+  async uploadImageToR2(file: File | Blob): Promise<{ url: string; thumbnailUrl: string }> {
+    const version = adminAuth.version;
+    const compressed = await compressImageForR2(file, 1440, 0.86);
+    if (version !== adminAuth.version) throw new Error('บัญชีเปลี่ยนแล้ว กรุณาอัปโหลดใหม่');
+    const result = await adminAuth.withToken(token => putRawMedia('/v1/media/gallery', compressed, token));
+    const url = String(result?.url || '').trim();
+    if (!url.startsWith('https://')) {
+      throw new Error('ไม่ได้รับลิงก์ HTTPS จาก Cloudflare R2');
     }
+    return { url, thumbnailUrl: url };
   },
 };

@@ -21,11 +21,15 @@ export default function AboutScreen() {
       contentInsetAdjustmentBehavior="automatic"
       style={[styles.container, { backgroundColor: colors.canvas }]}
     >
-      <View style={[styles.brand, { backgroundColor: colors.primarySoft }]}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.push({ pathname: '/settings-detail', params: { section: 'version' } })}
+        style={({ pressed }) => [styles.brand, { backgroundColor: colors.primarySoft }, pressed && { opacity: 0.85 }]}
+      >
         <FeatureIcon color={colors.primary} name="info.circle.fill" size={30} />
         <Text style={[styles.brandTitle, { color: colors.ink }]}>CampusMate</Text>
-        <Text style={[styles.version, { color: colors.inkMuted }]}>{version}</Text>
-      </View>
+        <Text style={[styles.version, { color: colors.inkMuted }]}>{version} • แตะเพื่อตรวจสอบอัปเดต</Text>
+      </Pressable>
 
       <Text style={[styles.intro, { color: colors.inkMuted }]}>
         CampusMate เป็นพื้นที่หาเพื่อนร่วมกิจกรรมในรั้วมหาวิทยาลัย เราเก็บและใช้ข้อมูลส่วนบุคคลตาม
@@ -33,6 +37,7 @@ export default function AboutScreen() {
       </Text>
 
       <NativeCard style={[styles.list, { backgroundColor: colors.card, borderColor: colors.line }]}>
+        <AboutRow icon="arrow.triangle.2.circlepath" label="เวอร์ชันและการอัปเดต" onPress={() => router.push({ pathname: '/settings-detail', params: { section: 'version' } })} colors={colors} />
         <AboutRow icon="lock.shield.fill" label="นโยบายความเป็นส่วนตัว (PDPA)" onPress={() => router.push('/privacy-policy')} colors={colors} />
         <AboutRow icon="hand.raised.fill" label="เงื่อนไขการให้บริการ" onPress={() => router.push('/terms')} colors={colors} />
         <AboutRow icon="checkmark.seal.fill" label="นโยบายชุมชนและความปลอดภัย" onPress={() => router.push('/community-guidelines')} colors={colors} />

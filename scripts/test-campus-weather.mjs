@@ -12,8 +12,8 @@ const source = readFileSync('src/context/WeatherContext.js', 'utf8')
   .replace(/^export (?=(function|const))/gm, '');
 const code = babel.transformSync(source, { configFile: false, babelrc: false, plugins: [presetRequire('@babel/plugin-transform-react-jsx')] }).code;
 const context = vm.createContext({ React: { createElement() {} }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, createContext: () => ({}), Date, Math, Number });
-vm.runInContext(`${code}\nglobalThis.api = { sunTimes, isDaytime, describeWeather, WEATHER_THEMES };`, context);
-const { sunTimes, isDaytime, describeWeather, WEATHER_THEMES } = context.api;
+vm.runInContext(`${code}\nglobalThis.api = { sunTimes, isDaytime, describeWeather, endpoint, WEATHER_THEMES };`, context);
+const { sunTimes, isDaytime, describeWeather, endpoint, WEATHER_THEMES } = context.api;
 
 // 24 Oct 2026 at PSU Hat Yai, from Open-Meteo: sunrise 06:04:43, sunset 17:59:47 (+07:00).
 const SUNRISE = 1792796683000;
@@ -42,10 +42,15 @@ test('scenes stay within the four the backdrops draw, with precise labels', () =
   const cases = [
     [{ code: 3, isDay: false, cloud: 98 }, 'night', 'คืนนี้ฟ้าครึ้ม'],
     [{ code: 0, isDay: false, cloud: 5 }, 'night', 'คืนฟ้าโปร่ง'],
-    [{ code: 95, isDay: true }, 'rainy', 'ฝนฟ้าคะนอง'],
-    [{ code: 63, isDay: false }, 'rainy', 'ฝนตกยามค่ำ'],
+    [{ code: 95, isDay: true, precipitation: 1 }, 'rainy', 'ฝนฟ้าคะนอง'],
+    [{ code: 63, isDay: false, precipitation: 0.8 }, 'rainy', 'ฝนตกยามค่ำ'],
     [{ code: 3, isDay: true, cloud: 40, precipitation: 0.6 }, 'rainy', 'ฝนพรำ'],
-    [{ code: 51, isDay: true }, 'rainy', 'ฝนปรอย'],
+    [{ code: 51, isDay: true, precipitation: 0.1 }, 'rainy', 'ฝนปรอย'],
+    [{ code: 61, isDay: true, precipitation: 2.5 }, 'rainy', 'ฝนตกหนัก'],
+    // A rain or storm code with no rain in the last 15 minutes is not rain.
+    [{ code: 80, isDay: true, cloud: 70, precipitation: 0 }, 'cloudy', 'ฟ้าครึ้ม'],
+    [{ code: 95, isDay: true, cloud: 90 }, 'cloudy', 'ฟ้าครึ้ม'],
+    [{ code: 61, isDay: false, cloud: 90, precipitation: 0.05 }, 'night', 'คืนนี้ฟ้าครึ้ม'],
     [{ code: 45, isDay: true }, 'cloudy', 'หมอกลง'],
     [{ code: 0, isDay: true, cloud: 10 }, 'sunny', 'แดดสดใส'],
     [{ code: 1, isDay: true, cloud: 40 }, 'sunny', 'แดดปนเมฆ'],
@@ -59,4 +64,14 @@ test('scenes stay within the four the backdrops draw, with precise labels', () =
     assert.equal(result.label, label, JSON.stringify(reading));
     assert.ok(WEATHER_THEMES[result.condition]);
   }
+});
+
+test('weather is fetched for the campus asked for, not always Hat Yai', () => {
+  const url = endpoint({ latitude: 18.800926, longitude: 98.952155 });
+  assert.match(url, /latitude=18\.8009&longitude=98\.9522/);
+  assert.match(url, /current=[^&]*precipitation/);
+  // Each campus gets its own sunset, not Hat Yai's.
+  const hatYai = sunTimes(at('12:00'));
+  const chiangMai = sunTimes(at('12:00'), 18.800926, 98.952155);
+  assert.notEqual(Math.round(hatYai.sunset / 60000), Math.round(chiangMai.sunset / 60000));
 });

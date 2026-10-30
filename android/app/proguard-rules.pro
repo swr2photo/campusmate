@@ -11,4 +11,26 @@
 -keep class com.swmansion.reanimated.** { *; }
 -keep class com.facebook.react.turbomodule.** { *; }
 
-# Add any project specific keep options here:
+# =====================================================================
+# Security Hardening & Anti-Reverse-Engineering Rules (CampusMate)
+# =====================================================================
+
+# 1. Strip debug and verbose logging from release APK/AAB to prevent data leaks via logcat
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
+# 2. Obfuscate source file names and line numbers to impede static reverse engineering
+-renamesourcefileattribute SourceFile
+-keepattributes SourceFile,LineNumberTable
+
+# 3. Protect security and crypto native modules
+-keep class expo.modules.securestore.** { *; }
+-keep class com.campusmate.** { *; }
+
+# 4. Strip unused attributes that give away internal architecture to decompilers
+-dontnote **
+-dontwarn **

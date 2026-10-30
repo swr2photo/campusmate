@@ -290,6 +290,11 @@ async fn permissions(db: &mut PgConnection, kind: Kind) -> Result<(), Failure> {
                 "matching_history",
                 "user_app_settings",
                 "user_presence",
+                "user_mfa",
+                "mfa_credentials",
+                "mfa_families",
+                "mfa_challenges",
+                "mfa_recovery_codes",
             ] {
                 if !table(&mut *db, &format!("public.{name}"), "SELECT").await? {
                     return Err(Failure::Privileges);
@@ -325,6 +330,11 @@ async fn permissions(db: &mut PgConnection, kind: Kind) -> Result<(), Failure> {
                 "matching_history",
                 "user_app_settings",
                 "user_presence",
+                "user_mfa",
+                "mfa_credentials",
+                "mfa_families",
+                "mfa_challenges",
+                "mfa_recovery_codes",
             ] {
                 for privilege in ["INSERT", "UPDATE", "DELETE"] {
                     if !table(&mut *db, &format!("public.{name}"), privilege).await? {

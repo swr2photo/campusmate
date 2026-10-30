@@ -18,12 +18,14 @@ import {
   normalizeEmail,
 } from './campusEmail.js';
 
-test('normalizes and accepts only @psu.ac.th for new campus emails', () => {
+test('normalizes and accepts Thai university emails for campus emails', () => {
   assert.equal(normalizeEmail('  Foo.Bar@PSU.ac.th '), 'foo.bar@psu.ac.th');
   assert.equal(isCampusEmail('student@psu.ac.th'), true);
   assert.equal(isCampusStudentEmail('6710210317@psu.ac.th'), true);
   assert.equal(isCampusStudentEmail('student@psu.ac.th'), false);
-  assert.equal(isCampusEmail('student@email.psu.ac.th'), false);
+  assert.equal(isCampusEmail('student@email.psu.ac.th'), true);
+  assert.equal(isCampusEmail('student@chula.ac.th'), true);
+  assert.equal(isCampusEmail('student@ku.th'), true);
   assert.equal(isCampusEmail('student@gmail.com'), false);
   assert.equal(isCampusEmail('not-an-email'), false);
 });
@@ -91,7 +93,7 @@ test('branded campus mail uses the verified Google Workspace sender', () => {
   assert.equal(CAMPUS_EMAIL_SENDER, 'noreply@getcampusmate.app');
   assert.equal(
     getCampusEmailErrorMessage({ code: 'functions/already-exists' }),
-    'อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมล @psu.ac.th ของคุณ'
+    'อีเมลนี้ถูกใช้กับบัญชีอื่นแล้ว กรุณาใช้อีเมลมหาวิทยาลัยของคุณ'
   );
 });
 

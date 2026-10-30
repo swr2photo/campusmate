@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { useAppProfile } from '../context/AppContext';
 import { useCall } from '../context/CallContext';
 import { useMembership } from '../context/MembershipContext';
+import { useAnalytics } from '../context/AnalyticsContext';
 import { isMainTabPath, useAppTour } from '../context/AppTourContext';
 import { PLAN_FREE, PLUS_BENEFITS } from '../data/plans';
 import { hasPendingAlerts, subscribeAlerts } from '../utils/appAlert';
@@ -161,6 +162,11 @@ const SETTLE_SPRING = { duration: 340, dampingRatio: 0.82 };
 
 export function PlusUpsellSheet({ visible, onClose, onOpenPlans, onSnoozeToday }) {
   const { colors, isDark } = useTheme();
+  const { track, getExperiment } = useAnalytics();
+  const ctaExperiment = useMemo(
+    () => (visible ? getExperiment('exp_plus_paywall_cta') : { variant: 'control', buttonText: 'ดูแพ็กเกจสมาชิก' }),
+    [getExperiment, visible],
+  );
   const glass = useLiquidGlass();
   const glassTint = useSheetGlassTint();
   const insets = useSafeAreaInsets();
@@ -293,12 +299,17 @@ export function PlusUpsellSheet({ visible, onClose, onOpenPlans, onSnoozeToday }
             nativeGestureSurface
             accessibilityRole="button"
             onPress={() => {
+              track('plus_paywall_cta_clicked', { variant: ctaExperiment?.variant || 'control' });
               pendingAction.current = onOpenPlans;
               onClose?.();
             }}
             style={({ pressed }) => [styles.cta, { backgroundColor: primaryBg }, pressed && styles.pressed]}
           >
-            <Text style={[styles.ctaText, { color: colors.onPrimary }]}>ดูแพ็กเกจสมาชิก</Text>
+            <Text style={[styles.ctaText, { color: colors.onPrimary }]}>
+              {ctaExperiment?. variant && ctaExperiment.variant !== 'control' && ctaExperiment.buttonText
+                ? ctaExperiment.buttonText
+                : 'ดูแพ็กเกจสมาชิก'}
+            </Text>
           </Pressable>
           <Pressable
             nativeGestureSurface

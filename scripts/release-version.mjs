@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appJsonPath = path.join(root, 'app.json');
 const releaseType = process.argv[2] || 'patch';
+const localOnly = process.argv.includes('--local-only');
 
-if (!['major', 'minor', 'patch'].includes(releaseType)) {
-  console.error('Usage: node scripts/release-version.mjs [major|minor|patch]');
+if (!['major', 'minor', 'patch'].includes(releaseType) || process.argv.slice(3).some(arg => arg !== '--local-only')) {
+  console.error('Usage: node scripts/release-version.mjs [major|minor|patch] [--local-only]');
   process.exit(1);
 }
 
@@ -59,7 +60,12 @@ if (fs.existsSync(stringsPath)) {
 }
 
 console.log(`Version updated: ${currentVersion} -> ${nextVersion} (versionCode: ${appConfig.expo?.android?.versionCode || 'auto'})`);
-console.log('EAS will auto-increment Android versionCode during the next production build.');
+console.log('Android versionCode is synchronized between app.json and the native project.');
+
+if (localOnly) {
+  console.log('Local release metadata updated; remote update policy was not changed.');
+  process.exit(0);
+}
 
 try {
   const { initializeApp } = await import('firebase-admin/app');

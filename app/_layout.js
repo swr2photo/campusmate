@@ -1,5 +1,6 @@
 import { NotificationInboxProvider } from '../src/context/NotificationInboxContext';
 import { WeatherReactiveProvider } from '../src/context/WeatherContext';
+import { AnalyticsProvider } from '../src/context/AnalyticsContext';
 import React from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
@@ -73,7 +74,11 @@ export default function RootLayout() {
 
 function UserPreferences({ children }) {
   const { user } = useAuth();
-  return <PreferencesProvider userId={user?.id}>{children}</PreferencesProvider>;
+  return (
+    <PreferencesProvider userId={user?.id}>
+      <AnalyticsProvider>{children}</AnalyticsProvider>
+    </PreferencesProvider>
+  );
 }
 
 function RootNavigator() {

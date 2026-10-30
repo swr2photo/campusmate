@@ -2,12 +2,14 @@ import { Pressable } from './NativePressable';
 import NativeCard from './NativeCard';
 import Text from './AppText';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, FlatList, Modal, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import FeatureIcon from './FeatureIcon';
 import NativeAdCard from './NativeAdCard';
 import LiquidGlassSegmentedControl from './LiquidGlassSegmentedControl';
+import PartyFinderBottomBar from './PartyFinderBottomBar';
+import SearchField from './SearchField';
 import { insertActivityAdSlots } from '../utils/adPolicy';
 import { useAppFeed, useAppProfile } from '../context/AppContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -593,10 +595,13 @@ export default function PartyFinderSection({
 }) {
   const { colors, isDark } = useTheme();
   const { campusSpots = [] } = useAppFeed();
+  const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || windowWidth >= 700;
   const [tab, setTab] = useState('open');
   const [category, setCategory] = useState('all');
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedPartyId, setSelectedPartyId] = useState(targetPartyId);
   useEffect(() => setSelectedPartyId(targetPartyId), [targetPartyId]);
 
@@ -637,10 +642,30 @@ export default function PartyFinderSection({
   );
   const activeCategory = categories.includes(category) ? category : 'all';
 
-  const visible = useMemo(() => (activeCategory === 'all'
-    ? tabParties
-    : tabParties.filter((party) => partyCategory(party) === activeCategory)
-  ), [activeCategory, campusSpots, tabParties]);
+  const visible = useMemo(() => {
+    let list = activeCategory === 'all'
+      ? tabParties
+      : tabParties.filter((party) => partyCategory(party) === activeCategory);
+
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((party) => {
+        const spot = resolvePartySpot(party, campusSpots);
+        const locationName = party.location?.name || spot?.name || '';
+        const creatorName = party.creator?.name || '';
+        const note = party.schedule?.note || party.schedule?.message || '';
+        const cat = partyCategory(party);
+        return (
+          locationName.toLowerCase().includes(q) ||
+          creatorName.toLowerCase().includes(q) ||
+          note.toLowerCase().includes(q) ||
+          cat.toLowerCase().includes(q)
+        );
+      });
+    }
+
+    return list;
+  }, [activeCategory, campusSpots, tabParties, searchQuery]);
 
   const activeSelectedParty = useMemo(() => {
     if (!selectedPartyId) return null;
@@ -651,6 +676,23 @@ export default function PartyFinderSection({
   const header = (
     <View style={styles.feedHeader}>
       <LiquidGlassSegmentedControl activeTab={tab} onChangeTab={setTab} tabs={tabs} />
+
+      {showSearch ? (
+        <View style={styles.searchBarWrapper}>
+          <SearchField
+            autoFocus
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="ค้นหากิจกรรม สถานที่ หรือผู้สร้างตี้..."
+            onClear={() => setSearchQuery('')}
+            onCancel={() => {
+              setSearchQuery('');
+              setShowSearch(false);
+            }}
+            showCancelButton
+          />
+        </View>
+      ) : null}
 
       {categories.length > 1 ? (
         <ScrollView contentContainerStyle={styles.categoryRow} horizontal showsHorizontalScrollIndicator={false}>
@@ -694,16 +736,37 @@ export default function PartyFinderSection({
         </NativeCard>
       ) : !visible.length && !error ? (
         <NativeCard style={[styles.stateCard, { borderColor: colors.line, backgroundColor: colors.card }]}>
-          <FeatureIcon name="person.3.fill" size={32} color={colors.inkMuted} />
+          <FeatureIcon name={searchQuery.trim() ? "magnifyingglass" : "person.3.fill"} size={32} color={colors.inkMuted} />
           <Text style={[styles.stateText, { color: colors.inkMuted }]}>
-            {tab === 'open'
-              ? 'ยังไม่มีตี้ที่เปิดรับ'
-              : tab === 'requests'
-              ? 'ยังไม่มีคำขอเข้าร่วม'
-              : 'ยังไม่มีตี้ของคุณ'}
+            {searchQuery.trim()
+              ? `ไม่พบตี้ที่ตรงกับ "${searchQuery.trim()}"`
+              : (tab === 'open'
+                ? 'ยังไม่มีตี้ที่เปิดรับ'
+                : tab === 'requests'
+                ? 'ยังไม่มีคำขอเข้าร่วม'
+                : 'ยังไม่มีตี้ของคุณ')}
           </Text>
-          <Text style={[styles.stateHint, { color: colors.inkMuted }]}>{tab === 'requests' ? 'คำขอที่ส่งและคำขอจากเพื่อนจะอยู่ที่นี่' : 'เปิดตี้ของคุณ ชวนเพื่อนมาเข้าร่วมกิจกรรมด้วยกัน'}</Text>
-          {tab !== 'requests' && onCreateParty ? <Pressable accessibilityRole="button" onPress={onCreateParty} style={[styles.retryBtn, { backgroundColor: colors.primary }]}><Text style={[styles.retryBtnText, { color: colors.onPrimary }]}>เปิดตี้ใหม่</Text></Pressable> : null}
+          <Text style={[styles.stateHint, { color: colors.inkMuted }]}>
+            {searchQuery.trim()
+              ? 'ลองค้นหาด้วยคำอื่น หรือแตะล้างการค้นหาเพื่อดูตี้ทั้งหมด'
+              : (tab === 'requests' ? 'คำขอที่ส่งและคำขอจากเพื่อนจะอยู่ที่นี่' : 'เปิดตี้ของคุณ ชวนเพื่อนมาเข้าร่วมกิจกรรมด้วยกัน')}
+          </Text>
+          {searchQuery.trim() ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setSearchQuery('');
+                setShowSearch(false);
+              }}
+              style={[styles.retryBtn, { backgroundColor: colors.primary }]}
+            >
+              <Text style={[styles.retryBtnText, { color: colors.onPrimary }]}>ล้างคำค้นหา</Text>
+            </Pressable>
+          ) : (tab !== 'requests' && onCreateParty ? (
+            <Pressable accessibilityRole="button" onPress={onCreateParty} style={[styles.retryBtn, { backgroundColor: colors.primary }]}>
+              <Text style={[styles.retryBtnText, { color: colors.onPrimary }]}>เปิดตี้ใหม่</Text>
+            </Pressable>
+          ) : null)}
         </NativeCard>
       ) : null
   );
@@ -719,7 +782,12 @@ export default function PartyFinderSection({
         data={feedRows}
         keyExtractor={(item) => item.id}
         contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={[styles.feedContent, isTablet && styles.tabletFeedContent, contentContainerStyle]}
+        contentContainerStyle={[
+          styles.feedContent,
+          { paddingBottom: Math.max(32, 90 + insets.bottom) },
+          isTablet && styles.tabletFeedContent,
+          contentContainerStyle,
+        ]}
         initialNumToRender={3}
         maxToRenderPerBatch={3}
         windowSize={5}
@@ -744,6 +812,17 @@ export default function PartyFinderSection({
               onOpenChat={onOpenChat}
             />}
       />
+
+      {/* Minimized search icon in the bottom bar (แทบล่าง) using iOS 26 Liquid Glass */}
+      {!showSearch ? (
+        <PartyFinderBottomBar
+          query={searchQuery}
+          placeholder="ค้นหากิจกรรมหรือสถานที่ตี้"
+          onPressSearch={() => setShowSearch(true)}
+          onClearSearch={() => setSearchQuery('')}
+          style={{ bottom: Math.max(16, insets.bottom + 8) }}
+        />
+      ) : null}
       {/* Party Detail Modal */}
       <PartyDetailModal
         visible={Boolean(activeSelectedParty)}
@@ -783,6 +862,9 @@ const styles = StyleSheet.create({
   feedContent: { flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 32 },
   tabletFeedContent: { maxWidth: 1040, paddingHorizontal: 28 },
   feedHeader: { gap: 16, paddingBottom: 20 },
+  searchBarWrapper: {
+    width: '100%',
+  },
   feedSeparator: { height: 20 },
   categoryRow: { gap: 8, paddingVertical: 2 },
   categoryChip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },

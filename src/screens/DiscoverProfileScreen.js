@@ -9,6 +9,7 @@ import {
 } from '../utils/rewindEligibility';
 import ProfileSafetyActions from '../components/ProfileSafetyActions';
 import ProfileMusicList from '../components/ProfileMusicList';
+import ProfileInterestCards from '../components/ProfileInterestCards';
 import Text from '../components/AppText';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Dimensions, Linking, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -52,6 +53,7 @@ import { formatDistance, formatReadableDate, genderLabel, getActivityLabel } fro
 import { describeActivityDetails, getActivityCategory } from '../data/activityCategories';
 import { radius, spacing, type, useTheme } from '../theme';
 import { project } from '../utils/motion';
+import AnalyticsManager from '../services/analyticsManager';
 
 function interestTagsBeyondActivities(candidate, activityTags) {
   const shown = new Set((activityTags || []).map((tag) => String(tag).trim().toLowerCase()));
@@ -496,6 +498,8 @@ export function ProfileCardView({
             <Text numberOfLines={bioExpanded ? undefined : 3} style={styles.bio}>{bioDisplay}</Text>
             {candidate?.bio ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: bioExpanded }} onPress={() => setBioExpanded(value => !value)} style={{ minHeight: 48, justifyContent: 'center' }}><Text style={{ color: colors.accentText, fontWeight: '700' }}>{bioExpanded ? 'ย่อคำแนะนำตัว' : 'อ่านคำแนะนำตัวทั้งหมด'}</Text></Pressable> : null}
           </View>
+
+          <ProfileInterestCards cards={candidate?.interestCards} />
 
             {tasteMatch && (tasteMatch.hasMatch || candidateTracks.length > 0 || (Array.isArray(candidate?.spotifyTopArtists) && candidate.spotifyTopArtists.length > 0)) ? (
             <SpotifyTasteMatchCard
@@ -942,20 +946,24 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
 
     try {
       if (decision === 'like') {
+        AnalyticsManager.track('discovery_swiped', { direction: 'like', campus: 'psu_hatyai', target_user: candidateId });
         if (isMatched) {
           const inviteResult = await withTimeout(() => ensureConversation(candidate));
           if (inviteResult) {
             onToast?.(`คุณและ ${candidateName} แมตช์กันแล้ว! 🎉 กำลังเปิดห้องแชต...`, 'success');
+            AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
             router.replace({ pathname: '/chat-room', params: { chatId: inviteResult } });
           }
         } else {
           const result = await matchProfile(candidate);
           if (result?.matched && result?.conversationId) {
             onToast?.(`คุณและ ${candidateName} แมตช์กันแล้ว! 🎉 กำลังเปิดห้องแชต...`, 'success');
+            AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
             router.replace({ pathname: '/chat-room', params: { chatId: result.conversationId } });
           }
         }
       } else {
+        AnalyticsManager.track('discovery_swiped', { direction: 'pass', campus: 'psu_hatyai', target_user: candidateId });
         await dismissProfile(candidate.id);
       }
     } catch (error) {

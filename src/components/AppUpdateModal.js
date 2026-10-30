@@ -133,7 +133,7 @@ function UpdateContent({ info, forced, onUpdate, onLater }) {
   const { colors, isDark } = useTheme();
   const reduceMotion = useReducedMotion();
   const notes = noteLines(info.releaseNotes);
-  const storeLabel = Platform.OS === 'ios' ? 'App Store' : 'Google Play';
+  const storeLabel = Platform.OS === 'web' ? 'เว็บแอป' : Platform.OS === 'ios' ? 'App Store' : 'Google Play';
   const enter = (delay) => (reduceMotion ? undefined : FadeInDown.delay(delay).duration(320));
   return (
     <View style={styles.body}>
@@ -162,7 +162,7 @@ function UpdateContent({ info, forced, onUpdate, onLater }) {
           </View>
         </View>
         <Text style={[styles.message, { color: colors.inkMuted }]}>
-          {info.message || `อัปเดตผ่าน ${storeLabel} เพื่อใช้ฟีเจอร์ล่าสุดและการแก้ไขปัญหา`}
+          {info.message || (Platform.OS === 'web' ? 'โหลดเวอร์ชันล่าสุดเพื่อใช้ฟีเจอร์ใหม่และแก้ไขปัญหา' : `อัปเดตผ่าน ${storeLabel} เพื่อใช้ฟีเจอร์ล่าสุดและการแก้ไขปัญหา`)}
         </Text>
       </Animated.View>
 
@@ -189,13 +189,13 @@ function UpdateContent({ info, forced, onUpdate, onLater }) {
 
       <Animated.View entering={enter(240)} style={styles.actions}>
         <Pressable
-          accessibilityLabel={`อัปเดตแอปผ่าน ${storeLabel}`}
+          accessibilityLabel={Platform.OS === 'web' ? 'โหลดเวอร์ชันล่าสุด' : `อัปเดตแอปผ่าน ${storeLabel}`}
           accessibilityRole="button"
           onPress={onUpdate}
           style={({ pressed }) => [styles.update, { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 }]}
         >
-          <FeatureIcon color="#FFFFFF" name="arrow.down.app.fill" size={17} />
-          <Text style={styles.updateText}>อัปเดตผ่าน {storeLabel}</Text>
+          <FeatureIcon color="#FFFFFF" name={Platform.OS === 'web' ? 'arrow.clockwise' : 'arrow.down.app.fill'} size={17} />
+          <Text style={styles.updateText}>{Platform.OS === 'web' ? 'โหลดเวอร์ชันล่าสุด' : `อัปเดตผ่าน ${storeLabel}`}</Text>
         </Pressable>
         {!forced ? (
           <Pressable accessibilityLabel="เตือนฉันภายหลัง" accessibilityRole="button" onPress={onLater} style={({ pressed }) => [styles.later, pressed && { opacity: 0.7 }]}>

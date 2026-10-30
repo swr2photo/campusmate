@@ -139,9 +139,17 @@ pub async fn dispatch(
             if user.email_verified {
                 json!({"alreadyVerified":true,"email":user.email})
             } else {
-                let _ = auth::request_verification(s(), h()).await?;
-                json!({"sent":true,"email":user.email,"sender":"noreply@getcampusmate.app"})
+                // Signing in reuses a recent email; `force` is "ส่งอีกครั้ง".
+                let force = data["force"].as_bool() == Some(true);
+                let mut result = auth::send_verification(state, &user.uid, force).await?;
+                result["email"] = json!(user.email);
+                result["sender"] = json!("noreply@getcampusmate.app");
+                result
             }
+        }
+        "verifyEmailCode" => {
+            auth::verify_email_code(state, headers, data["code"].as_str().unwrap_or_default())
+                .await?
         }
         "sendBrandedPasswordReset" => {
             let _ =
@@ -162,6 +170,7 @@ pub async fn dispatch(
         "chatMarkRead" => rooms::mark_read(state, headers, data).await?,
         "chatSettings" => rooms::settings(state, headers, data).await?,
         "chatUnsend" => rooms::unsend(state, headers, data).await?,
+        "chatEdit" => rooms::edit(state, headers, data).await?,
         "chatReact" => rooms::react(state, headers, data).await?,
         "chatHideMessage" => rooms::hide_message(state, headers, data).await?,
         "chatRecordView" => rooms::record_view(state, headers, data).await?,

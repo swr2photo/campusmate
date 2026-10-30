@@ -35,6 +35,7 @@ enum ActionKind {
     ResetPassword,
     ChangeEmail,
     DeleteAccountOtp,
+    MfaRecoveryOtp,
 }
 
 impl ActionKind {
@@ -44,13 +45,17 @@ impl ActionKind {
             "reset_password" => Some(Self::ResetPassword),
             "change_email" => Some(Self::ChangeEmail),
             "delete_account_otp" => Some(Self::DeleteAccountOtp),
+            "mfa_recovery_otp" => Some(Self::MfaRecoveryOtp),
             _ => None,
         }
     }
 
     fn path(self) -> &'static str {
         match self {
-            Self::VerifyEmail | Self::ChangeEmail | Self::DeleteAccountOtp => "/auth/verify-email",
+            Self::VerifyEmail
+            | Self::ChangeEmail
+            | Self::DeleteAccountOtp
+            | Self::MfaRecoveryOtp => "/auth/verify-email",
             Self::ResetPassword => "/auth/reset-password",
         }
     }
@@ -61,7 +66,13 @@ impl ActionKind {
             Self::ResetPassword => "ตั้งรหัสผ่าน CampusMate ใหม่",
             Self::ChangeEmail => "ยืนยันอีเมลมหาวิทยาลัยสำหรับบัญชี CampusMate",
             Self::DeleteAccountOtp => "รหัสยืนยันการลบบัญชี CampusMate",
+            Self::MfaRecoveryOtp => "รหัสกู้คืนการยืนยันสองชั้น CampusMate",
         }
+    }
+
+    /// Mails a six-digit code instead of a link.
+    fn is_code(self) -> bool {
+        matches!(self, Self::DeleteAccountOtp | Self::MfaRecoveryOtp)
     }
 }
 
@@ -223,7 +234,20 @@ fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn message_text(kind: ActionKind, action: &str) -> String {
+/// Verification emails also carry the six-digit code for the app, derived
+/// from the same single-use challenge as the link.
+fn message_text(kind: ActionKind, action: &str, code: Option<&str>) -> String {
+    if let (ActionKind::VerifyEmail, Some(code)) = (kind, code) {
+        return format!("สวัสดี
+
+รหัสยืนยันอีเมล CampusMate ของคุณคือ {code}
+
+ใส่รหัสนี้ในแอป CampusMate ได้เลย หรือเปิดลิงก์นี้: {action}
+
+รหัสและลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง อีเมลฉบับใหม่จะแทนที่ฉบับเก่า อย่าบอกรหัสนี้กับใคร หากไม่ได้เป็นผู้สมัคร ละเว้นอีเมลนี้ได้
+
+CampusMate");
+    }
     if kind == ActionKind::DeleteAccountOtp {
         return format!(
             "สวัสดี
@@ -235,11 +259,24 @@ fn message_text(kind: ActionKind, action: &str) -> String {
 CampusMate"
         );
     }
+    if kind == ActionKind::MfaRecoveryOtp {
+        return format!(
+            "สวัสดี
+
+รหัสกู้คืนการยืนยันสองชั้นของบัญชี CampusMate คือ {action}
+
+ใส่รหัสนี้ในหน้ายืนยันสองชั้นเพื่อเข้าสู่ระบบ ระบบจะปิดการยืนยันสองชั้นให้ แล้วคุณเปิดใหม่ได้ในหน้าความปลอดภัยของบัญชี รหัสมีอายุ 10 นาที
+
+หากคุณไม่ได้เป็นผู้ขอ แปลว่ามีคนรู้รหัสผ่านของคุณ กรุณาเปลี่ยนรหัสผ่านทันทีและอย่าบอกรหัสนี้กับใคร
+
+CampusMate"
+        );
+    }
     let introduction = match kind {
         ActionKind::VerifyEmail => "กรุณายืนยันว่าคุณเป็นเจ้าของอีเมลที่ใช้สมัครบัญชี CampusMate",
         ActionKind::ResetPassword => "เราได้รับคำขอตั้งรหัสผ่านบัญชี CampusMate ใหม่",
         ActionKind::ChangeEmail => "กรุณายืนยันอีเมลมหาวิทยาลัยนี้เพื่อใช้กับบัญชี CampusMate ของคุณ",
-        ActionKind::DeleteAccountOtp => "",
+        ActionKind::DeleteAccountOtp | ActionKind::MfaRecoveryOtp => "",
     };
     format!("สวัสดี\n\n{introduction}\n\nเปิดลิงก์นี้: {action}\n\nลิงก์ใช้ได้ครั้งเดียวและมีวันหมดอายุ หากไม่ได้เป็นผู้ดำเนินการ สามารถละเว้นอีเมลนี้ได้\n\nCampusMate")
 }
@@ -262,45 +299,73 @@ fn escape_html(value: &str) -> String {
     escaped
 }
 
+fn code_box(code: &str) -> String {
+    format!(
+        r#"<div style="margin:24px 0 8px;padding:18px 0;border-radius:16px;background:#eef3fb;text-align:center;font-size:34px;line-height:40px;font-weight:700;letter-spacing:10px;color:#14213a;font-family:'SFMono-Regular',Menlo,Consolas,monospace">{code}</div>"#
+    )
+}
+
 /// Branded HTML version of `message_text`: table layout and inline styles,
 /// which is what email clients render reliably. The plain-text part stays
 /// alongside it for clients that block HTML.
-fn message_html(kind: ActionKind, action: &str) -> String {
+fn message_html(kind: ActionKind, action: &str, code: Option<&str>) -> String {
     let action = escape_html(action);
-    let (preheader, title, introduction, body) = match kind {
-        ActionKind::VerifyEmail => (
+    let code_preheader;
+    let (preheader, title, introduction, body) = match (kind, code) {
+        (ActionKind::VerifyEmail, Some(code)) => {
+            code_preheader = format!("รหัสยืนยันของคุณคือ {code}");
+            (
+                code_preheader.as_str(),
+                "ยืนยันอีเมลของคุณ",
+                "ใส่รหัสนี้ในแอป CampusMate เพื่อยืนยันอีเมลได้ทันที ไม่ต้องเปิดลิงก์",
+                format!(
+                    r#"{}<p style="margin:22px 0 0;font-size:14px;line-height:22px;color:#5d6b82">หรือกดปุ่มนี้เพื่อยืนยันผ่านเว็บไซต์</p>{}"#,
+                    code_box(code),
+                    button(&action, "ยืนยันอีเมล")
+                ),
+            )
+        }
+        (ActionKind::VerifyEmail, None) => (
             "ยืนยันอีเมลเพื่อเริ่มใช้ CampusMate",
             "ยืนยันอีเมลของคุณ",
             "กดปุ่มด้านล่างเพื่อยืนยันว่าคุณเป็นเจ้าของอีเมลนี้ แล้วกลับไปเข้าสู่ระบบในแอป CampusMate ได้เลย",
             button(&action, "ยืนยันอีเมล"),
         ),
-        ActionKind::ResetPassword => (
+        (ActionKind::ResetPassword, _) => (
             "ลิงก์ตั้งรหัสผ่านใหม่สำหรับบัญชี CampusMate",
             "ตั้งรหัสผ่านใหม่",
             "เราได้รับคำขอตั้งรหัสผ่านบัญชี CampusMate ของคุณใหม่ กดปุ่มด้านล่างเพื่อตั้งรหัสผ่าน",
             button(&action, "ตั้งรหัสผ่านใหม่"),
         ),
-        ActionKind::ChangeEmail => (
+        (ActionKind::ChangeEmail, _) => (
             "ยืนยันอีเมลมหาวิทยาลัยสำหรับบัญชี CampusMate",
             "ยืนยันอีเมลมหาวิทยาลัย",
             "กดปุ่มด้านล่างเพื่อใช้อีเมลมหาวิทยาลัยนี้กับบัญชี CampusMate ของคุณ",
             button(&action, "ยืนยันอีเมลนี้"),
         ),
-        ActionKind::DeleteAccountOtp => (
+        (ActionKind::MfaRecoveryOtp, _) => (
+            "รหัสกู้คืนการยืนยันสองชั้น CampusMate",
+            "รหัสกู้คืนการยืนยันสองชั้น",
+            "ใส่รหัสนี้ในหน้ายืนยันสองชั้นเพื่อเข้าสู่ระบบ ระบบจะปิดการยืนยันสองชั้นให้ แล้วคุณเปิดใหม่ได้ในหน้าความปลอดภัยของบัญชี รหัสมีอายุ 10 นาที",
+            code_box(&action),
+        ),
+        (ActionKind::DeleteAccountOtp, _) => (
             "รหัสยืนยันการลบบัญชี CampusMate",
             "รหัสยืนยันการลบบัญชี",
             "ใช้รหัสนี้ในแอปเพื่อยืนยันการลบบัญชี CampusMate อย่างถาวร รหัสมีอายุ 10 นาที",
-            format!(
-                r#"<div style="margin:24px 0 8px;padding:18px 0;border-radius:16px;background:#eef3fb;text-align:center;font-size:34px;line-height:40px;font-weight:700;letter-spacing:10px;color:#14213a;font-family:'SFMono-Regular',Menlo,Consolas,monospace">{action}</div>"#
-            ),
+            code_box(&action),
         ),
     };
-    let notice = if kind == ActionKind::DeleteAccountOtp {
+    let notice = if kind == ActionKind::VerifyEmail && code.is_some() {
+        "รหัสและลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง อีเมลฉบับใหม่จะแทนที่ฉบับเก่า อย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ หากคุณไม่ได้เป็นผู้สมัคร ละเว้นอีเมลนี้ได้เลย"
+    } else if kind == ActionKind::DeleteAccountOtp {
         "หากคุณไม่ได้เป็นผู้ขอลบบัญชี กรุณาเปลี่ยนรหัสผ่านทันที และอย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ"
+    } else if kind == ActionKind::MfaRecoveryOtp {
+        "หากคุณไม่ได้เป็นผู้ขอ แปลว่ามีคนรู้รหัสผ่านของคุณ กรุณาเปลี่ยนรหัสผ่านทันที และอย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ"
     } else {
         "ลิงก์ใช้ได้ครั้งเดียวและมีวันหมดอายุ หากคุณไม่ได้เป็นผู้ดำเนินการ ละเว้นอีเมลนี้ได้เลย บัญชีของคุณจะไม่ถูกเปลี่ยนแปลง"
     };
-    let fallback = if kind == ActionKind::DeleteAccountOtp {
+    let fallback = if kind.is_code() {
         String::new()
     } else {
         format!(
@@ -371,7 +436,7 @@ impl Configuration {
         kind: ActionKind,
         payload: &ChallengePayload,
     ) -> Result<(), DeliveryFailure> {
-        let action = if kind == ActionKind::DeleteAccountOtp {
+        let action = if kind.is_code() {
             if !valid_code(&payload.code) {
                 return Err(DeliveryFailure {
                     code: "invalid-payload",
@@ -388,8 +453,19 @@ impl Configuration {
             retry: false,
             retry_after: 0,
         })?;
-        let text = message_text(kind, &action);
-        let html = message_html(kind, &action);
+        let code = if kind == ActionKind::VerifyEmail {
+            campusmate_backend::auth::verification_code(&payload.token)
+        } else {
+            None
+        };
+        let text = message_text(kind, &action, code.as_deref());
+        let html = message_html(kind, &action, code.as_deref());
+        // The code in the subject shows in the inbox preview, so the app can
+        // be confirmed without opening the email.
+        let subject = code.as_deref().map_or_else(
+            || kind.subject().to_owned(),
+            |code| format!("{code} คือรหัสยืนยันอีเมล CampusMate"),
+        );
         let future = async {
             match &self.sender {
                 Sender::Resend { client, api_key } => {
@@ -399,7 +475,7 @@ impl Configuration {
                         .header("Idempotency-Key", format!("campusmate-auth/{}", job.id))
                         .json(&json!({
                             "from": self.from.to_string(), "to": [payload.email],
-                            "reply_to": self.from.email.to_string(), "subject": kind.subject(),
+                            "reply_to": self.from.email.to_string(), "subject": subject,
                             "text": text,
                             "html": html,
                             "headers": { "X-Auto-Response-Suppress": "OOF, AutoReply" }
@@ -429,7 +505,7 @@ impl Configuration {
                         .from(self.from.clone())
                         .reply_to(self.from.clone())
                         .to(Mailbox::new(None, recipient))
-                        .subject(kind.subject())
+                        .subject(subject.as_str())
                         .date(job.created_at.into())
                         .message_id(Some(format!(
                             "<campusmate-auth-{}@{}>",
@@ -470,10 +546,10 @@ impl Configuration {
 
 async fn claim(pool: &PgPool) -> Result<Option<Job>, WorkerError> {
     // Recover crashed final attempts; their sensitive payload must not remain.
-    sqlx::query("UPDATE outbox SET payload='{}'::jsonb,finished_at=now(),lease_id=NULL,locked_until=NULL,last_error_code='attempt-limit' WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts>=$1 AND (locked_until IS NULL OR locked_until<=now())")
+    sqlx::query("UPDATE outbox SET payload='{}'::jsonb,finished_at=now(),lease_id=NULL,locked_until=NULL,last_error_code='attempt-limit' WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts>=$1 AND (locked_until IS NULL OR locked_until<=now())")
         .bind(MAX_ATTEMPTS).execute(pool).await.map_err(|_| WorkerError::Database)?;
     let lease = Uuid::new_v4();
-    let row = sqlx::query("WITH candidate AS (SELECT id FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1 AND next_attempt_at<=now() AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE outbox o SET lease_id=$2,locked_until=now()+make_interval(secs=>$3),attempts=o.attempts+1 FROM candidate c WHERE o.id=c.id RETURNING o.id,o.user_id,o.kind,o.payload,o.attempts,o.created_at")
+    let row = sqlx::query("WITH candidate AS (SELECT id FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1 AND next_attempt_at<=now() AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE outbox o SET lease_id=$2,locked_until=now()+make_interval(secs=>$3),attempts=o.attempts+1 FROM candidate c WHERE o.id=c.id RETURNING o.id,o.user_id,o.kind,o.payload,o.attempts,o.created_at")
         .bind(MAX_ATTEMPTS).bind(lease).bind(LEASE_SECONDS as f64)
         .fetch_optional(pool).await.map_err(|_| WorkerError::Database)?;
     row.map(|row| {
@@ -497,10 +573,14 @@ async fn still_valid(
     job: &Job,
     payload: &ChallengePayload,
 ) -> Result<bool, WorkerError> {
-    if job.kind == "delete_account_otp" {
+    if let Some(purpose) = match job.kind.as_str() {
+        "delete_account_otp" => Some("delete_account"),
+        "mfa_recovery_otp" => Some("mfa_recovery"),
+        _ => None,
+    } {
         let digest = Sha256::digest(payload.code.as_bytes()).to_vec();
-        return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox o JOIN accounts a ON a.id=o.user_id JOIN account_otps t ON t.user_id=a.id AND t.purpose='delete_account' WHERE o.id=$1 AND o.lease_id=$2 AND o.locked_until>now() AND o.finished_at IS NULL AND o.delivered_at IS NULL AND a.id=$3 AND a.email=$4 AND NOT a.suspended AND a.deleted_at IS NULL AND t.code_hash=$5 AND t.used_at IS NULL AND t.expires_at>now()+interval '30 seconds')")
-            .bind(job.id).bind(job.lease).bind(&job.user_id).bind(&payload.email).bind(digest)
+        return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox o JOIN accounts a ON a.id=o.user_id JOIN account_otps t ON t.user_id=a.id AND t.purpose=$6 WHERE o.id=$1 AND o.lease_id=$2 AND o.locked_until>now() AND o.finished_at IS NULL AND o.delivered_at IS NULL AND a.id=$3 AND a.email=$4 AND NOT a.suspended AND a.deleted_at IS NULL AND t.code_hash=$5 AND t.used_at IS NULL AND t.expires_at>now()+interval '30 seconds')")
+            .bind(job.id).bind(job.lease).bind(&job.user_id).bind(&payload.email).bind(digest).bind(purpose)
             .fetch_one(pool).await.map_err(|_| WorkerError::Database);
     }
     if job.kind == "change_email" {
@@ -562,7 +642,7 @@ async fn process_one(pool: &PgPool, config: &Configuration) -> Result<bool, Work
             return Ok(true);
         }
     };
-    let secret_valid = if kind == ActionKind::DeleteAccountOtp {
+    let secret_valid = if kind.is_code() {
         valid_code(&payload.code)
     } else {
         valid_token(&payload.token)
@@ -664,7 +744,7 @@ const IDLE_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Time until the earliest queued account email may be sent or retried.
 async fn next_due(pool: &PgPool) -> Result<Option<Duration>, WorkerError> {
-    let seconds: Option<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM min(GREATEST(next_attempt_at,COALESCE(locked_until,next_attempt_at)))-now())::float8 FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1")
+    let seconds: Option<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM min(GREATEST(next_attempt_at,COALESCE(locked_until,next_attempt_at)))-now())::float8 FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1")
         .bind(MAX_ATTEMPTS)
         .fetch_one(pool)
         .await
@@ -740,12 +820,36 @@ mod tests {
         let html = message_html(
             ActionKind::ResetPassword,
             "https://getcampusmate.app/auth/reset-password#token=a&b<c",
+            None,
         );
         assert!(html.contains("token=a&amp;b&lt;c"));
         assert!(!html.contains("a&b<c"));
         assert!(html.contains(LOGO_URL));
-        let otp = message_html(ActionKind::DeleteAccountOtp, "123456");
+        let otp = message_html(ActionKind::DeleteAccountOtp, "123456", None);
         assert!(otp.contains(">123456<") && !otp.contains("href=\"123456\""));
+        let recovery = message_html(ActionKind::MfaRecoveryOtp, "654321", None);
+        assert!(recovery.contains(">654321<") && !recovery.contains("href=\"654321\""));
+        assert!(message_text(ActionKind::MfaRecoveryOtp, "654321", None).contains("654321"));
+        assert_eq!(
+            ActionKind::parse("mfa_recovery_otp").map(ActionKind::is_code),
+            Some(true)
+        );
+        let token = "c".repeat(64);
+        let code = campusmate_backend::auth::verification_code(&token).unwrap();
+        assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
+        let verify = message_html(
+            ActionKind::VerifyEmail,
+            "https://getcampusmate.app/auth/verify-email#token=x",
+            Some(&code),
+        );
+        assert!(
+            verify.contains(&format!(">{code}<"))
+                && verify.contains("href=\"https://getcampusmate.app/auth/verify-email#token=x\"")
+        );
+        assert!(message_text(ActionKind::VerifyEmail, "link", Some(&code)).contains(&code));
+        assert!(
+            !message_html(ActionKind::VerifyEmail, "link", None).contains("letter-spacing:10px")
+        );
     }
 
     #[test]

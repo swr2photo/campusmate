@@ -64,6 +64,18 @@ pub struct TokenResponse {
     refresh_token: String,
     expires_in: i64,
     user: Principal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mfa: Option<Value>,
+}
+
+pub(crate) fn pending_mfa(user: Principal, challenge: Value) -> TokenResponse {
+    TokenResponse {
+        access_token: String::new(),
+        refresh_token: String::new(),
+        expires_in: 0,
+        user,
+        mfa: Some(challenge),
+    }
 }
 
 pub(crate) fn principal(row: &PgRow) -> Result<Principal, ApiError> {
@@ -120,13 +132,42 @@ pub(crate) fn validate_new_password(password: &str) -> Result<(), ApiError> {
 }
 
 pub(crate) fn validate_signup_email(email: &str) -> Result<(), ApiError> {
-    let local = email.strip_suffix("@psu.ac.th").unwrap_or_default();
-    if local.len() != 10 || !local.bytes().all(|b| b.is_ascii_digit()) {
+    if let Some(local) = email.strip_suffix("@psu.ac.th") {
+        if local.len() != 10 || !local.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::invalid(
+                "สำหรับ @psu.ac.th ต้องใช้อีเมลรหัสนักศึกษา 10 หลัก @psu.ac.th",
+            ));
+        }
+        return Ok(());
+    }
+    if !is_university_email(email) {
         return Err(ApiError::invalid(
-            "สมัครใหม่ต้องใช้อีเมลรหัสนักศึกษา 10 หลัก @psu.ac.th",
+            "สมัครใหม่ต้องใช้อีเมลนักศึกษามหาวิทยาลัยในประเทศไทย (@*.ac.th)",
         ));
     }
     Ok(())
+}
+
+/// A Thai university mail domain. Signup adds PSU's student-ID rule on top;
+/// the business gate checks only this, so an existing verified account is
+/// never locked out by a later change to the signup format.
+pub(crate) fn is_university_email(email: &str) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map(|(_, domain)| domain)
+        .unwrap_or_default();
+    [
+        "ac.th",
+        "ku.th",
+        "kkumail.com",
+        "bumail.net",
+        "silpakorn.edu",
+        "mahidol.edu",
+    ]
+    .iter()
+    .any(|suffix| {
+        (domain == *suffix && *suffix != "ac.th") || domain.ends_with(&format!(".{suffix}"))
+    })
 }
 
 fn valid_token(token: &str) -> bool {
@@ -225,6 +266,9 @@ pub(crate) async fn create_session(
     user: Principal,
     family_id: Uuid,
 ) -> Result<TokenResponse, ApiError> {
+    if let Some(challenge) = crate::mfa::login_challenge(connection, &user.uid, family_id).await? {
+        return Ok(pending_mfa(user, challenge));
+    }
     let access_token = new_token()?;
     let refresh_token = new_token()?;
     sqlx::query(
@@ -244,6 +288,7 @@ pub(crate) async fn create_session(
         refresh_token,
         expires_in: ACCESS_SECONDS,
         user,
+        mfa: None,
     })
 }
 
@@ -292,11 +337,13 @@ pub async fn signup(
          ON CONFLICT(email) DO NOTHING RETURNING id AS user_id,email,email_verified,role",
     )
     .bind(user_id)
-    .bind(email)
+    .bind(&email)
     .bind(password_hash)
     .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
+    .await?;
+
+    // An existing address never yields a session here; that is what login is for.
+    let row = row.ok_or_else(|| {
         ApiError::new(
             "already-exists",
             "An account already uses this email address",
@@ -309,7 +356,9 @@ pub async fn signup(
     .bind(&user.uid)
     .execute(&mut *tx)
     .await?;
-    enqueue_challenge(&mut tx, &user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+    if !user.email_verified {
+        enqueue_challenge(&mut tx, &user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+    }
     let response = create_session(&mut tx, user, Uuid::new_v4()).await?;
     tx.commit().await?;
     Ok(Json(response))
@@ -391,7 +440,9 @@ pub async fn reauthorize_session(
         "SELECT a.id AS user_id,a.email,a.email_verified,a.role
          FROM sessions s JOIN accounts a ON a.id=s.user_id
          WHERE s.access_hash=$1 AND s.revoked_at IS NULL AND s.used_at IS NULL
-         AND s.expires_at>now() AND NOT a.suspended AND a.deleted_at IS NULL",
+         AND s.expires_at>now() AND NOT a.suspended AND a.deleted_at IS NULL
+         AND (NOT EXISTS(SELECT 1 FROM user_mfa m WHERE m.user_id=a.id AND m.enabled)
+           OR EXISTS(SELECT 1 FROM mfa_families f WHERE f.user_id=a.id AND f.family_id=s.family_id))",
     )
     .bind(digest)
     .fetch_optional(connection)
@@ -423,7 +474,7 @@ pub fn require_business_identity(user: Principal) -> Result<Principal, ApiError>
         error.details = Some(json!({"reason":"EMAIL_NOT_VERIFIED"}));
         return Err(error);
     }
-    if !user.email.ends_with("@psu.ac.th") {
+    if !is_university_email(&user.email) {
         let mut error = ApiError::new("permission-denied", "กรุณายืนยันอีเมลมหาวิทยาลัยก่อนใช้งาน");
         error.details = Some(json!({"reason":"CAMPUS_EMAIL_REQUIRED"}));
         return Err(error);
@@ -633,20 +684,192 @@ pub async fn request_verification(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let user = authenticate_session(&state, &headers).await?;
-    crate::throttle(&state.db, "auth-verification", &user.uid, 3).await?;
+    let mut result = send_verification(&state, &user.uid, true).await?;
+    result["ok"] = json!(true);
+    result["message"] = json!("If verification is needed, an email will be sent");
+    Ok(Json(result))
+}
+
+/// A still-valid verification email this recent is reused when signing in.
+const VERIFICATION_REUSE_SECONDS: i64 = 10 * 60;
+/// "ส่งอีกครั้ง" may replace it after a minute.
+const VERIFICATION_RESEND_SECONDS: i64 = 60;
+const VERIFICATION_EMAILS_PER_DAY: i64 = 10;
+const VERIFICATION_CODE_ATTEMPTS: i32 = 5;
+
+/// Sends a verification email only when the account still needs one and no
+/// recent email is waiting in the inbox. Every new email replaces the
+/// previous link and code, so signing in twice must not void the first one.
+/// Returns `{alreadyVerified}` or `{sent, sentAt}` (epoch milliseconds).
+pub(crate) async fn send_verification(
+    state: &AppState,
+    uid: &str,
+    force: bool,
+) -> Result<Value, ApiError> {
+    crate::throttle(&state.db, "auth-verification", uid, 3).await?;
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query("SELECT id AS user_id,email,email_verified,role FROM accounts WHERE id=$1 AND NOT suspended AND deleted_at IS NULL FOR UPDATE")
+        .bind(uid).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
+    let user = principal(&row)?;
+    if user.email_verified {
+        tx.commit().await?;
+        return Ok(json!({"alreadyVerified":true,"sent":false}));
+    }
+    let last = sqlx::query(
+        "SELECT (extract(epoch FROM max(o.created_at))*1000)::bigint AS sent_ms,
+                extract(epoch FROM now()-max(o.created_at))::bigint AS age_seconds,
+                count(*) FILTER (WHERE o.created_at>now()-interval '1 day') AS today,
+                EXISTS(SELECT 1 FROM auth_challenges c WHERE c.user_id=$1 AND c.kind='verify_email'
+                       AND c.used_at IS NULL AND c.expires_at>now()) AS active
+         FROM outbox o WHERE o.user_id=$1 AND o.kind='verify_email'",
+    )
+    .bind(uid)
+    .fetch_one(&mut *tx)
+    .await?;
+    let sent_ms: Option<i64> = last.try_get("sent_ms")?;
+    let age: Option<i64> = last.try_get("age_seconds")?;
+    let today: i64 = last.try_get("today")?;
+    let active: bool = last.try_get("active")?;
+    let window = if force {
+        VERIFICATION_RESEND_SECONDS
+    } else {
+        VERIFICATION_REUSE_SECONDS
+    };
+    if active && age.is_some_and(|seconds| seconds < window) {
+        tx.commit().await?;
+        return Ok(json!({"sent":false,"sentAt":sent_ms}));
+    }
+    if today >= VERIFICATION_EMAILS_PER_DAY {
+        let mut error = ApiError::new(
+            "resource-exhausted",
+            "ส่งอีเมลยืนยันครบจำนวนของวันนี้แล้ว กรุณาใช้อีเมลล่าสุดที่ได้รับ",
+        );
+        error.details = Some(json!({"reason":"VERIFICATION_DAILY_LIMIT","sentAt":sent_ms}));
+        return Err(error);
+    }
+    enqueue_challenge(&mut tx, &user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+    // The outbox row's created_at is this transaction's now().
+    let sent_ms: i64 = sqlx::query_scalar("SELECT (extract(epoch FROM now())*1000)::bigint")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(json!({"sent":true,"sentAt":sent_ms}))
+}
+
+/// The six-digit code printed in a verification email. It is derived from the
+/// email's own single-use challenge, so the link and the code are one secret:
+/// using either consumes both, and a newer email replaces both.
+pub fn verification_code_from_hash(token_hash: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"campusmate-verify-email-code:")
+        .chain_update(token_hash)
+        .finalize();
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    format!("{:06}", u64::from_be_bytes(bytes) % 1_000_000)
+}
+
+/// The code for the raw token in an outbox payload (mail worker side).
+pub fn verification_code(token: &str) -> Option<String> {
+    token_hash(token)
+        .ok()
+        .map(|hash| verification_code_from_hash(&hash))
+}
+
+fn same_code(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Confirms the account email with the code from the newest verification
+/// email, for the signed-in (still unverified) session. Five wrong codes void
+/// that email; the owner then asks for a new one.
+pub(crate) async fn verify_email_code(
+    state: &AppState,
+    headers: &HeaderMap,
+    code: &str,
+) -> Result<Value, ApiError> {
+    use sha2::{Digest, Sha256};
+    let user = authenticate_session(state, headers).await?;
+    let code = code.trim();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiError::invalid("กรุณากรอกรหัส 6 หลักจากอีเมล"));
+    }
+    crate::throttle(
+        &state.db,
+        "auth-verify-code",
+        &user.uid,
+        VERIFICATION_CODE_ATTEMPTS,
+    )
+    .await?;
     let mut tx = state.db.begin().await?;
     let row = sqlx::query("SELECT id AS user_id,email,email_verified,role FROM accounts WHERE id=$1 AND NOT suspended AND deleted_at IS NULL FOR UPDATE")
         .bind(&user.uid).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
-    let locked_user = principal(&row)?;
-    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox WHERE user_id=$1 AND kind='verify_email' AND created_at>now()-interval '60 seconds')")
-        .bind(&user.uid).fetch_one(&mut *tx).await?;
-    if !locked_user.email_verified && !recent {
-        enqueue_challenge(&mut tx, &locked_user, "verify_email", 24.0 * 60.0 * 60.0).await?;
+    if principal(&row)?.email_verified {
+        tx.commit().await?;
+        return Ok(json!({"verified":true,"alreadyVerified":true}));
     }
+    let challenge = sqlx::query(
+        "SELECT token_hash,expires_at FROM auth_challenges WHERE user_id=$1 AND kind='verify_email'
+         AND used_at IS NULL AND expires_at>now() ORDER BY expires_at DESC LIMIT 1",
+    )
+    .bind(&user.uid)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(challenge) = challenge else {
+        let mut error = ApiError::new("deadline-exceeded", "รหัสนี้หมดอายุแล้ว กรุณากดส่งรหัสใหม่");
+        error.details = Some(json!({"reason":"CODE_EXPIRED"}));
+        return Err(error);
+    };
+    let hash: Vec<u8> = challenge.try_get("token_hash")?;
+    if !same_code(
+        verification_code_from_hash(&hash).as_bytes(),
+        code.as_bytes(),
+    ) {
+        // Failures are counted per email and kept until it expires.
+        let expires: chrono::DateTime<chrono::Utc> = challenge.try_get("expires_at")?;
+        let key = hex::encode(Sha256::digest(format!(
+            "verify-code-failures:{}",
+            hex::encode(&hash)
+        )));
+        let failures: i32 = sqlx::query_scalar(
+            "INSERT INTO rate_limits(key,window_start,count) VALUES($1,$2,1)
+             ON CONFLICT(key) DO UPDATE SET count=rate_limits.count+1 RETURNING count",
+        )
+        .bind(key)
+        .bind(expires)
+        .fetch_one(&mut *tx)
+        .await?;
+        if failures >= VERIFICATION_CODE_ATTEMPTS {
+            sqlx::query("UPDATE auth_challenges SET used_at=now() WHERE user_id=$1 AND kind='verify_email' AND used_at IS NULL")
+                .bind(&user.uid)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let mut error = ApiError::new(
+                "resource-exhausted",
+                "ใส่รหัสผิดหลายครั้ง รหัสนี้ใช้ไม่ได้แล้ว กรุณากดส่งรหัสใหม่",
+            );
+            error.details = Some(json!({"reason":"CODE_LOCKED"}));
+            return Err(error);
+        }
+        tx.commit().await?;
+        let mut error = ApiError::invalid("รหัสไม่ถูกต้อง กรุณาตรวจสอบรหัสในอีเมลล่าสุดอีกครั้ง");
+        error.details = Some(
+            json!({"reason":"INVALID_CODE","attemptsLeft":VERIFICATION_CODE_ATTEMPTS - failures}),
+        );
+        return Err(error);
+    }
+    sqlx::query("UPDATE auth_challenges SET used_at=now() WHERE user_id=$1 AND kind='verify_email' AND used_at IS NULL")
+        .bind(&user.uid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE accounts SET email_verified=true WHERE id=$1")
+        .bind(&user.uid)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"ok":true,"message":"If verification is needed, an email will be sent"}),
-    ))
+    Ok(json!({"verified":true}))
 }
 
 pub async fn forgot_password(
@@ -695,6 +918,10 @@ pub async fn reset_password(
         .bind(password_hash)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM mfa_challenges WHERE user_id=$1")
+        .bind(&owner)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("UPDATE sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE user_id=$1")
         .bind(owner)
         .execute(&mut *tx)
@@ -710,18 +937,69 @@ mod database_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_students_from_other_universities_can_use_business_routes() {
+        for email in [
+            "student@chula.ac.th",
+            "student@cmu.ac.th",
+            "student@ku.th",
+            "student@kkumail.com",
+        ] {
+            let user = Principal {
+                uid: "student".into(),
+                email: email.into(),
+                email_verified: true,
+                role: "user".into(),
+            };
+            assert!(require_business_identity(user.clone()).is_ok());
+            assert!(require_business_identity(Principal {
+                email_verified: false,
+                ..user
+            })
+            .is_err());
+        }
+    }
 
     #[test]
     fn new_accounts_require_student_email_without_domain_lookalikes() {
         assert!(validate_signup_email("6912345678@psu.ac.th").is_ok());
+        assert!(validate_signup_email("student@sub.psu.ac.th").is_ok());
+        assert!(validate_signup_email("student@ku.th").is_ok());
         for email in [
             "student@psu.ac.th",
             "123@psu.ac.th",
             "6912345678@gmail.com",
             "6912345678@psu.ac.th.evil.test",
-            "6912345678@sub.psu.ac.th",
+            "student@university.ac.th.evil.test",
         ] {
             assert!(validate_signup_email(email).is_err());
+        }
+    }
+
+    #[test]
+    fn the_signup_student_id_rule_never_locks_out_an_existing_verified_account() {
+        // Signup refuses this PSU address; an account that already has it keeps working.
+        assert!(validate_signup_email("firstname.l@psu.ac.th").is_err());
+        let user = Principal {
+            uid: "staff".into(),
+            email: "firstname.l@psu.ac.th".into(),
+            email_verified: true,
+            role: "user".into(),
+        };
+        assert!(require_business_identity(user).is_ok());
+        for email in [
+            "someone@gmail.com",
+            "x@ac.th",
+            "x@psu.ac.th.evil.test",
+            "x@evilku.th",
+        ] {
+            let user = Principal {
+                uid: "x".into(),
+                email: email.into(),
+                email_verified: true,
+                role: "user".into(),
+            };
+            assert!(require_business_identity(user).is_err(), "{email}");
         }
     }
 

@@ -21,14 +21,25 @@ export const PIN_SIZE = 46;
 export const PIN_SELECTED_SIZE = 60;
 const CALLOUT_MAX = 200;
 
-export const PIN_KINDS = {
-  cafe: { icon: 'cup.and.saucer.fill', color: '#C77B4A', label: 'คาเฟ่' },
-  sports: { icon: 'basketball.fill', color: '#FF8A3D', label: 'กีฬา' },
-  gym: { icon: 'dumbbell.fill', color: '#7B6CF6', label: 'ฟิตเนส' },
-  running: { icon: 'figure.run', color: '#F25F5C', label: 'วิ่ง' },
-  study: { icon: 'book.fill', color: '#3D7BD9', label: 'อ่านหนังสือ' },
-  chill: { icon: 'leaf.fill', color: '#2FA36B', label: 'พักผ่อน' },
+// One pin style per place category (see activities/categories.js), plus
+// appointments. Older category ids still in stored spots map onto these.
+const KINDS = {
+  sport: { icon: 'basketball.fill', color: '#FF8A3D', label: 'กีฬา' },
+  club_and_union: { icon: 'person.3.fill', color: '#7B6CF6', label: 'ชมรม' },
+  coworking_and_study: { icon: 'book.fill', color: '#3D7BD9', label: 'อ่านหนังสือ' },
+  recreation_and_park: { icon: 'leaf.fill', color: '#2FA36B', label: 'พักผ่อน' },
+  auditorium_and_hall: { icon: 'building.columns.fill', color: '#9B59B6', label: 'หอประชุม' },
+  canteen_and_market: { icon: 'cup.and.saucer.fill', color: '#C77B4A', label: 'อาหาร' },
   appointment: { icon: 'calendar', color: '#E5484D', label: 'นัดของฉัน' },
+};
+export const PIN_KINDS = {
+  ...KINDS,
+  sports: KINDS.sport,
+  gym: KINDS.sport,
+  running: KINDS.sport,
+  study: KINDS.coworking_and_study,
+  chill: KINDS.recreation_and_park,
+  cafe: KINDS.canteen_and_market,
 };
 
 function useLoop(active, build) {

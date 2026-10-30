@@ -11,10 +11,78 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::{auth, error::ApiError, events, notify, AppState};
+use crate::{
+    auth,
+    campus::{Campus, OFF_CAMPUS_RADIUS_METERS},
+    error::ApiError,
+    events, notify, AppState,
+};
 
-const CAMPUS: (f64, f64) = (7.008453, 100.497914);
-const RADIUS_METERS: f64 = 3000.0;
+/// Google place types that count as public venues for meeting off campus.
+const PUBLIC_PLACE_TYPES: &[&str] = &[
+    "cafe",
+    "coffee_shop",
+    "restaurant",
+    "food_court",
+    "bakery",
+    "dessert_shop",
+    "tea_house",
+    "shopping_mall",
+    "library",
+    "book_store",
+    "park",
+    "museum",
+    "movie_theater",
+    "sports_complex",
+];
+/// Never a meeting place for people who just met in the app.
+const PRIVATE_PLACE_TYPES: &[&str] = &[
+    "lodging",
+    "hotel",
+    "motel",
+    "hostel",
+    "guest_house",
+    "bed_and_breakfast",
+    "apartment_building",
+    "apartment_complex",
+    "housing_complex",
+    "bar",
+    "night_club",
+    "casino",
+];
+/// Autocomplete accepts at most five primary types.
+const OFF_CAMPUS_SEARCH_TYPES: &[&str] = &["cafe", "restaurant", "shopping_mall", "library", "park"];
+
+/// On your own campus (the default), or a public venue near it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Campus,
+    OffCampus,
+}
+
+fn scope_of(value: &Value) -> Scope {
+    if value["scope"].as_str() == Some("offCampus") || value["offCampus"].as_bool() == Some(true) {
+        Scope::OffCampus
+    } else {
+        Scope::Campus
+    }
+}
+
+fn public_venue(types: &[&str]) -> bool {
+    types.iter().any(|t| PUBLIC_PLACE_TYPES.contains(t))
+        && !types.iter().any(|t| PRIVATE_PLACE_TYPES.contains(t))
+}
+
+async fn campus_of(state: &AppState, user: &auth::Principal) -> Result<&'static Campus, ApiError> {
+    crate::campus::for_user(&state.db, &user.uid, &user.email)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                "failed-precondition",
+                "มหาวิทยาลัยของคุณยังไม่มีข้อมูลวิทยาเขต จึงยังเลือกสถานที่ไม่ได้",
+            )
+        })
+}
 
 fn id_arg<'a>(data: &'a Value, key: &str, label: &str) -> Result<&'a str, ApiError> {
     data[key]
@@ -27,23 +95,6 @@ fn id_arg<'a>(data: &'a Value, key: &str, label: &str) -> Result<&'a str, ApiErr
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         })
         .ok_or_else(|| ApiError::invalid(format!("{label} ไม่ถูกต้อง")))
-}
-
-pub fn distance_meters(latitude: f64, longitude: f64) -> f64 {
-    let rad = std::f64::consts::PI / 180.0;
-    let d_lat = (latitude - CAMPUS.0) * rad;
-    let d_lng = (longitude - CAMPUS.1) * rad;
-    let h = (d_lat / 2.0).sin().powi(2)
-        + (latitude * rad).cos() * (CAMPUS.0 * rad).cos() * (d_lng / 2.0).sin().powi(2);
-    6_371_000.0 * 2.0 * h.sqrt().min(1.0).asin()
-}
-
-fn valid_point(latitude: f64, longitude: f64) -> bool {
-    latitude.is_finite()
-        && longitude.is_finite()
-        && latitude.abs() <= 90.0
-        && longitude.abs() <= 180.0
-        && distance_meters(latitude, longitude) <= RADIUS_METERS
 }
 
 fn out_of_range(message: &str) -> ApiError {
@@ -117,7 +168,7 @@ async fn places(path: &str, body: Option<Value>) -> Result<Value, ApiError> {
         ),
         None => client
             .get(url)
-            .header("X-Goog-FieldMask", "id,displayName,location"),
+            .header("X-Goog-FieldMask", "id,displayName,location,types"),
     };
     let response = request
         .header("X-Goog-Api-Key", key)
@@ -138,17 +189,38 @@ async fn places(path: &str, body: Option<Value>) -> Result<Value, ApiError> {
     serde_json::from_slice(&bytes).map_err(|_| ApiError::unavailable("บริการค้นหาสถานที่ขัดข้อง"))
 }
 
-async fn resolve_place(place_id: &str) -> Result<Value, ApiError> {
+async fn resolve_place(place_id: &str, campus: &Campus, scope: Scope) -> Result<Value, ApiError> {
     let place = places(&format!("places/{place_id}"), None).await?;
     let latitude = place["location"]["latitude"].as_f64().unwrap_or(f64::NAN);
     let longitude = place["location"]["longitude"].as_f64().unwrap_or(f64::NAN);
-    if !valid_point(latitude, longitude) {
-        return Err(out_of_range("สถานที่อยู่นอกรัศมี 3 กม. จาก ม.อ. หาดใหญ่"));
+    let types: Vec<&str> = place["types"]
+        .as_array()
+        .map(|types| types.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match scope {
+        Scope::Campus if !campus.contains(latitude, longitude) => {
+            return Err(out_of_range(
+                "สถานที่นี้อยู่นอกมหาวิทยาลัยของคุณ ถ้าจะนัดข้างนอก ให้เลือกโหมดนอกมหาวิทยาลัย",
+            ));
+        }
+        Scope::OffCampus if !campus.near(latitude, longitude) => {
+            return Err(out_of_range("สถานที่อยู่ไกลจากมหาวิทยาลัยเกิน 10 กม."));
+        }
+        Scope::OffCampus if !public_venue(&types) => {
+            return Err(out_of_range(
+                "นัดนอกมหาวิทยาลัยได้เฉพาะสถานที่สาธารณะ เช่น คาเฟ่ ร้านอาหาร ห้าง ห้องสมุด หรือสวนสาธารณะ",
+            ));
+        }
+        _ => {}
     }
     Ok(json!({
         "id": place["id"].as_str().unwrap_or(place_id),
         "name": place["displayName"]["text"].as_str().unwrap_or("สถานที่บนแผนที่"),
         "latitude": latitude, "longitude": longitude,
+        "offCampus": scope == Scope::OffCampus,
+        "scope": if scope == Scope::OffCampus { "offCampus" } else { "campus" },
+        "campusId": campus.id,
+        "campusName": campus.name,
     }))
 }
 
@@ -169,12 +241,18 @@ pub async fn search_places(
     if input.chars().count() < 2 {
         return Ok(json!({"places":[]}));
     }
-    let result = places(
-        "places:autocomplete",
-        Some(json!({"input":input,"locationRestriction":{"circle":{"center":{"latitude":CAMPUS.0,"longitude":CAMPUS.1},"radius":RADIUS_METERS}},
-            "includedRegionCodes":["th"],"languageCode":"th"})),
-    )
-    .await?;
+    let campus = campus_of(state, &user).await?;
+    let scope = scope_of(&data);
+    let radius = match scope {
+        Scope::Campus => campus.radius_meters,
+        Scope::OffCampus => OFF_CAMPUS_RADIUS_METERS,
+    };
+    let mut body = json!({"input":input,"locationRestriction":{"circle":{"center":{"latitude":campus.latitude,"longitude":campus.longitude},"radius":radius}},
+        "includedRegionCodes":["th"],"languageCode":"th"});
+    if scope == Scope::OffCampus {
+        body["includedPrimaryTypes"] = json!(OFF_CAMPUS_SEARCH_TYPES);
+    }
+    let result = places("places:autocomplete", Some(body)).await?;
     let places: Vec<Value> = result["suggestions"]
         .as_array()
         .cloned()
@@ -198,15 +276,18 @@ pub async fn resolve_campus_place(
     let user = auth::authenticate_session(state, headers).await?;
     crate::throttle(&state.db, "places-resolve", &user.uid, 60).await?;
     let id = id_arg(&data, "placeId", "Place ID")?;
-    Ok(json!({"place": resolve_place(id).await?}))
+    let campus = campus_of(state, &user).await?;
+    Ok(json!({"place": resolve_place(id, campus, scope_of(&data)).await?}))
 }
 
-async fn location(tx: &mut PgConnection, raw: &Value) -> Result<Value, ApiError> {
+async fn location(tx: &mut PgConnection, raw: &Value, campus: &Campus) -> Result<Value, ApiError> {
     match raw["kind"].as_str().unwrap_or_default() {
         "google" => {
             let id = id_arg(raw, "placeId", "Place ID")?;
-            let place = resolve_place(id).await?;
-            Ok(json!({"kind":"google","placeId":place["id"]}))
+            let scope = scope_of(raw);
+            let place = resolve_place(id, campus, scope).await?;
+            Ok(json!({"kind":"google","placeId":place["id"],"name":place["name"],"latitude":place["latitude"],"longitude":place["longitude"],
+                "campusId":campus.id,"campusName":campus.name,"scope":if scope == Scope::OffCampus {"offCampus"} else {"campus"},"offCampus":scope == Scope::OffCampus}))
         }
         "campus" => {
             let spot = id_arg(raw, "spotId", "สถานที่")?;
@@ -214,13 +295,9 @@ async fn location(tx: &mut PgConnection, raw: &Value) -> Result<Value, ApiError>
                 .bind(spot)
                 .fetch_optional(&mut *tx)
                 .await?
-                .ok_or_else(|| ApiError::new("not-found", "ไม่พบสถานที่ใน ม.อ."))?;
-            let (lat, lng) = (
-                data["latitude"].as_f64().unwrap_or(f64::NAN),
-                data["longitude"].as_f64().unwrap_or(f64::NAN),
-            );
-            if !valid_point(lat, lng) {
-                return Err(out_of_range("สถานที่อยู่นอกรัศมี 3 กม."));
+                .ok_or_else(|| ApiError::new("not-found", "ไม่พบสถานที่นี้"))?;
+            if scope_of(raw) == Scope::OffCampus || !campus.holds(&data) {
+                return Err(out_of_range("สถานที่นี้อยู่นอกมหาวิทยาลัยของคุณ"));
             }
             let name: String = data["name"]
                 .as_str()
@@ -228,15 +305,23 @@ async fn location(tx: &mut PgConnection, raw: &Value) -> Result<Value, ApiError>
                 .chars()
                 .take(200)
                 .collect();
-            Ok(json!({"kind":"campus","spotId":spot,"latitude":lat,"longitude":lng,"name":name}))
+            let mut result = json!({"kind":"campus","spotId":spot,"name":name,"campusId":campus.id,"campusName":campus.name,"scope":"campus","offCampus":false});
+            if let Some((lat,lng)) = crate::campus::coordinates(&data) {
+                result["latitude"] = json!(lat);
+                result["longitude"] = json!(lng);
+            }
+            Ok(result)
         }
         "pin" => {
             let (lat, lng) = (
                 raw["latitude"].as_f64().unwrap_or(f64::NAN),
                 raw["longitude"].as_f64().unwrap_or(f64::NAN),
             );
-            if !valid_point(lat, lng) {
-                return Err(out_of_range("จุดนัดหมายอยู่นอกรัศมี 3 กม."));
+            // No free pins off campus: outside it, only public venues.
+            if scope_of(raw) == Scope::OffCampus || !campus.contains(lat, lng) {
+                return Err(out_of_range(
+                    "ปักหมุดได้เฉพาะในมหาวิทยาลัยของคุณ ถ้าจะนัดข้างนอก ให้เลือกสถานที่สาธารณะในโหมดนอกมหาวิทยาลัย",
+                ));
             }
             let name: String = raw["name"]
                 .as_str()
@@ -245,10 +330,39 @@ async fn location(tx: &mut PgConnection, raw: &Value) -> Result<Value, ApiError>
                 .chars()
                 .take(200)
                 .collect();
-            Ok(json!({"kind":"pin","latitude":lat,"longitude":lng,"name":name}))
+            Ok(json!({"kind":"pin","latitude":lat,"longitude":lng,"name":name,"campusId":campus.id,"campusName":campus.name,"scope":"campus","offCampus":false}))
         }
         _ => Err(ApiError::invalid("กรุณาเลือกสถานที่")),
     }
+}
+
+/// Validate the meetup place independently of the client's display fields.
+/// Call only on changed meetup values and before creating a new appointment.
+pub async fn normalize_meetup(tx: &mut PgConnection, raw: &Value, campus: &Campus) -> Result<Value, ApiError> {
+    let mut result = raw.as_object().cloned().ok_or_else(|| ApiError::invalid("ข้อมูลนัดหมายไม่ถูกต้อง"))?;
+    let selection = if raw["location"].is_object() {
+        raw["location"].clone()
+    } else if raw["placeId"].as_str().is_some() {
+        json!({"kind":"google","placeId":raw["placeId"],"scope":raw["scope"],"offCampus":raw["offCampus"]})
+    } else if let Some(id) = raw["id"].as_str().filter(|id| !id.starts_with("pin-") && !id.starts_with("google-")) {
+        json!({"kind":"campus","spotId":id,"scope":raw["scope"],"offCampus":raw["offCampus"]})
+    } else if raw["id"].as_str().is_some_and(|id| id.starts_with("google-")) {
+        json!({"kind":"google","placeId":raw["id"].as_str().unwrap().trim_start_matches("google-"),"scope":raw["scope"],"offCampus":raw["offCampus"]})
+    } else {
+        json!({"kind":"pin","latitude":raw["latitude"],"longitude":raw["longitude"],"name":raw["name"],"scope":raw["scope"],"offCampus":raw["offCampus"]})
+    };
+    let verified = location(tx, &selection, campus).await?;
+    for key in ["latitude","longitude","name","campusId","campusName","scope","offCampus"] {
+        result.remove(key);
+        if let Some(value) = verified.get(key) { result.insert(key.into(),value.clone()); }
+    }
+    result.insert("id".into(), match verified["kind"].as_str() {
+        Some("campus") => verified["spotId"].clone(),
+        Some("google") => json!(format!("google-{}", verified["placeId"].as_str().unwrap_or_default())),
+        _ => json!(format!("pin-{}-{}", verified["latitude"], verified["longitude"])),
+    });
+    result.insert("location".into(),verified);
+    Ok(Value::Object(result))
 }
 
 async fn card(
@@ -286,9 +400,10 @@ pub async fn create(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
         .as_i64()
         .filter(|n| (2..=50).contains(n))
         .ok_or_else(|| ApiError::invalid("จำนวนสมาชิกต้องอยู่ระหว่าง 2–50 คน"))?;
+    let campus = campus_of(state, &user).await?;
     let mut tx = state.db.begin().await?;
     auth::lock_business_session(&mut tx, headers, &user.uid).await?;
-    let location = location(&mut tx, &data["location"]).await?;
+    let location = location(&mut tx, &data["location"], campus).await?;
     let (name, avatar, raw) = card(&mut tx, &user.uid, "เพื่อนใน ม.อ.").await?;
     let host = json!({"name":name,"avatarUri":avatar,
         "faculty":raw["faculty"].as_str().unwrap_or_default().chars().take(100).collect::<String>(),
@@ -1354,8 +1469,11 @@ mod tests {
 
     #[test]
     fn campus_radius_and_schedule_rules() {
-        assert!(valid_point(7.008453, 100.497914));
-        assert!(!valid_point(13.7563, 100.5018));
+        assert!(public_venue(&["cafe", "food", "point_of_interest"]));
+        assert!(public_venue(&["shopping_mall"]));
+        assert!(!public_venue(&["restaurant", "lodging"]));
+        assert!(!public_venue(&["hotel"]));
+        assert!(!public_venue(&["premise", "street_address"]));
         let now = 1_700_000_000_000;
         assert!(schedule_from(
             &json!({"date":"2099-01-01","startTime":"10:00","endTime":"11:00"}),

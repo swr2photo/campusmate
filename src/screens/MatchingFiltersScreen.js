@@ -6,7 +6,9 @@ import { ActivityIndicator, BackHandler, Modal, Platform, ScrollView, StyleSheet
 import { router, Stack, useNavigation } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { finishMatchingFilters } from '../utils/matchingFilterNavigation';
-import { FACULTIES } from '../data/faculties';
+import { educationFaculties, resolveEducationInstitution } from '../data/education';
+import { useEducationCatalog } from '../hooks/useEducationCatalog';
+import { useAuth } from '../context/AuthContext';
 import {
   MATCHING_ACTIVITY_OPTIONS, MATCHING_AGE_MAX, MATCHING_AGE_MIN,
   MATCHING_AVAILABILITY_OPTIONS, MATCHING_DEFAULT_AGE_MAX, MATCHING_GENDER_OPTIONS,
@@ -34,6 +36,12 @@ function optionSummary(options, state, allLabel = 'ทั้งหมด') {
 export default function MatchingFiltersScreen() {
   const { colors } = useTheme();
   const { profile } = useAppProfile();
+  const { user } = useAuth();
+  const { catalog: EDUCATION_INSTITUTIONS, error: catalogError } = useEducationCatalog(user?.id || profile?.id);
+  const educationProfile = { ...profile, email: user?.email || profile?.email };
+  const ownInstitution = resolveEducationInstitution(educationProfile, EDUCATION_INSTITUTIONS);
+  const [university, setUniversity] = useState('own');
+  const FACULTIES = educationFaculties(educationProfile, university === 'own' ? ownInstitution?.id : university, EDUCATION_INSTITUTIONS);
   const { saveMatchingPreferences } = useAppActions();
   const navigation = useNavigation();
   const advancedFilters = useEntitlement(FEATURE_ADVANCED_FILTERS);
@@ -91,6 +99,7 @@ export default function MatchingFiltersScreen() {
     if (nextDistance > 0) lastDistance.current = nextDistance;
     distanceSliderMax.current = Math.max(100, nextDistance);
     setFaculty(preferences.faculty || 'all');
+    setUniversity(preferences.university || 'own');
     setSameFacultyOnly(preferences.sameFacultyOnly === true);
     setDistance(nextDistance);
     setAgeMin(min);
@@ -124,7 +133,7 @@ export default function MatchingFiltersScreen() {
     if (submitLock.current) return;
     dirty.current = true;
     setSaveError(null);
-    setFaculty('all'); setSameFacultyOnly(false); setDistance(25); lastDistance.current = 25; distanceSliderMax.current = 100;
+    setUniversity('own'); setFaculty('all'); setSameFacultyOnly(false); setDistance(25); lastDistance.current = 25; distanceSliderMax.current = 100;
     setAgeMin(MATCHING_AGE_MIN); setAgeMax(MATCHING_DEFAULT_AGE_MAX);
     setYears(createMatchingOptionState(MATCHING_YEAR_OPTIONS));
     setGenders(createMatchingOptionState(MATCHING_GENDER_OPTIONS));
@@ -157,6 +166,7 @@ export default function MatchingFiltersScreen() {
         weekdays: [],
         requireAvailability: false,
         faculty: sameFacultyOnly ? 'all' : faculty,
+        university,
         genders: getSelectedMatchingValues(MATCHING_GENDER_OPTIONS, genders),
         maxDistance: Math.round(distance),
         paces: showPace ? getSelectedMatchingValues(MATCHING_PACE_OPTIONS, paces) : [],
@@ -184,6 +194,7 @@ export default function MatchingFiltersScreen() {
     setPopup(key);
   };
   const popupOptions = {
+    university: { title: 'มหาวิทยาลัย', options: [{ value: 'own', label: ownInstitution?.name || 'มหาวิทยาลัยของฉัน' }, { value: 'all', label: 'ทุกมหาวิทยาลัย' }, ...EDUCATION_INSTITUTIONS.filter(row => row.id !== ownInstitution?.id).map(row => ({ value: row.id, label: row.name }))], value: university, single: true, onChange: paidChange(value => { setUniversity(value); setFaculty('all'); setSameFacultyOnly(false); }) },
     gender: { title: 'คนที่คุณสนใจ', options: MATCHING_GENDER_OPTIONS, state: genders, onChange: change(setGenders) },
     activities: { title: 'กิจกรรมที่สนใจ', options: MATCHING_ACTIVITY_OPTIONS, state: activities, onChange: change(setActivities) },
     faculty: { title: 'คณะ', options: [{ value: 'all', label: 'ทุกคณะ' }, ...FACULTIES.map(item => ({ value: item, label: item }))], value: faculty, single: true, onChange: paidChange(value => { setFaculty(value); setSameFacultyOnly(false); }) },
@@ -212,6 +223,8 @@ export default function MatchingFiltersScreen() {
         showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={styles.scroll}>
         <Text style={[styles.intro, { color: colors.inkMuted }]}>เลือกคนที่คุณอยากเจอ และกิจกรรมที่อยากทำด้วยกัน</Text>
         <SectionLabel label="การค้นหาพื้นฐาน" colors={colors} />
+        {catalogError ? <Text accessibilityRole="alert" style={[styles.note, { color: colors.inkMuted }]}>{catalogError}</Text> : null}
+        <Text style={[styles.note, { color: colors.inkMuted }]}>มหาวิทยาลัยของคุณ: {ownInstitution?.name || 'ตามอีเมลมหาวิทยาลัยที่ยืนยันแล้ว'} · เลือกมหาวิทยาลัยอื่นได้ด้วย CampusMate Plus</Text>
         <SettingsCard colors={colors}>
           <View style={[styles.sliderSection, { borderBottomColor: colors.line }]}>
             <View style={styles.labelValue}><Text style={[styles.rowLabel, { color: colors.ink }]}>ระยะห่างสูงสุด</Text><Text style={[styles.rowValue, { color: colors.accentText }]}>{distance === MATCHING_UNLIMITED_DISTANCE ? 'ไม่จำกัด' : `${Math.round(distance)} กม.`}</Text></View>
@@ -244,6 +257,7 @@ export default function MatchingFiltersScreen() {
 
         <View style={styles.plusHeading}><SectionLabel label="ตัวกรองเพิ่มเติม" colors={colors} /><View style={[styles.plusBadge, { backgroundColor: colors.primarySoft }]}><FeatureIcon name="sparkles" size={12} color={colors.accentText} /><Text style={[styles.plusBadgeText, { color: colors.accentText }]}>CampusMate Plus</Text></View></View>
         <SettingsCard colors={colors}>
+          <SelectionRow label="มหาวิทยาลัย" value={!canAdvanced || university === 'own' ? ownInstitution?.name || 'มหาวิทยาลัยของฉัน' : university === 'all' ? 'ทุกมหาวิทยาลัย' : EDUCATION_INSTITUTIONS.find(row => row.id === university)?.name || 'มหาวิทยาลัยของฉัน'} onPress={() => openPopup('university', true)} colors={colors} locked={!canAdvanced} />
           <SelectionRow label="คณะ" value={sameFacultyOnly ? 'คณะเดียวกับฉัน' : faculty === 'all' ? 'ทุกคณะ' : faculty} onPress={() => openPopup('faculty', true)} colors={colors} locked={!canAdvanced} />
           <ToggleRow label="เฉพาะคณะเดียวกับฉัน" value={sameFacultyOnly} onValueChange={paidChange(value => { setSameFacultyOnly(value); if (value) setFaculty('all'); })} colors={colors} locked={!canAdvanced} />
           <SelectionRow label="ชั้นปี" value={optionSummary(MATCHING_YEAR_OPTIONS, years)} onPress={() => openPopup('years', true)} colors={colors} locked={!canAdvanced} last={!showPace} />

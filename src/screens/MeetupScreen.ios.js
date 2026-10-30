@@ -1,60 +1,38 @@
 import { Pressable } from '../components/NativePressable';
-import { Button, Text } from '../components/NativeTypography';
-import { font } from '../components/brandFont';
 import { useNativePalette } from '../theme';
 import RNText from '../components/AppText';
 import PlacePreviewCard from '../components/PlacePreviewCard';
 import PlaceDetailSheet from '../components/PlaceDetailSheet';
 import ActivityCategoryChips from '../components/activities/ActivityCategoryChips';
 import ActivitiesEmptyState from '../components/activities/ActivitiesEmptyState';
+import { filterActivitySpots } from '../utils/spotSearch.mjs';
 import ActivitySectionTitle from '../components/activities/ActivitySectionTitle';
 import NearbySpotsCarousel from '../components/activities/NearbySpotsCarousel';
 import { SPOT_CATEGORIES, countByCategory } from '../components/activities/categories';
 import { StaggerIn } from '../components/activities/motion';
-import { Keyboard, Modal, Platform, useColorScheme, View, ScrollView as RNScrollView, useWindowDimensions, StyleSheet } from 'react-native';
+import { Modal, Platform, useColorScheme, View, ScrollView as RNScrollView, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import CampusMapView from '../components/CampusMapView';
-import AppointmentPlacePicker from '../components/AppointmentPlacePicker';
+import MeetupComposer from '../components/meetup/MeetupComposer';
+import UpcomingAppointmentCard from '../components/meetup/UpcomingAppointmentCard';
 import { Stack, useRouter } from 'expo-router';
-import { BottomSheet, ContentUnavailableView, DatePicker, Form, Group, Host, HStack, Image, Picker, ScrollView, RNHostView, Section, Spacer, TextField, useNativeState, VStack, ZStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, background, buttonBorderShape, buttonStyle, controlSize, datePickerStyle, disabled, foregroundStyle, frame, fixedSize, labelStyle, lineLimit, multilineTextAlignment, padding, pickerStyle, presentationDetents, presentationDragIndicator, scrollDismissesKeyboard, scrollIndicators, shadow, shapes, textFieldStyle, tint } from '@expo/ui/swift-ui/modifiers';
 import { useAppActions, useAppFeed, useAppProfile } from '../context/AppContext';
 import PartyFinderSection, { sortAndRefitMeetups } from '../components/PartyFinderSection';
 import PartyFinderEntry from '../components/PartyFinderEntry';
 import NativeTourTarget from '../components/NativeTourTarget.ios';
 import { TourTarget } from '../context/AppTourContext';
 import usePartyFeed from '../hooks/usePartyFeed';
+import AnalyticsManager from '../services/analyticsManager';
 import { approvePartyRequest, cancelParty, createParty, rejectPartyRequest, requestJoinParty, withdrawPartyRequest } from '../services/partyService';
 import { preparePartyApproval } from '../services/groupChatEncryption';
 import { useConfirm } from '../context/ConfirmContext';
-import { buildPartySchedule, defaultScheduleWindow } from '../utils/partySchedule';
 import { useIsTabPreview } from '../context/TabPreviewContext';
 
 // The first few spots get large carousel cards when there are enough to browse.
 const FEATURED_MIN = 4;
 const FEATURED_COUNT = 5;
-
-/** สร้างรายการ 7 วันถัดไป สำหรับ picker */
-function getNextDays(count = 7) {
-  const days = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
-  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-  const result = [];
-  for (let i = 0; i < count; i++) {
-    const d = new Date();
-    d.setDate(d.getDate() + i);
-    const iso = d.toISOString().slice(0, 10);
-    const label = i === 0 ? 'วันนี้' : i === 1 ? 'พรุ่งนี้' : `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]}`;
-    result.push({ value: iso, label });
-  }
-  return result;
-}
-
-const TIME_OPTIONS = [
-  '06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00',
-  '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00',
-];
 
 const usePalette = useNativePalette;
 
@@ -71,7 +49,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   const [measuredWidth, setMeasuredWidth] = useState(null);
   const layoutWidth = Math.min(measuredWidth || windowWidth, windowWidth, isTablet ? 1040 : 920);
   const bannerWidth = layoutWidth - 40;
-  const { campusSpots = [], selectedMeetup } = useAppFeed();
+  const { campus, campusSpots = [], selectedMeetup } = useAppFeed();
   const { profile: myProfile } = useAppProfile();
   const { chooseMeetup, clearMeetup } = useAppActions();
   const { parties: feedParties, loading: partiesLoading, error: partiesError, retryLegacyActivation, loadMore: loadMoreParties, loadMoreRequests, hasMore: hasMoreParties, loadingMore: loadingMoreParties, retry: retryParties } = usePartyFeed(partyOnly ? myProfile : null, campusSpots, null, targetPartyId);
@@ -85,6 +63,9 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   const [busyPartyId, setBusyPartyId] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [query, setQuery] = useState('');
+  const searchBarRef = useRef(null);
+  const setSearchQuery = useCallback(value => { setQuery(value); searchBarRef.current?.setText(value); }, []);
+  const [showPartySearch, setShowPartySearch] = useState(false);
   const filteredParties = useMemo(() => {
     if (!query.trim()) return parties;
     const q = query.trim().toLowerCase();
@@ -107,30 +88,21 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     ...(selectedMeetup?.id === detailSpot.id ? { schedule: selectedMeetup.schedule, scheduledAt: selectedMeetup.scheduledAt } : {}),
   } : null;
 
-  // Schedule BottomSheet state
-  const [showSchedule, setShowSchedule] = useState(false);
-  const scheduleSubmitLock = useRef(false);
-  const [scheduleSubmitting, setScheduleSubmitting] = useState(false);
-  const [placePickerVisible, setPlacePickerVisible] = useState(false);
   const [showMapModal, setShowMapModal] = useState(false);
   const [isMapMounted, setIsMapMounted] = useState(false);
-  const [pendingSpot, setPendingSpot] = useState(null);
   const [mapTargetSpot, setMapTargetSpot] = useState(null);
-  const initialWindow = useMemo(() => defaultScheduleWindow(), []);
-  const [schedDate, setSchedDate] = useState(() => initialWindow.date);
-  const [schedStart, setSchedStart] = useState(() => initialWindow.start);
-  const [schedEnd, setSchedEnd] = useState(() => initialWindow.end);
-  const maxPeopleState = useNativeState('2');
-  const messageState = useNativeState('');
-  const searchState = useNativeState('');
-
-  const nextDays = useMemo(() => getNextDays(7), []);
+  const [composerVisible, setComposerVisible] = useState(false);
+  const [composerSpot, setComposerSpot] = useState(null);
 
   const handleJoinParty = useCallback(async (party) => {
     if (!party) return;
     setBusyPartyId(party.id);
     try {
       await requestJoinParty(party.id);
+      AnalyticsManager.track('party_join_requested', {
+        spot_id: party.spotId || party.location?.spotId || 'spot-lib-the-forest-24h',
+        variant: 'one_tap',
+      });
       onToast?.('ส่งคำขอเข้าร่วมแล้ว รอเจ้าของตี้อนุมัติ');
     } catch (err) {
       onToast?.('ส่งคำขอเข้าร่วมตี้ไม่สำเร็จ ลองใหม่อีกครั้ง', 'info');
@@ -175,23 +147,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     finally { setBusyPartyId(null); }
   }, [confirm, onToast]);
 
-  const visibleSpots = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return campusSpots.filter((spot) => {
-      if (selectedCategory !== 'all' && spot.category !== selectedCategory) return false;
-      if (!normalizedQuery) return true;
-      return [spot.name, spot.description, spot.categoryLabel, spot.group]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(normalizedQuery));
-    });
-  }, [campusSpots, query, selectedCategory]);
-
+  const visibleSpots = useMemo(() => filterActivitySpots(campusSpots, { query: query, category: selectedCategory }), [campusSpots, query, selectedCategory]);
   const contentPadding = isTablet ? 24 : 20;
   const categoryCounts = useMemo(() => countByCategory(campusSpots), [campusSpots]);
   // Distances exist only when the profile has a location; without them the
   // carousel must not claim to show what is nearest.
   const hasDistance = visibleSpots.some((spot) => Number.isFinite(spot.distanceKm));
-  const featuredSpots = !query.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
+  const featuredSpots = selectedCategory !== 'popular' && !query.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
   const listSpots = featuredSpots.length ? visibleSpots.slice(featuredSpots.length) : visibleSpots;
 
   const openMapForSpot = useCallback((spot) => {
@@ -201,53 +163,17 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   }, [selectedMeetup, visibleSpots]);
 
   const openScheduleFor = useCallback((spot) => {
-    if (scheduleSubmitLock.current) return;
-    setPendingSpot(spot);
-    const win = defaultScheduleWindow();
-    setSchedDate(win.date);
-    setSchedStart(win.start);
-    setSchedEnd(win.end);
-    maxPeopleState.set('2');
-    messageState.set('');
-    setShowSchedule(true);
-  }, [maxPeopleState, messageState]);
+    setComposerSpot(spot || null);
+    setComposerVisible(true);
+  }, []);
 
-  const confirmSchedule = async () => {
-    if (!pendingSpot || scheduleSubmitLock.current) return;
-    const scheduleValidation = buildPartySchedule({
-      day: schedDate,
-      start: schedStart,
-      end: schedEnd,
-    });
-    if (!scheduleValidation.ok) {
-      onToast?.(scheduleValidation.message, 'info');
-      return;
-    }
-    
-    const schedule = { 
-      ...scheduleValidation.schedule,
-      maxPeople: parseInt(maxPeopleState.get(), 10) || 2,
-      message: messageState.get().trim()
-    };
-    scheduleSubmitLock.current = true;
-    setScheduleSubmitting(true);
-    try {
-      const location = pendingSpot?.location?.kind === 'google'
-        ? { kind: 'google', placeId: pendingSpot.location.placeId }
-        : { kind: 'pin', latitude: Number(pendingSpot.latitude), longitude: Number(pendingSpot.longitude), name: pendingSpot.name };
-      await createParty({ location, schedule, maxPeople: schedule.maxPeople });
-      const successMessage = `สร้างตี้ที่ ${pendingSpot.name} แล้ว`;
-      setShowSchedule(false);
-      setPendingSpot(null);
-      setTimeout(() => onToast?.(successMessage), 350);
-    } catch (error) {
-      console.error('confirmSchedule error:', error);
-      onToast?.(error?.message || 'สร้างตี้ไม่สำเร็จ ลองใหม่อีกครั้ง', 'info');
-    } finally {
-      scheduleSubmitLock.current = false;
-      setScheduleSubmitting(false);
-    }
-  };
+  const submitMeetup = useCallback(async ({ spot, schedule }) => {
+    const location = spot?.location?.kind === 'google'
+      ? { kind: 'google', placeId: spot.location.placeId }
+      : { kind: 'pin', latitude: Number(spot.latitude), longitude: Number(spot.longitude), name: spot.name };
+    await createParty({ location, schedule, maxPeople: schedule.maxPeople });
+    AnalyticsManager.track('party_created', { spot_id: spot.id || 'pin', max_people: schedule.maxPeople });
+  }, []);
 
   const handleQuickChoose = useCallback(async (spot, deferToast = false) => {
     try {
@@ -293,19 +219,24 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
           card, place details and party cards. */}
       {isTabPreview ? null : (
         <>
-          <Stack.SearchBar
-            autoCapitalize="none"
-            cancelButtonText="ยกเลิก"
-            hideWhenScrolling
-            onCancelButtonPress={() => setQuery('')}
-            onChangeText={(event) => setQuery(event.nativeEvent.text)}
-            placeholder={partyOnly ? 'ค้นหากิจกรรมหรือสถานที่ตี้' : 'ค้นหาสถานที่หรือกิจกรรม'}
-            placement="stacked"
-            textColor={palette.text}
-            tintColor={palette.accent}
-          />
+          {!partyOnly ? (
+            <Stack.SearchBar
+              ref={searchBarRef}
+              allowToolbarIntegration
+              autoCapitalize="none"
+              cancelButtonText="ยกเลิก"
+              hideWhenScrolling={false}
+              onCancelButtonPress={() => setSearchQuery('')}
+              onChangeText={(event) => setQuery(event.nativeEvent.text)}
+              placeholder="ค้นหาสถานที่หรือกิจกรรม"
+              placement="automatic"
+              textColor={palette.text}
+              tintColor={palette.accent}
+            />
+          ) : null}
           <Stack.Toolbar placement="right">
-            <Stack.Toolbar.Button accessibilityLabel="สร้างกิจกรรม" icon="plus" onPress={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
+            <Stack.Toolbar.Button accessibilityLabel="ประวัติการนัดหมาย" icon="calendar.badge.clock" onPress={() => router.push('/appointments')} />
+            <Stack.Toolbar.Button accessibilityLabel="สร้างนัดหมาย" icon="plus" onPress={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
           </Stack.Toolbar>
         </>
       )}
@@ -351,6 +282,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
       >
         {!partyOnly && (
           <View style={{ gap: 18 }}>
+            <UpcomingAppointmentCard />
             <StaggerIn index={0}>
               <TourTarget id="meetup.party" scrollRef={tourScrollRef} scrollOffset={16}>
                 <PartyFinderEntry onCreateParty={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
@@ -370,9 +302,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
             <View style={{ gap: 12 }}>
               <TourTarget id="meetup.spots">
                 <ActivitySectionTitle
-                  icon="mappin.and.ellipse"
-                  iconColor={palette.coral}
-                  subtitle={hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'}
+                  icon={selectedCategory === 'popular' ? 'flame.fill' : 'mappin.and.ellipse'}
+                  iconColor={selectedCategory === 'popular' ? palette.coral : palette.coral}
+                  subtitle={
+                    selectedCategory === 'popular'
+                      ? 'ยอดนัดหมายและตี้จริงใน 30 วัน ไม่รวมรายการที่ยกเลิก'
+                      : hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'
+                  }
                   title="เลือกกิจกรรมที่สนใจ"
                 />
               </TourTarget>
@@ -388,10 +324,10 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
             {featuredSpots.length ? (
               <View style={{ gap: 12 }}>
                 <ActivitySectionTitle
-                  icon={hasDistance ? 'location.fill' : 'sparkles'}
+                  icon={selectedCategory === 'popular' ? 'flame.fill' : (hasDistance ? 'location.fill' : 'sparkles')}
                   iconColor={palette.coral}
-                  title={hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ'}
-                  trailing={`${featuredSpots.length} แห่ง`}
+                  title={selectedCategory === 'popular' ? 'ยอดนิยมใน 30 วัน' : (hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ')}
+                  trailing={`${featuredSpots.length} แห่ง${selectedCategory === 'popular' ? ' · นัดหมายและตี้จริง' : ''}`}
                 />
                 <NearbySpotsCarousel
                   bleed={contentPadding}
@@ -407,8 +343,12 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
             {listSpots.length ? (
               <View style={{ gap: 12 }}>
                 <ActivitySectionTitle
-                  title={featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ'}
-                  trailing={`${listSpots.length} แห่ง${hasDistance ? ' · ใกล้สุดก่อน' : ''}`}
+                  title={
+                    selectedCategory === 'popular'
+                      ? 'ยอดนิยมใน 30 วัน'
+                      : (featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ')
+                  }
+                  trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · เรียงตามยอดนัดหมายและตี้' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
                 />
                 <View style={[
                   { gap: 12 },
@@ -418,6 +358,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
                     <StaggerIn index={index} key={`${selectedCategory}:${spot.id}`} style={isTablet ? { width: '48.8%' } : { width: '100%' }}>
                       <PlacePreviewCard
                         spot={spot}
+                        showUsage={selectedCategory === 'popular'}
                         selected={selectedMeetup?.id === spot.id}
                         onPress={setDetailSpot}
                       />
@@ -429,8 +370,19 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
 
             {!visibleSpots.length ? (
               <ActivitiesEmptyState
-                onShowAll={selectedCategory !== 'all' ? () => setSelectedCategory('all') : null}
+                onClearSearch={() => setSearchQuery('')}
+                onSelectSuggestion={(text) => {
+                  setSelectedCategory('all');
+                  setSearchQuery(text);
+                }}
+                onShowAll={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('all');
+                }}
+                suggestions={campusSpots.slice(0, 3).map(spot => spot.name).filter(Boolean)}
+                query={query}
                 searching={Boolean(query.trim())}
+                selectedCategory={selectedCategory}
               />
             ) : null}
           </View>
@@ -487,96 +439,14 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         </SafeAreaView>
       </Modal>
 
-      <AppointmentPlacePicker
-        visible={placePickerVisible}
+      <MeetupComposer
+        campus={campus}
+        initialSpot={composerSpot}
+        onClose={() => setComposerVisible(false)}
+        onSubmit={submitMeetup}
         spots={campusSpots}
-        initialSpot={pendingSpot}
-        onClose={() => { setPlacePickerVisible(false); setShowSchedule(true); }}
-        onSelect={(spot) => { setPendingSpot(spot); setPlacePickerVisible(false); setShowSchedule(true); }}
+        visible={composerVisible}
       />
-
-      {/* Schedule BottomSheet — keep inside Host for SwiftUI-native forms */}
-      <Host colorScheme={colorScheme} seedColor={palette.coral} style={{ position: 'absolute', width: 0, height: 0 }}>
-      <BottomSheet
-        isPresented={showSchedule}
-        onIsPresentedChange={setShowSchedule}
-      >
-        <Group modifiers={[presentationDetents(['large']), presentationDragIndicator('visible')]}>
-        <VStack style={{ flex: 1 }}>
-          <Text
-            modifiers={[
-              font({ textStyle: 'headline', weight: 'bold' }),
-              padding({ top: 20, bottom: 5 }),
-              frame({ maxWidth: Infinity, alignment: 'center' }),
-            ]}
-          >
-            ตั้งวันเวลานัดหมาย
-          </Text>
-          {pendingSpot && (
-            <HStack spacing={4} alignment="center" modifiers={[padding({ bottom: 5 }), frame({ maxWidth: Infinity, alignment: 'center' })]}>
-              <Image systemName="mappin.and.ellipse" color={palette.coral} />
-              <Text modifiers={[font({ textStyle: 'subheadline', weight: 'semibold' }), foregroundStyle(palette.coral)]}>
-                {pendingSpot.name}
-              </Text>
-            </HStack>
-          )}
-          <Form modifiers={[disabled(scheduleSubmitting)]}>
-            <Section header={<Text>สถานที่นัดหมาย</Text>}>
-              <Button
-                label={pendingSpot?.name || 'ค้นหาหรือปักหมุดบนแผนที่'}
-                systemImage="mappin.and.ellipse"
-                onPress={() => { setShowSchedule(false); setTimeout(() => setPlacePickerVisible(true), 250); }}
-              />
-            </Section>
-            <Section header={<Text>เลือกวัน</Text>}>
-              <DatePicker
-                title="วันที่"
-                selection={schedDate}
-                onDateChange={setSchedDate}
-                displayedComponents={['date']}
-                modifiers={[datePickerStyle('compact')]}
-              />
-            </Section>
-            <Section header={<Text>เลือกเวลา</Text>}>
-              <DatePicker
-                title="เวลาเริ่ม"
-                selection={schedStart}
-                onDateChange={setSchedStart}
-                displayedComponents={['hourAndMinute']}
-                modifiers={[datePickerStyle('compact')]}
-              />
-              <DatePicker
-                title="เวลาสิ้นสุด"
-                selection={schedEnd}
-                onDateChange={setSchedEnd}
-                displayedComponents={['hourAndMinute']}
-                modifiers={[datePickerStyle('compact')]}
-              />
-            </Section>
-            <Section header={<Text>รายละเอียด (ไม่บังคับ)</Text>}>
-              <TextField text={maxPeopleState} placeholder="จำนวนคน (รวมตัวเอง) เช่น 2, 4" />
-              <TextField text={messageState} placeholder="ประกาศ เช่น หาเพื่อนไปวิ่งครับ" axis="vertical" modifiers={[lineLimit(3), fixedSize({ horizontal: false, vertical: true })]} />
-            </Section>
-          </Form>
-          <Button
-            label={scheduleSubmitting ? 'กำลังสร้างกิจกรรม…' : 'ยืนยันนัดหมาย'}
-            onPress={confirmSchedule}
-            systemImage="checkmark.circle.fill"
-            modifiers={[
-              disabled(scheduleSubmitting || !pendingSpot || schedEnd.getTime() <= schedStart.getTime()),
-              buttonStyle('glassProminent'),
-              buttonBorderShape('capsule'),
-              controlSize('large'),
-              tint(palette.primary),
-              padding({ horizontal: 20, bottom: 24 }),
-              frame({ maxWidth: Infinity }),
-            ]}
-          />
-        </VStack>
-        </Group>
-      </BottomSheet>
-
-      </Host>
     </View>
   );
 }

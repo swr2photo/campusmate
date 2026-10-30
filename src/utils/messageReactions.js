@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useState } from 'react';
 
-export const DEFAULT_QUICK_REACTIONS = ['🤍', '😂', '😮', '😢', '😆', '😉'];
+export const DEFAULT_QUICK_REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 export const MAX_QUICK_REACTIONS = 6;
 
 export const DEFAULT_RECENT_EMOJIS = [

@@ -4,6 +4,7 @@ pub mod admin;
 pub mod auth;
 pub mod auth_pages;
 pub mod calls;
+pub mod campus;
 pub mod chat;
 pub mod cursor;
 pub mod database;
@@ -13,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod feedback;
 pub mod filters;
+pub mod education;
 pub mod firebase_identity;
 pub mod google_identity;
 pub mod identity;
@@ -20,6 +22,7 @@ pub mod identity_provider;
 pub mod matching;
 pub mod media;
 pub mod membership;
+pub mod mfa;
 pub mod migrate_import;
 pub mod model;
 pub mod music;
@@ -35,6 +38,7 @@ pub mod service_status;
 pub mod settings;
 pub mod social;
 pub mod value;
+pub mod waitlist;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -178,6 +182,12 @@ fn admin_cors() -> tower_http::cors::CorsLayer {
 }
 
 pub fn router(state: AppState) -> Router {
+    let education_route = Router::new().route("/v1/education", get(education::directory));
+    let waitlist = Router::new()
+        .route("/v1/ios-waitlist", post(waitlist::register))
+        .layer(DefaultBodyLimit::max(2048))
+        .layer(RequestBodyLimitLayer::new(2048))
+        .layer(ConcurrencyLimitLayer::new(8));
     // Raw image uploads have their own size limit and never share the small
     // JSON limit below.
     let uploads = Router::new()
@@ -201,6 +211,17 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/webhooks/revenuecat", post(membership::webhook))
         .layer(RequestBodyLimitLayer::new(256 * 1024));
     Router::new()
+        .route("/v1/mfa/status", get(mfa::status))
+        .route("/v1/mfa/enroll", post(mfa::enroll))
+        .route("/v1/mfa/disable", post(mfa::disable))
+        .route("/v1/mfa/page", get(mfa::page))
+        .route("/v1/mfa/ceremony/start", post(mfa::begin))
+        .route("/v1/mfa/ceremony/finish", post(mfa::finish))
+        .route("/v1/mfa/ceremony/recover", post(mfa::recover))
+        .route("/v1/mfa/ceremony/email-code", post(mfa::email_code))
+        .route("/v1/mfa/ceremony/email-recover", post(mfa::email_recover))
+        .route("/v1/mfa/recovery-codes", post(mfa::regenerate_recovery_codes))
+        .route("/v1/mfa/exchange", post(mfa::exchange))
         .route("/healthz", get(health))
         .route("/livez", get(live))
         .route("/auth/verify-email", get(auth_pages::verify))
@@ -295,6 +316,8 @@ pub fn router(state: AppState) -> Router {
         .merge(rpc)
         .merge(uploads)
         .merge(gestures)
+        .merge(waitlist)
+        .merge(education_route)
         .fallback(|| async {
             error::ApiError::new("unimplemented", "บริการนี้ยังไม่พร้อมสำหรับ backend ใหม่")
         })

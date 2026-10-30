@@ -40,15 +40,55 @@ function authError(error, mode = 'signin') {
 async function afterSignIn(user) {
   resetBackendEvents();
   let verificationSent = false;
+  let verificationSentAt = null;
   if (!user.emailVerified) {
+    // The server keeps a recent email instead of replacing it, so signing in
+    // again never voids the link or code the student is about to use.
     try {
-      await rpc('sendBrandedEmailVerification');
-      verificationSent = true;
+      const result = await rpc('sendBrandedEmailVerification');
+      verificationSent = result?.sent === false ? 'reused' : true;
+      verificationSentAt = Number(result?.sentAt) || null;
     } catch (error) {
-      if (String(error?.code || '').includes('resource-exhausted')) verificationSent = 'throttled';
+      if (String(error?.code || '').includes('resource-exhausted')) {
+        verificationSent = 'throttled';
+        verificationSentAt = Number(error?.details?.sentAt) || null;
+      }
     }
   }
-  return { mode: 'rust', user: normalize(user), verificationSent };
+  return { mode: 'rust', user: normalize(user), verificationSent, verificationSentAt };
+}
+
+function sameEmail(user, email) {
+  return Boolean(user?.email && email && user.email.toLowerCase() === email.trim().toLowerCase());
+}
+
+// The unverified session from signing in stays open on the sign-in screen so
+// the code can be checked and a link opened elsewhere is noticed.
+async function pendingSession(email, password) {
+  const client = rustClient();
+  if (!sameEmail(client.user, email) && email && password) {
+    await client.signIn(email, password).catch((error) => { throw authError(error); });
+  }
+  if (!sameEmail(client.user, email)) {
+    throw Object.assign(new Error('กรุณาเข้าสู่ระบบอีกครั้ง'), { code: 'auth/requires-recent-login' });
+  }
+  return client;
+}
+
+/** Confirms the email with the six-digit code from the verification email. */
+export async function verifyEmailCode(email, password, code) {
+  const client = await pendingSession(email, password);
+  if (!client.user.emailVerified) await rpc('verifyEmailCode', { code });
+  const user = await client.refreshUser();
+  return { mode: 'rust', user: normalize(user) };
+}
+
+/** The verified user once the email link was opened, otherwise null. */
+export async function refreshPendingVerification(email) {
+  const client = rustClient();
+  if (!sameEmail(client.user, email)) return null;
+  const user = await client.refreshUser();
+  return user?.emailVerified && sameEmail(user, email) ? normalize(user) : null;
 }
 
 export async function signInWithEmail(email, password) {
@@ -149,13 +189,16 @@ export async function reloadUser() {
 
 export async function resendEmailVerification(email, password) {
   const client = rustClient();
-  if (!client.user && email && password) {
+  // A previous resend can leave an unverified session. Never send to that
+  // account when the user has since entered a different university email.
+  if ((!client.user || client.user.email?.toLowerCase() !== email?.trim().toLowerCase()) && email && password) {
     const user = await client.signIn(email, password).catch((error) => { throw authError(error); });
     if (user.emailVerified) return { alreadyVerified: true };
   }
-  const result = await rpc('sendBrandedEmailVerification');
+  if (client.user?.emailVerified) return { alreadyVerified: true };
+  const result = await rpc('sendBrandedEmailVerification', { force: true });
   if (result?.alreadyVerified) return { alreadyVerified: true };
-  return { success: true };
+  return { success: true, sent: result?.sent !== false, sentAt: Number(result?.sentAt) || null };
 }
 
 export async function sendPasswordReset(email) {

@@ -5,17 +5,17 @@ import FeatureIcon from './FeatureIcon';
 import { useTheme } from '../theme';
 
 const SearchField = forwardRef(function SearchField({ value = '', onChangeText,
-  placeholder = 'ค้นหาสถานที่หรือกิจกรรม', onClear, style, autoCapitalize = 'none', showCancelButton = true }, ref) {
+  placeholder = 'ค้นหาสถานที่หรือกิจกรรม', onClear, onCancel, autoFocus = false, style, autoCapitalize = 'none', showCancelButton = true }, ref) {
   const { colors } = useTheme();
   const input = useRef(null);
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocused] = useState(Boolean(autoFocus));
   const clear = () => { onChangeText?.(''); onClear?.(); };
   useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), blur: () => input.current?.blur(), clear }));
   return (
     <View style={[styles.row, style]}>
       <View style={[styles.field, { backgroundColor: colors.surfaceRaised, borderColor: focused ? colors.primary : colors.line }]}>
         <FeatureIcon name="magnifyingglass" size={20} color={colors.inkMuted} />
-        <TextInput ref={input} value={value} onChangeText={onChangeText} placeholder={placeholder}
+        <TextInput ref={input} value={value} onChangeText={onChangeText} placeholder={placeholder} autoFocus={autoFocus}
           accessibilityLabel={placeholder} placeholderTextColor={colors.inkMuted} autoCapitalize={autoCapitalize}
           autoCorrect={false} returnKeyType="search" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           style={[styles.input, { color: colors.ink }]} />
@@ -24,8 +24,8 @@ const SearchField = forwardRef(function SearchField({ value = '', onChangeText,
         </Pressable> : null}
       </View>
       {showCancelButton && focused ? <Pressable accessibilityRole="button" accessibilityLabel="ยกเลิกการค้นหา"
-        onPress={() => { input.current?.blur(); Keyboard.dismiss(); setFocused(false); clear(); }} style={styles.cancel}>
-        <Text style={{ color: colors.primary, fontWeight: '600' }}>ยกเลิก</Text>
+        onPress={() => { input.current?.blur(); Keyboard.dismiss(); setFocused(false); clear(); onCancel?.(); }} style={styles.cancel}>
+        <Text style={{ color: colors.ink, fontWeight: '600' }}>ยกเลิก</Text>
       </Pressable> : null}
     </View>
   );

@@ -1,0 +1,73 @@
+import { getRustBackendClient } from './rustBackendClient';
+import { performPasskeyMfa } from './passkeyMfa';
+import { RUST_BACKEND } from './rust/backend';
+
+async function scopedClient() {
+  if (!RUST_BACKEND) throw Error('การยืนยันสองชั้นยังไม่พร้อมสำหรับระบบบัญชีรุ่นนี้');
+  const client = getRustBackendClient(), version = client.sessionVersion;
+  await client.ready();
+  if (client.sessionVersion !== version) throw Object.assign(Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });
+  const owner = client.user?.uid;
+  if (!owner) throw Error('กรุณาเข้าสู่ระบบก่อนตั้งค่าการยืนยันสองชั้น');
+  const isCurrent = () => client.user?.uid === owner && client.sessionVersion === version;
+  const request = (path, options) => {
+    if (!isCurrent()) throw Object.assign(Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });
+    return client.request(path, options);
+  };
+  return { client, request, isCurrent };
+}
+
+export async function getMfaStatus() {
+  const { request, isCurrent } = await scopedClient();
+  const status = await request('/v1/mfa/status', { method: 'GET' });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (typeof status?.enabled !== 'boolean' || typeof status?.available !== 'boolean') throw Error('ตรวจสอบสถานะการยืนยันสองชั้นไม่ได้');
+  return status;
+}
+
+export async function enrollMfa({ password = '' } = {}) {
+  const { client, request, isCurrent } = await scopedClient();
+  const challenge = await request('/v1/mfa/enroll', {
+    method: 'POST',
+    body: { password },
+  });
+
+  const exchangeResult = await performPasskeyMfa(challenge, request, {
+    origin: client.origin, isCurrent,
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (exchangeResult?.enabled !== true || !Array.isArray(exchangeResult.recoveryCodes) || exchangeResult.recoveryCodes.length !== 10) throw Error('ยังยืนยันการเปิดใช้งานไม่ได้ กรุณาตรวจสอบสถานะอีกครั้ง');
+  const result = {
+    enabled: true,
+    recoveryCodes: Array.isArray(exchangeResult?.recoveryCodes) ? exchangeResult.recoveryCodes : [],
+  };
+
+  return result;
+}
+
+// The old codes stop working at once; the new ten are shown only now.
+export async function regenerateRecoveryCodes({ password = '' } = {}) {
+  const { request, isCurrent } = await scopedClient();
+  const result = await request('/v1/mfa/recovery-codes', {
+    method: 'POST',
+    body: { password },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (!Array.isArray(result?.recoveryCodes) || result.recoveryCodes.length !== 10) throw Error('สร้างรหัสสำรองชุดใหม่ไม่สำเร็จ กรุณาลองใหม่');
+  return result.recoveryCodes;
+}
+
+export async function disableMfa() {
+  const { client, request, isCurrent } = await scopedClient();
+  const challenge = await request('/v1/mfa/disable', {
+    method: 'POST',
+  });
+
+  const exchangeResult = await performPasskeyMfa(challenge, request, {
+    origin: client.origin, isCurrent,
+  });
+
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (exchangeResult?.enabled !== false) throw Error('ยังยืนยันการปิดใช้งานไม่ได้ กรุณาตรวจสอบสถานะอีกครั้ง');
+  return { enabled: false, result: exchangeResult };
+}

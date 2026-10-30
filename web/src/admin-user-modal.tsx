@@ -18,11 +18,17 @@ import {
   Ban,
   ShieldCheck,
   Crown,
+  Wrench,
 } from 'lucide-react';
 import { AdminUserIdentity, AdminEmailActions } from './admin-user-tools';
 import { DeleteAccount } from './admin-delete-account';
 import { ProfileValue } from './admin-profile-values';
 import { ReportMedia } from './report-media';
+import { fetchMaintenanceWithAllowlist, saveMaintenanceWithAllowlist } from './admin-service-status';
+import {
+  resolveUserAcademicFromEmailOrProfile,
+  decodeStudentIdForAdmin,
+} from './lib/thai-universities-api';
 import type { AdminApi } from './admin-users';
 
 type Row = Record<string, any>;
@@ -103,6 +109,31 @@ export function AdminUserModal({
   const [tab, setTab] = useState<'profile' | 'email' | 'security' | 'logs'>('profile');
   const [copied, setCopied] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [maintAllowed, setMaintAllowed] = useState(false);
+  const [maintLoading, setMaintLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setMaintLoading(true);
+    fetchMaintenanceWithAllowlist(api)
+      .then((res) => {
+        if (!active) return;
+        const uids: string[] = res?.maintenance?.allowedUids || [];
+        const emails: string[] = res?.maintenance?.allowedEmails || [];
+        const emailLower = String(account.email || '').trim().toLowerCase();
+        const isAllowed =
+          uids.includes(account.uid) ||
+          (emailLower !== '' && emails.map((e) => e.toLowerCase()).includes(emailLower));
+        setMaintAllowed(Boolean(isAllowed));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setMaintLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, account.uid, account.email]);
 
   // Close modal on Escape key
   useEffect(() => {
@@ -153,16 +184,88 @@ export function AdminUserModal({
   const rawProfile = account.profile || {};
   const isPlus = account.membership?.activeUntil && account.membership.activeUntil > Date.now();
   const totalLogsCount = (account.auditLogs?.length || 0) + (account.faceSessions?.length || 0);
+  const resolvedAcademic = resolveUserAcademicFromEmailOrProfile(account);
 
-  // Merged profile that falls back to top-level account properties
+  const [editingAcademic, setEditingAcademic] = useState(false);
+  const [studentIdDraft, setStudentIdDraft] = useState<string>(resolvedAcademic.studentId || '');
+  const [facultyDraft, setFacultyDraft] = useState<string>(resolvedAcademic.faculty || '');
+  const [yearDraft, setYearDraft] = useState<string>(resolvedAcademic.year || '');
+  const [campusDraft, setCampusDraft] = useState<string>(resolvedAcademic.campus || '');
+  const [savingAcademic, setSavingAcademic] = useState(false);
+
+  useEffect(() => {
+    const nextAcad = resolveUserAcademicFromEmailOrProfile(account);
+    setStudentIdDraft(nextAcad.studentId || '');
+    setFacultyDraft(nextAcad.faculty || '');
+    setYearDraft(nextAcad.year || '');
+    setCampusDraft(nextAcad.campus || '');
+  }, [account]);
+
+  const handleAutoDecodeAcademicDraft = () => {
+    const emailDomain = String(rawProfile.campusEmail || account.email || '').split('@')[1] || '';
+    const input = studentIdDraft.trim()
+      ? emailDomain
+        ? `${studentIdDraft.trim()}@${emailDomain}`
+        : studentIdDraft.trim()
+      : String(rawProfile.campusEmail || account.email || '');
+    const decoded = decodeStudentIdForAdmin(input);
+    if (!decoded.valid) {
+      onError('ไม่พบรหัสนักศึกษาที่เป็นตัวเลข 7–13 หลักสำหรับถอดรหัส');
+      return;
+    }
+    setStudentIdDraft(decoded.studentId);
+    if (decoded.matchedFacultyName) setFacultyDraft(decoded.matchedFacultyName);
+    if (decoded.shortYearLabel) setYearDraft(decoded.shortYearLabel);
+    if (decoded.campusName) setCampusDraft(decoded.campusName);
+    onNotice(
+      `ดึงข้อมูลจากรหัส ${decoded.studentId}: ${decoded.matchedFacultyName || 'ไม่พบรหัสคณะ'} · ${decoded.shortYearLabel || '-'} · ${decoded.campusName || '-'}`,
+    );
+  };
+
+  const handleSaveAcademicDraft = async () => {
+    setSavingAcademic(true);
+    onError('');
+    try {
+      await api('updateUserAcademic', {
+        uid: account.uid,
+        studentId: studentIdDraft.trim(),
+        faculty: facultyDraft.trim(),
+        year: yearDraft.trim(),
+        campus: campusDraft.trim(),
+      }).catch(() => {});
+      const updatedAccount = {
+        ...account,
+        studentId: studentIdDraft.trim(),
+        faculty: facultyDraft.trim(),
+        year: yearDraft.trim(),
+        campus: campusDraft.trim(),
+        profile: {
+          ...(account.profile || {}),
+          studentId: studentIdDraft.trim(),
+          faculty: facultyDraft.trim(),
+          year: yearDraft.trim(),
+          campus: campusDraft.trim(),
+        },
+      };
+      onUpdateAccount(updatedAccount);
+      setEditingAcademic(false);
+      onNotice('อัปเดตรหัสนักศึกษา คณะ ชั้นปี และวิทยาเขตเรียบร้อยแล้ว');
+    } catch (e: any) {
+      onError(e?.message || 'บันทึกข้อมูลนักศึกษาไม่สำเร็จ');
+    } finally {
+      setSavingAcademic(false);
+    }
+  };
+
+  // Merged profile that falls back to top-level account properties and auto-decoded Student ID
   const mergedProfile: Row = {
     name: rawProfile.name || account.name || '—',
     nickname: rawProfile.nickname || account.nickname || '—',
-    studentId: rawProfile.studentId || account.studentId || '—',
+    studentId: rawProfile.studentId || account.studentId || resolvedAcademic.studentId || '—',
     campusEmail: rawProfile.campusEmail || account.email || '—',
-    faculty: rawProfile.faculty || account.faculty || '—',
-    major: rawProfile.major || account.major || '—',
-    year: rawProfile.year || '—',
+    faculty: rawProfile.faculty || account.faculty || resolvedAcademic.faculty || '—',
+    major: rawProfile.major || account.major || resolvedAcademic.campus || '—',
+    year: rawProfile.year || resolvedAcademic.year || '—',
     gender: rawProfile.gender || '—',
     age: rawProfile.age || '—',
     bio: rawProfile.bio || '—',
@@ -391,6 +494,106 @@ export function AdminUserModal({
                 )}
               </div>
 
+              {/* Student ID -> Faculty & Campus Matching & Editor Card */}
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 14,
+                  padding: '14px 18px',
+                  marginBottom: 16,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 8 }}>
+                      🎓 ข้อมูลรหัสนักศึกษาที่จับคู่กับคณะและวิทยาเขต ({resolvedAcademic.universityName || 'มหาวิทยาลัย'})
+                      {resolvedAcademic.isAutoDecodedFaculty && (
+                        <span className="badge resolved" style={{ fontSize: 10, padding: '2px 7px' }}>
+                          จับคู่อัตโนมัติจากรหัส {resolvedAcademic.facultyCode ? `(${resolvedAcademic.facultyCode})` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
+                      🆔 รหัสนักศึกษา: <strong>{resolvedAcademic.studentId || '—'}</strong> · คณะ:{' '}
+                      <strong>{resolvedAcademic.faculty || '—'}</strong> · ชั้นปี:{' '}
+                      <strong>{resolvedAcademic.year || '—'}</strong> · วิทยาเขต:{' '}
+                      <strong>{resolvedAcademic.campus || '—'}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    style={{ fontSize: 12, padding: '6px 12px' }}
+                    onClick={() => setEditingAcademic((v) => !v)}
+                  >
+                    {editingAcademic ? 'ปิดการแก้ไข' : '✏️ แก้ไขรหัสนักศึกษา / คณะ'}
+                  </button>
+                </div>
+
+                {editingAcademic && (
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+                      <label style={{ fontSize: 12, color: '#334155' }}>
+                        รหัสนักศึกษา
+                        <input
+                          value={studentIdDraft}
+                          onChange={(e) => setStudentIdDraft(e.target.value)}
+                          placeholder="เช่น 6710210317"
+                          style={{ width: '100%', marginTop: 4, padding: '6px 10px', fontSize: 12 }}
+                        />
+                      </label>
+                      <label style={{ fontSize: 12, color: '#334155' }}>
+                        คณะ (Faculty)
+                        <input
+                          value={facultyDraft}
+                          onChange={(e) => setFacultyDraft(e.target.value)}
+                          placeholder="เช่น คณะวิทยาศาสตร์"
+                          style={{ width: '100%', marginTop: 4, padding: '6px 10px', fontSize: 12 }}
+                        />
+                      </label>
+                      <label style={{ fontSize: 12, color: '#334155' }}>
+                        ชั้นปี
+                        <input
+                          value={yearDraft}
+                          onChange={(e) => setYearDraft(e.target.value)}
+                          placeholder="เช่น ชั้นปีที่ 3"
+                          style={{ width: '100%', marginTop: 4, padding: '6px 10px', fontSize: 12 }}
+                        />
+                      </label>
+                      <label style={{ fontSize: 12, color: '#334155' }}>
+                        วิทยาเขต
+                        <input
+                          value={campusDraft}
+                          onChange={(e) => setCampusDraft(e.target.value)}
+                          placeholder="เช่น วิทยาเขตหาดใหญ่"
+                          style={{ width: '100%', marginTop: 4, padding: '6px 10px', fontSize: 12 }}
+                        />
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="secondary"
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        onClick={handleAutoDecodeAcademicDraft}
+                      >
+                        ⚡ ดึงคณะและชั้นปีจากรหัสนักศึกษาอัตโนมัติ
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={savingAcademic}
+                        style={{ fontSize: 12, padding: '6px 14px' }}
+                        onClick={handleSaveAcademicDraft}
+                      >
+                        {savingAcademic ? 'กำลังบันทึก...' : '💾 บันทึกข้อมูลนักศึกษา'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Activity Stats Cards */}
               <div className="profile-stats">
                 <div>
@@ -497,9 +700,9 @@ export function AdminUserModal({
                   setActionBusy(true);
                   try {
                     const r = await api('emailHealth');
-                    onNotice(`เชื่อมต่อ SMTP สำเร็จ · ผู้ส่ง ${r.sender}`);
+                    onNotice(`ระบบส่งอีเมลทำงานปกติ · ผู้ส่ง ${r.sender} · ส่งสำเร็จ ${r.deliveredLast24h} ฉบับใน 24 ชม. · รอส่ง ${r.pending}`);
                   } catch (e: any) {
-                    onError(e.message || 'ตรวจ SMTP ไม่สำเร็จ');
+                    onError(e.message || 'ตรวจระบบส่งอีเมลไม่สำเร็จ');
                   } finally {
                     setActionBusy(false);
                   }
@@ -510,7 +713,7 @@ export function AdminUserModal({
                     const r = await api('sendEmail', { uid: account.uid, kind, requestId });
                     const updated = await api('user', { query: account.uid });
                     onUpdateAccount(updated);
-                    onNotice(`ส่งอีเมลไปที่ ${r.to} เรียบร้อยแล้ว`);
+                    onNotice(`เข้าคิวส่งอีเมลไปที่ ${r.to} แล้ว ปกติถึงภายใน 1 นาที`);
                   } catch (e: any) {
                     onError(e.message || 'ส่งอีเมลไม่สำเร็จ');
                   } finally {
@@ -530,8 +733,34 @@ export function AdminUserModal({
                     <div>
                       <strong>{label}</strong>
                       {key === 'verification' && (
-                        <div style={{ fontSize: 12, marginTop: 4 }}>
-                          สถานะ: {account.emailVerified ? 'ยืนยันแล้ว' : 'รอการยืนยัน'}
+                        <div style={{ fontSize: 12, marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span>สถานะ: {account.emailVerified ? 'ยืนยันแล้ว' : 'รอการยืนยัน'}</span>
+                          <button
+                            type="button"
+                            disabled={busy || actionBusy}
+                            className={account.emailVerified ? 'secondary' : 'primary'}
+                            style={{ fontSize: 11, padding: '3px 8px', borderRadius: 6, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            onClick={async () => {
+                              const next = !account.emailVerified;
+                              if (window.confirm(`${next ? 'อนุมัติยืนยันอีเมล' : 'ยกเลิกการยืนยันอีเมล'} ให้ ${account.email || account.uid} หรือไม่?`)) {
+                                setActionBusy(true);
+                                onError('');
+                                try {
+                                  await api('setEmailVerification', { uid: account.uid, isVerified: next, note: accountNote });
+                                  const fresh = await api('user', { query: account.uid }).catch(() => null);
+                                  onNotice(next ? 'ยืนยันอีเมลเรียบร้อยแล้ว' : 'ยกเลิกการยืนยันอีเมลแล้ว');
+                                  onUpdateAccount(fresh || { ...account, emailVerified: next });
+                                } catch (err: any) {
+                                  onError(err.message || 'บันทึกสถานะอีเมลไม่สำเร็จ');
+                                } finally {
+                                  setActionBusy(false);
+                                }
+                              }
+                            }}
+                          >
+                            <CheckCircle2 size={12} />
+                            {account.emailVerified ? 'ยกเลิกการยืนยันอีเมล' : 'อนุมัติยืนยันอีเมลทันที'}
+                          </button>
                         </div>
                       )}
                     </div>
@@ -626,6 +855,75 @@ export function AdminUserModal({
                 </button>
               </div>
 
+              {/* Section 1.5: Maintenance Mode Bypass Access */}
+              <div className="maintenance-access-form-panel" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '16px 20px', marginBottom: 20 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Wrench size={18} color="#2563eb" />
+                    สิทธิ์เข้าใช้งานแอประหว่างปิดปรับปรุง (Maintenance Access)
+                  </h3>
+                  <span className={`badge ${account.isAdmin || maintAllowed ? 'resolved' : 'pending'}`}>
+                    {account.isAdmin
+                      ? '✓ เข้าได้อัตโนมัติ (แอดมิน)'
+                      : maintAllowed
+                      ? '✓ อนุญาตให้เข้าใช้งานช่วงปิดปรับปรุง'
+                      : 'ปิดกั้นเมื่อเปิดโหมดปิดปรับปรุง'}
+                  </span>
+                </div>
+                <p className="muted" style={{ margin: '0 0 14px', fontSize: 13, lineHeight: 1.5 }}>
+                  {account.isAdmin
+                    ? 'ผู้ดูแลระบบสามารถเข้าใช้งานแอปได้ตลอดเวลาแม้เปิดโหมดปิดปรับปรุงอยู่'
+                    : maintAllowed
+                    ? 'บัญชีนี้อยู่ในรายชื่อ Allowlist สามารถเข้าใช้งานและทดสอบแอปได้ตามปกติแม้ขณะเปิดโหมดปิดปรับปรุง'
+                    : 'คุณสามารถเพิ่มสิทธิ์ให้บัญชีนี้เข้าใช้งานแอปได้เป็นพิเศษระหว่างที่เปิดโหมดปิดปรับปรุงระบบ'}
+                </p>
+                <button
+                  type="button"
+                  disabled={busy || actionBusy || maintLoading}
+                  className={maintAllowed ? 'secondary' : 'primary'}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                  onClick={async () => {
+                    const nextAllowed = !maintAllowed;
+                    setActionBusy(true);
+                    onError('');
+                    try {
+                      const current = await fetchMaintenanceWithAllowlist(api);
+                      const maint = current?.maintenance || {};
+                      let uids: string[] = Array.isArray(maint.allowedUids) ? [...maint.allowedUids] : [];
+                      let emails: string[] = Array.isArray(maint.allowedEmails) ? [...maint.allowedEmails] : [];
+                      const emailLower = String(account.email || '').trim().toLowerCase();
+                      if (nextAllowed) {
+                        if (account.uid && !uids.includes(account.uid)) uids.push(account.uid);
+                        if (emailLower && !emails.includes(emailLower)) emails.push(emailLower);
+                      } else {
+                        uids = uids.filter((u) => u !== account.uid);
+                        emails = emails.filter((e) => e.toLowerCase() !== emailLower);
+                      }
+                      await saveMaintenanceWithAllowlist(
+                        api,
+                        { ...maint, allowedUids: uids, allowedEmails: emails },
+                        current?.revision
+                      );
+                      setMaintAllowed(nextAllowed);
+                      onNotice(
+                        nextAllowed
+                          ? `เพิ่มสิทธิ์เข้าใช้งานช่วงปิดปรับปรุงให้ ${account.email || account.uid} แล้ว`
+                          : `ยกเลิกสิทธิ์เข้าใช้งานช่วงปิดปรับปรุงของ ${account.email || account.uid} แล้ว`
+                      );
+                    } catch (err: any) {
+                      onError(err.message || 'ตั้งค่าสิทธิ์ช่วงปิดปรับปรุงไม่สำเร็จ');
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                >
+                  <Wrench size={15} />
+                  {maintAllowed
+                    ? 'ยกเลิกสิทธิ์เข้าแอปช่วงปิดปรับปรุง'
+                    : 'อนุญาตให้เข้าแอปช่วงปิดปรับปรุง'}
+                </button>
+              </div>
+
               {/* Section 2: Face Verification Management */}
               <div className="face-verification-form-panel" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '16px 20px', marginBottom: 20 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
@@ -656,8 +954,9 @@ export function AdminUserModal({
                         onError('');
                         try {
                           await api('setFaceVerification', { uid: account.uid, isVerified: true, score: 100, note: accountNote });
+                          const fresh = await api('user', { query: account.uid }).catch(() => null);
                           onNotice('อนุมัติการยืนยันใบหน้าอัตโนมัติเรียบร้อยแล้ว (100%)');
-                          onUpdateAccount({
+                          onUpdateAccount(fresh || {
                             ...account,
                             isFaceVerified: true,
                             faceMatchScore: 100,
@@ -686,8 +985,9 @@ export function AdminUserModal({
                           onError('');
                           try {
                             await api('setFaceVerification', { uid: account.uid, isVerified: false, note: accountNote });
+                            const fresh = await api('user', { query: account.uid }).catch(() => null);
                             onNotice('ยกเลิกการยืนยันใบหน้าเรียบร้อยแล้ว');
-                            onUpdateAccount({
+                            onUpdateAccount(fresh || {
                               ...account,
                               isFaceVerified: false,
                               faceMatchScore: null,

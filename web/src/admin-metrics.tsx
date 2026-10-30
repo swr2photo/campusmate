@@ -9,6 +9,8 @@ import {
   TrendingUp,
   Sparkles,
 } from 'lucide-react';
+import { EChart } from './components/EChart';
+import { AdminAnalyticsStack } from './admin-analytics-stack';
 
 type Row = Record<string, any>;
 
@@ -216,6 +218,18 @@ export function AdminMetrics({ api, busy, refreshKey, onNotice, onError }: Admin
         </div>
       </div>
 
+      {/* Unified Triple Analytics Stack: GA4 + Microsoft Clarity + Statsig */}
+      <AdminAnalyticsStack
+        api={api}
+        busy={busy}
+        totalUsers={Number(metrics.totalUsers ?? 0)}
+        plusSubscribers={Number(analytics.plusSubscribers ?? 0)}
+        openParties={Number(metrics.openParties ?? 0)}
+        totalConvos={Number(metrics.totalConvos ?? 0)}
+        onNotice={onNotice}
+        onError={onError}
+      />
+
       {/* In-Depth In-App Analytics & Verification Panel */}
       <section className="panel">
         <div className="panel-heading">
@@ -306,6 +320,125 @@ export function AdminMetrics({ api, busy, refreshKey, onNotice, onError }: Admin
             <div style={{ fontSize: 12, color: '#64748b', marginTop: 14 }}>
               ห้องสนทนาแมตช์ที่เปิดอยู่: <strong>{metrics.totalConvos ?? 0}</strong> ห้อง
             </div>
+          </div>
+        </div>
+
+        {/* Apache ECharts Visual Analytics Row */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, marginTop: 16 }}>
+          <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14, padding: 16 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', marginBottom: 4 }}>
+              สัดส่วนการยืนยันตัวตนด้วยใบหน้า (Apache ECharts)
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+              เปรียบเทียบผู้ใช้ที่ผ่านการสแกนใบหน้ากับผู้ใช้ที่ยังไม่ยืนยัน
+            </div>
+            <EChart
+              height={240}
+              option={{
+                tooltip: {
+                  trigger: 'item',
+                  formatter: '{b}: {c} คน ({d}%)',
+                  backgroundColor: 'rgba(15, 23, 42, 0.92)',
+                  borderColor: '#334155',
+                  textStyle: { color: '#f8fafc', fontSize: 12 },
+                },
+                legend: {
+                  bottom: 0,
+                  textStyle: { color: '#475569', fontSize: 12 },
+                },
+                series: [
+                  {
+                    name: 'การยืนยันใบหน้า',
+                    type: 'pie',
+                    radius: ['48%', '72%'],
+                    center: ['50%', '44%'],
+                    avoidLabelOverlap: true,
+                    itemStyle: { borderRadius: 8, borderColor: '#ffffff', borderWidth: 2 },
+                    label: {
+                      show: true,
+                      formatter: '{b}\n{d}%',
+                      fontSize: 11,
+                      color: '#334155',
+                    },
+                    data: [
+                      {
+                        value: Number(analytics.faceVerifiedUsers ?? 0),
+                        name: 'ยืนยันใบหน้าแล้ว',
+                        itemStyle: { color: '#10b981' },
+                      },
+                      {
+                        value: Math.max(0, Number(analytics.unverifiedFaceUsers ?? 0)),
+                        name: 'ยังไม่ยืนยันใบหน้า',
+                        itemStyle: { color: '#94a3b8' },
+                      },
+                    ],
+                  },
+                ],
+              }}
+            />
+          </div>
+
+          <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14, padding: 16 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', marginBottom: 4 }}>
+              ภาพรวมกิจกรรมและปริมาณข้อมูลในระบบ (Apache ECharts)
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+              จำนวนผู้ใช้ ห้องสนทนา กิจกรรมตี้ และรายงานความปลอดภัยทั้งหมด
+            </div>
+            <EChart
+              height={240}
+              option={{
+                tooltip: {
+                  trigger: 'axis',
+                  axisPointer: { type: 'shadow' },
+                  backgroundColor: 'rgba(15, 23, 42, 0.92)',
+                  borderColor: '#334155',
+                  textStyle: { color: '#f8fafc', fontSize: 12 },
+                },
+                grid: { top: 20, right: 20, bottom: 36, left: 44 },
+                xAxis: {
+                  type: 'category',
+                  data: ['ผู้ใช้ทั้งหมด', 'ยืนยันหน้า', 'ห้องแชต', 'ตี้ทั้งหมด', 'ตี้เปิดรับ', 'รายงานเคลียร์แล้ว'],
+                  axisLabel: { color: '#475569', fontSize: 11, interval: 0 },
+                  axisLine: { lineStyle: { color: '#cbd5e1' } },
+                },
+                yAxis: {
+                  type: 'value',
+                  minInterval: 1,
+                  axisLabel: { color: '#64748b', fontSize: 11 },
+                  splitLine: { lineStyle: { color: '#f1f5f9' } },
+                },
+                series: [
+                  {
+                    name: 'จำนวนรายการ',
+                    type: 'bar',
+                    barMaxWidth: 32,
+                    itemStyle: {
+                      borderRadius: [6, 6, 0, 0],
+                      color: (params: any) => {
+                        const palette = ['#2563eb', '#10b981', '#8b5cf6', '#f59e0b', '#06b6d4', '#14b8a6'];
+                        return palette[params.dataIndex % palette.length];
+                      },
+                    },
+                    label: {
+                      show: true,
+                      position: 'top',
+                      color: '#334155',
+                      fontSize: 11,
+                      fontWeight: 700,
+                    },
+                    data: [
+                      Number(metrics.totalUsers ?? 0),
+                      Number(analytics.faceVerifiedUsers ?? 0),
+                      Number(metrics.totalConvos ?? 0),
+                      Number(metrics.totalParties ?? 0),
+                      Number(metrics.openParties ?? 0),
+                      Number(analytics.resolvedReports ?? 0),
+                    ],
+                  },
+                ],
+              }}
+            />
           </div>
         </div>
       </section>
@@ -456,6 +589,70 @@ export function AdminMetrics({ api, busy, refreshKey, onNotice, onError }: Admin
             {health.overallStatus === 'operational' ? 'ทุกระบบทำงานปกติ' : 'มีบางบริการตอบสนองช้า'}
           </span>
         </div>
+
+        {services.length > 0 && (
+          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 14, padding: 16, marginBottom: 16 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', marginBottom: 4 }}>
+              กราฟเปรียบเทียบความเร็วในการตอบสนอง (Service Latency · Apache ECharts)
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+              หน่วยเป็นมิลลิวินาที (ms) — ยิ่งน้อยยิ่งตอบสนองเร็ว (สีเขียว &lt; 200 ms, สีส้ม 200–500 ms, สีแดง &gt; 500 ms)
+            </div>
+            <EChart
+              height={Math.max(180, services.length * 52 + 40)}
+              option={{
+                tooltip: {
+                  trigger: 'axis',
+                  axisPointer: { type: 'shadow' },
+                  formatter: (params: any) => {
+                    const item = Array.isArray(params) ? params[0] : params;
+                    return `<strong>${item.name}</strong><br/>เวลาตอบสนอง: <strong>${item.value} ms</strong>`;
+                  },
+                  backgroundColor: 'rgba(15, 23, 42, 0.92)',
+                  borderColor: '#334155',
+                  textStyle: { color: '#f8fafc', fontSize: 12 },
+                },
+                grid: { top: 12, right: 56, bottom: 24, left: 190 },
+                xAxis: {
+                  type: 'value',
+                  name: 'ms',
+                  axisLabel: { color: '#64748b', fontSize: 11, formatter: '{value} ms' },
+                  splitLine: { lineStyle: { color: '#e2e8f0' } },
+                },
+                yAxis: {
+                  type: 'category',
+                  inverse: true,
+                  data: services.map((s) => s.name),
+                  axisLabel: { color: '#1e293b', fontSize: 12, fontWeight: 600 },
+                  axisLine: { lineStyle: { color: '#cbd5e1' } },
+                },
+                series: [
+                  {
+                    name: 'Latency (ms)',
+                    type: 'bar',
+                    barMaxWidth: 22,
+                    itemStyle: {
+                      borderRadius: [0, 6, 6, 0],
+                      color: (params: any) => {
+                        const val = Number(params.value || 0);
+                        return val < 200 ? '#10b981' : val < 500 ? '#f59e0b' : '#ef4444';
+                      },
+                    },
+                    label: {
+                      show: true,
+                      position: 'right',
+                      formatter: '{c} ms',
+                      color: '#334155',
+                      fontSize: 11,
+                      fontWeight: 700,
+                    },
+                    data: services.map((s) => Number(s.latencyMs ?? 0)),
+                  },
+                ],
+              }}
+            />
+          </div>
+        )}
 
         <div className="services-grid">
           {services.map((svc: Row, idx: number) => {

@@ -1,0 +1,22 @@
+serviceAccount: projects/campusmate-7f1ab/serviceAccounts/campusmate-rust-schema-ci@campusmate-7f1ab.iam.gserviceaccount.com
+steps:
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    args: ['gcloud', 'storage', 'cp', 'gs://campusmate-7f1ab_cloudbuild/education-release/${_RELEASE_BUILD_ID}/release.tgz', '/workspace/release.tgz']
+  - name: rust:1.99-bookworm
+    entrypoint: bash
+    secretEnv: ['DATABASE_DIRECT_URL']
+    env: ['APP_ENV=production', 'RUST_LOG=error']
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        tar -xzf /workspace/release.tgz -C /workspace
+        /workspace/education-bin/check-database --kind owner
+        /workspace/education-bin/migrate --runtime-grants
+availableSecrets:
+  secretManager:
+    - versionName: projects/campusmate-7f1ab/secrets/CAMPUSMATE_NEON_SCHEMA_CHECK_OWNER/versions/1
+      env: DATABASE_DIRECT_URL
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 300s

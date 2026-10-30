@@ -64,7 +64,8 @@ pub fn message_meta(raw: Option<&Value>) -> Result<Value, ApiError> {
                 .is_some_and(|kind| ["voice", "video"].contains(&kind)),
             "callStatus" => value.as_str().is_some_and(|s| s.len() <= 40),
             "callTime" => value.as_str().is_some_and(|s| s.len() <= 40) || value.as_f64().is_some(),
-            "isSystem" | "forwarded" => value == &Value::Bool(true),
+            "isSystem" | "forwarded" | "isEdited" => value == &Value::Bool(true),
+            "editedAt" => value.as_f64().is_some_and(|n| n > 0.0),
             "forwardedFrom" => value.as_object().is_some_and(|from| {
                 from.len() == 2
                     && from
@@ -559,6 +560,47 @@ pub async fn unsend(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
     events::publish(&mut tx, &[&room.a, &room.b], "conversations", Some(&id)).await?;
     tx.commit().await?;
     Ok(json!({"removed":true}))
+}
+
+pub async fn edit(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let id = room_arg(&data)?;
+    let message_id = message_arg(&data, "messageId")?;
+    let packet = packet(&data)?;
+    let meta = message_meta(data.get("meta"))?;
+    crate::throttle(&state.db, "room-send", &user.uid, 120).await?;
+    let mut tx = state.db.begin().await?;
+    let room = chat::member_room(&mut tx, &user.uid, headers, &id, true).await?;
+    let row = sqlx::query("SELECT sender_id, extract(epoch FROM (now() - created_at))::double precision AS age_seconds FROM encrypted_messages WHERE conversation_id=$1 AND id=$2 FOR UPDATE")
+        .bind(&id)
+        .bind(&message_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(row) = row else {
+        return Ok(json!({"edited": false}));
+    };
+    if row.get::<String, _>("sender_id") != user.uid {
+        return Ok(json!({"edited": false}));
+    }
+    let age_seconds: f64 = row.get("age_seconds");
+    if age_seconds > 300.0 {
+        return Err(ApiError::new("failed-precondition", "Message cannot be edited after 5 minutes"));
+    }
+    sqlx::query("UPDATE encrypted_messages SET ciphertext=$3, meta=meta || $4, updated_at=now() WHERE conversation_id=$1 AND id=$2")
+        .bind(&id)
+        .bind(&message_id)
+        .bind(&packet)
+        .bind(&meta)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE conversations SET updated_at=now() WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    events::publish(&mut tx, &[&room.a, &room.b], "messages", Some(&id)).await?;
+    events::publish(&mut tx, &[&room.a, &room.b], "conversations", Some(&id)).await?;
+    tx.commit().await?;
+    Ok(json!({"edited": true}))
 }
 
 pub async fn react(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {

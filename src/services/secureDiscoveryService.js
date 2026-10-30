@@ -357,6 +357,7 @@ export function createSecureProfilesSubscription(onProfiles, onError, options = 
 export function toServerDiscoveryFilters(preferences = {}, profile = {}, plus = false) {
   const faculty = preferences.sameFacultyOnly ? profile.faculty : preferences.faculty;
   return { minAge: preferences.ageMin ?? 18, maxAge: preferences.ageMax ?? 100, distanceKm: Number(preferences.maxDistance) || 0,
+    universities: plus && preferences.university && preferences.university !== 'own' ? [preferences.university] : [],
     genders: preferences.genders || [], activities: preferences.activities || [],
     faculties: plus && faculty && faculty !== 'all' ? [faculty] : [], years: plus ? preferences.years || [] : [],
     availabilityPeriods: [], availabilityWeekdays: [],

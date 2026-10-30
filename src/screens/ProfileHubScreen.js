@@ -22,9 +22,15 @@ import { StatusBarScrim } from '../components/TabPageHeader';
 import { GlassBackground, useLiquidGlass } from '../components/LiquidGlassSurface';
 import ProfilePhotoThumbnail from '../components/ProfilePhotoThumbnail';
 import ProfileCompletionCard from '../components/ProfileCompletionCard';
+import ProfileSettingsSheet from '../components/ProfileSettingsSheet';
+import { INTEREST_CARDS, interestCardItems } from '../data/profileInterestCards';
 
 const PHOTO_PREVIEW_SLOTS = 6;
 const RECOMMENDED_PHOTOS = 3;
+const LISTENING_ICON = { ios: 'headphones', android: 'headset', web: 'headset' };
+
+// Each profile detail has its own settings page.
+const openField = (field, card) => router.push({ pathname: '/profile-field', params: card ? { field, card } : { field } });
 
 function ProfilePhoto({ uri, profile, index, style }) {
   const { colors } = useTheme();
@@ -79,6 +85,35 @@ function DetailChip({ label, icon, filled, palette, onPress }) {
   );
 }
 
+function InterestTile({ badge, color, icon, items, onPress, palette, title, wide }) {
+  const filled = items.length > 0;
+  return (
+    <Pressable
+      accessibilityHint={filled ? items.join(', ') : undefined}
+      accessibilityLabel={`${filled ? 'แก้ไข' : 'เพิ่ม'} ${title}`}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.interestTile, wide && styles.interestTileWide, { backgroundColor: palette.card }, pressed && styles.pressed]}
+    >
+      <View style={styles.interestTileTop}>
+        <View style={[styles.interestIcon, { backgroundColor: `${color}26` }]}>
+          <FeatureIcon color={color} name={icon} size={18} />
+        </View>
+        <View style={[styles.interestAction, { backgroundColor: filled ? palette.raised : palette.text }]}>
+          <FeatureIcon color={filled ? palette.text : palette.canvas} name={filled ? 'pencil' : 'plus'} size={14} />
+        </View>
+      </View>
+      <View style={styles.interestTitleRow}>
+        <Text numberOfLines={1} style={[styles.interestTitle, { color: palette.text }]}>{title}</Text>
+        {badge ? <Text style={[styles.interestBadge, { color: palette.muted }]}>{badge}</Text> : null}
+      </View>
+      <Text numberOfLines={2} style={[styles.interestItems, { color: filled ? palette.text : palette.muted }]}>
+        {filled ? items.join(' · ') : 'แตะเพื่อเพิ่ม'}
+      </Text>
+    </Pressable>
+  );
+}
+
 function SectionHeading({ title, incomplete, palette, action }) {
   return (
     <View style={styles.sectionHeading}>
@@ -91,13 +126,14 @@ function SectionHeading({ title, incomplete, palette, action }) {
 
 // The first missing piece, phrased as a friendly suggestion with where to fix it.
 function nextProfileStep(profile, { photos, interests, hasBio }) {
-  if (!(profile.name || profile.nickname)) return { label: 'เพิ่มชื่อที่อยากให้เพื่อนเรียก', section: 'basic' };
+  if (!(profile.name || profile.nickname)) return { label: 'เพิ่มชื่อที่อยากให้เพื่อนเรียก', field: 'basic' };
   if (photos.length < RECOMMENDED_PHOTOS) return { label: `เพิ่มรูปอีก ${RECOMMENDED_PHOTOS - photos.length} รูป ให้เพื่อนเห็นตัวตนของคุณ`, route: '/profile-photos' };
-  if (!profile.faculty || !profile.year) return { label: 'บอกคณะและชั้นปีของคุณ', section: 'basic' };
-  if (!profile.age || !profile.gender) return { label: 'เติมข้อมูลพื้นฐานอีกนิด', section: 'basic' };
-  if (!interests.length) return { label: 'เลือกกิจกรรมที่ชอบ เพื่อเจอเพื่อนสายเดียวกัน', section: 'activities' };
-  if (!hasBio) return { label: 'เขียนประโยคแนะนำตัวสั้น ๆ สักประโยค', section: 'basic' };
-  return { label: '', section: 'basic' };
+  if (!profile.faculty) return { label: 'บอกคณะของคุณ', field: 'faculty' };
+  if (!profile.year) return { label: 'บอกชั้นปีของคุณ', field: 'year' };
+  if (!profile.age || !profile.gender) return { label: 'เติมข้อมูลพื้นฐานอีกนิด', field: 'basic' };
+  if (!interests.length) return { label: 'เลือกกิจกรรมที่ชอบ เพื่อเจอเพื่อนสายเดียวกัน', field: 'activities' };
+  if (!hasBio) return { label: 'เขียนประโยคแนะนำตัวสั้น ๆ สักประโยค', field: 'bio' };
+  return { label: '', field: 'basic' };
 }
 
 export default function ProfileHubScreen({ onToast }) {
@@ -113,6 +149,7 @@ export default function ProfileHubScreen({ onToast }) {
   const { startTour } = useAppTour();
   const scrollRef = useRef(null);
   const [showFaceModal, setShowFaceModal] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const palette = {
     canvas: isDark ? '#15120F' : colors.canvas,
     card: isDark ? '#26221E' : colors.card,
@@ -162,7 +199,6 @@ export default function ProfileHubScreen({ onToast }) {
   const remainingRecommended = Math.max(RECOMMENDED_PHOTOS - photos.length, 0);
   const canUseSpotify = isSpotifyFeatureAllowed(user, profile);
   const activityLabel = interests.map((id) => getActivityCategory(id)?.shortLabel).filter(Boolean).slice(0, 2).join(' · ');
-  const editSection = (section) => router.push({ pathname: '/profile', params: { tab: 'edit', section } });
   const verifyFace = () => {
     if (isFaceVerified) {
       onToast?.('ยืนยันใบหน้าจริงแล้ว', 'success');
@@ -177,15 +213,39 @@ export default function ProfileHubScreen({ onToast }) {
   };
   const detailRows = [
     [
-      { label: 'คณะ', icon: 'building.columns.fill', filled: Boolean(profile.faculty), section: 'basic' },
-      { label: formatStudyYearLabel(profile.year) || 'ชั้นปี', icon: 'graduationcap.fill', filled: Boolean(profile.year), section: 'basic' },
+      { label: profile.faculty || 'คณะ', icon: 'building.columns.fill', filled: Boolean(profile.faculty), field: 'faculty' },
+      { label: formatStudyYearLabel(profile.year) || 'ชั้นปี', icon: 'graduationcap.fill', filled: Boolean(profile.year), field: 'year' },
     ],
     [
-      { label: 'ข้อมูลพื้นฐาน', icon: 'person.text.rectangle.fill', filled: Boolean(profile.age && profile.gender), section: 'basic' },
-      { label: activityLabel || 'ไลฟ์สไตล์', icon: 'figure.run', filled: Boolean(interests.length), section: 'activities' },
-      ...(canUseSpotify ? [{ label: 'เพลงโปรด', icon: 'music.note', filled: Boolean(profile.favoriteTracks?.length), section: 'music' }] : []),
+      { label: 'ข้อมูลพื้นฐาน', icon: 'person.text.rectangle.fill', filled: Boolean(profile.age && profile.gender), field: 'basic' },
+      { label: activityLabel || 'ไลฟ์สไตล์', icon: 'figure.run', filled: Boolean(interests.length), field: 'activities' },
+      ...(canUseSpotify ? [{ label: 'เพลงโปรด', icon: 'music.note', filled: Boolean(profile.favoriteTracks?.length), field: 'music' }] : []),
     ],
   ];
+  const favoriteTrackNames = (Array.isArray(profile.favoriteTracks) ? profile.favoriteTracks : [])
+    .map((track) => (typeof track?.name === 'string' ? track.name.trim() : ''))
+    .filter(Boolean);
+  const interestTiles = INTEREST_CARDS.map((card) => ({
+    key: card.key,
+    title: card.title,
+    icon: card.icon,
+    color: card.color,
+    items: interestCardItems(profile.interestCards, card.key),
+    onPress: () => openField('interest', card.key),
+  }));
+  if (canUseSpotify) {
+    // "กำลังฟัง" mirrors the Spotify favourites instead of a separate list.
+    interestTiles.splice(5, 0, {
+      key: 'listening',
+      title: 'กำลังฟัง',
+      badge: 'Spotify',
+      icon: LISTENING_ICON,
+      color: '#1DB954',
+      items: favoriteTrackNames,
+      onPress: () => openField('music'),
+    });
+  }
+  const hasInterestCards = interestTiles.some((tile) => tile.items.length);
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.canvas }]}>
@@ -206,16 +266,16 @@ export default function ProfileHubScreen({ onToast }) {
         <TourTarget id="me.profile" scrollRef={scrollRef}>
           <View style={styles.profileHeader}>
             <Pressable
-              accessibilityLabel="แก้ไขโปรไฟล์ของฉัน"
+              accessibilityLabel="แก้ไขรูปภาพของฉัน"
               accessibilityRole="button"
-              onPress={() => router.push('/profile')}
-              style={({ pressed }) => [styles.identity, pressed && styles.pressed]}
+              onPress={() => router.push('/profile-photos')}
+              style={({ pressed }) => [styles.avatarStack, pressed && styles.pressed]}
             >
-              <View style={styles.avatarStack}>
-                <ProfilePhoto uri={photos[1] || photos[0]} profile={profile} index={1} style={styles.avatarBehind} />
-                <ProfilePhoto uri={photos[0]} profile={profile} index={0} style={styles.avatarFront} />
-              </View>
-              <View style={styles.identityCopy}>
+              <ProfilePhoto uri={photos[1] || photos[0]} profile={profile} index={1} style={styles.avatarBehind} />
+              <ProfilePhoto uri={photos[0]} profile={profile} index={0} style={styles.avatarFront} />
+            </Pressable>
+            <View style={styles.identityCopy}>
+              <View style={styles.nameLine}>
                 <View style={styles.nameRow}>
                   <Text numberOfLines={1} style={[styles.name, { color: palette.text, fontSize: width < 360 ? 22 : 26 }]}>
                     {profile.name || profile.nickname || user?.displayName || 'โปรไฟล์ของฉัน'}
@@ -224,11 +284,31 @@ export default function ProfileHubScreen({ onToast }) {
                     <FeatureIcon color="#3B82F6" name="checkmark.seal.fill" size={20} />
                   ) : null}
                 </View>
+                <View style={styles.headerActions}>
+                  <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 40 : 44} />
+                  <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 40 : 44} />
+                </View>
               </View>
-            </Pressable>
-            <View style={styles.headerActions}>
-              <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 40 : 44} />
-              <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 40 : 44} />
+              <View style={styles.editRow}>
+                <Pressable
+                  accessibilityLabel="แก้ไขโปรไฟล์"
+                  accessibilityRole="button"
+                  onPress={() => router.push('/profile')}
+                  style={({ pressed }) => [styles.editProfileButton, { backgroundColor: palette.text }, pressed && styles.pressed]}
+                >
+                  <FeatureIcon color={palette.canvas} name="pencil" size={15} />
+                  <Text numberOfLines={1} style={[styles.editProfileText, { color: palette.canvas }]}>แก้ไขโปรไฟล์</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityLabel="เมนูการตั้งค่าโปรไฟล์"
+                  accessibilityRole="button"
+                  hitSlop={4}
+                  onPress={() => setShowSettings(true)}
+                  style={({ pressed }) => [styles.profileOptionsButton, { backgroundColor: palette.card, borderColor: palette.line }, pressed && styles.pressed]}
+                >
+                  <FeatureIcon color={palette.text} name="slider.horizontal.3" size={17} />
+                </Pressable>
+              </View>
             </View>
           </View>
           {(!isFaceVerified || isAdmin) ? (
@@ -248,18 +328,14 @@ export default function ProfileHubScreen({ onToast }) {
           <ProfileCompletionCard
             percent={completion}
             nextStep={nextStep.label}
-            onPress={() => (nextStep.route ? router.push(nextStep.route) : editSection(nextStep.section))}
+            onPress={() => (nextStep.route ? router.push(nextStep.route) : openField(nextStep.field))}
           />
         ) : null}
 
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="ดูตัวอย่างโปรไฟล์ของฉัน" onPress={() => router.push({ pathname: '/profile', params: { tab: 'preview' } })} style={({ pressed }) => [styles.profileAction, { backgroundColor: palette.card, opacity: pressed ? 0.65 : 1 }]}><Text style={[styles.profileActionText, { color: colors.accentText }]}>ดูตัวอย่างโปรไฟล์</Text></Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="ตั้งค่าข้อมูลที่เพื่อนมองเห็น" onPress={() => router.push('/profile-visibility')} style={({ pressed }) => [styles.profileAction, { backgroundColor: palette.card, opacity: pressed ? 0.65 : 1 }]}><Text style={[styles.profileActionText, { color: colors.accentText }]}>ข้อมูลที่เพื่อนมองเห็น</Text></Pressable>
-        </View>
         <View style={styles.detailRows}>
           {detailRows.map((row, index) => (
             <ScrollView horizontal key={index} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.detailRow}>
-              {row.map((detail) => <DetailChip key={detail.label} {...detail} palette={palette} onPress={() => editSection(detail.section)} />)}
+              {row.map((detail) => <DetailChip key={detail.field} {...detail} palette={palette} onPress={() => openField(detail.field)} />)}
             </ScrollView>
           ))}
         </View>
@@ -305,7 +381,7 @@ export default function ProfileHubScreen({ onToast }) {
           <Pressable nativeCardSurface
             accessibilityLabel="แก้ไขคำแนะนำตัวของฉัน"
             accessibilityRole="button"
-            onPress={() => editSection('basic')}
+            onPress={() => openField('bio')}
             style={({ pressed }) => [styles.bioCard, { backgroundColor: palette.card }, pressed && styles.pressed]}
           >
             <View style={styles.bioCardHeader}>
@@ -317,6 +393,21 @@ export default function ProfileHubScreen({ onToast }) {
             </Text>
             <Text style={{ color: palette.muted, fontSize: 12 }}>{hasBio ? 'แตะเพื่อแก้ไขคำแนะนำตัว' : 'เพิ่มประโยคแรก แล้วให้เพื่อนทักมารู้จักคุณ'}</Text>
           </Pressable>
+        </View>
+
+        <View style={styles.section}>
+          <SectionHeading title="Interests ของฉัน" incomplete={!hasInterestCards} palette={palette} />
+          <Text style={[styles.sectionHint, { color: palette.muted }]}>เล่าเรื่องที่อินช่วงนี้ ให้เพื่อนมีเรื่องทักมาคุย</Text>
+          <View style={styles.interestGrid}>
+            {interestTiles.map((tile, index) => (
+              <InterestTile
+                {...tile}
+                key={tile.key}
+                palette={palette}
+                wide={!isTablet && index === interestTiles.length - 1 && interestTiles.length % 2 === 1}
+              />
+            ))}
+          </View>
         </View>
 
         {!isFaceVerified ? (
@@ -375,6 +466,7 @@ export default function ProfileHubScreen({ onToast }) {
           </Pressable>
         </TourTarget>
       </ScrollView>
+      <ProfileSettingsSheet onClose={() => setShowSettings(false)} onToast={onToast} visible={showSettings} />
       <FaceVerificationModal
         avatarUri={profile.avatarUri}
         visible={showFaceModal}
@@ -396,16 +488,20 @@ const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   emptyAction: { padding: 14 },
   pressed: { opacity: 0.72 },
-  profileHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, minHeight: 88 },
-  identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
-  identityCopy: { flex: 1, minWidth: 0, justifyContent: 'center' },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  name: { fontWeight: '500', lineHeight: 34 },
+  profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 88 },
+  identityCopy: { flex: 1, minWidth: 0, justifyContent: 'center', gap: 10 },
+  nameLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  nameRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  editRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  editProfileButton: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 38, borderRadius: 99, paddingHorizontal: 15, paddingVertical: 7 },
+  editProfileText: { fontSize: 14, fontWeight: '700' },
+  profileOptionsButton: { alignItems: 'center', justifyContent: 'center', width: 38, height: 38, borderRadius: 19, borderWidth: StyleSheet.hairlineWidth },
+  name: { flexShrink: 1, fontWeight: '500', lineHeight: 34 },
   avatarStack: { width: 79, height: 82 },
   photo: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   avatarBehind: { position: 'absolute', width: 56, height: 70, borderRadius: 9, right: 2, top: 7, transform: [{ rotate: '10deg' }] },
   avatarFront: { position: 'absolute', width: 58, height: 76, borderRadius: 9, left: 3, top: 1, transform: [{ rotate: '-5deg' }] },
-  headerActions: { flexDirection: 'row', gap: 8, paddingTop: 1 },
+  headerActions: { flexDirection: 'row', gap: 8 },
   roundButton: { alignItems: 'center', justifyContent: 'center', borderRadius: 99, borderWidth: StyleSheet.hairlineWidth },
   identityBadges: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8 },
   verificationBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 32 },
@@ -420,13 +516,21 @@ const styles = StyleSheet.create({
   photoCard: { borderRadius: 26, borderCurve: 'continuous', padding: 8, gap: 12 },
   photoStrip: { flexDirection: 'row', gap: 10, padding: 4 },
   photoSlot: { width: 88, height: 120, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  profileAction: { flexGrow: 1, flexBasis: 144, minWidth: 0, minHeight: 52, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
-  profileActionText: { fontWeight: '700', fontSize: 14, lineHeight: 22, textAlign: 'center' },
   morePhotos: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.48)' },
   morePhotosText: { color: '#FFFFFF', fontSize: 23, fontWeight: '600' },
   photoCardFooter: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 5, paddingBottom: 8 },
   photoCardCopy: { flex: 1, fontSize: 14 },
   editPhotosButton: { minWidth: 83, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 99, paddingHorizontal: 18, paddingVertical: 7 },
+  interestGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  interestTile: { flexGrow: 1, flexBasis: '40%', minWidth: 140, minHeight: 132, borderRadius: 22, borderCurve: 'continuous', padding: 14, gap: 6 },
+  interestTileWide: { flexBasis: '100%' },
+  interestTileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
+  interestIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  interestAction: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  interestTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  interestTitle: { flexShrink: 1, fontSize: 16, fontWeight: '600' },
+  interestBadge: { fontSize: 11, fontWeight: '700' },
+  interestItems: { fontSize: 13, lineHeight: 19 },
   bioCard: { borderRadius: 26, borderCurve: 'continuous', padding: 19, gap: 15, minHeight: 155 },
   bioCardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   bioText: { fontSize: 18 },

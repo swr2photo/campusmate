@@ -21,7 +21,7 @@ const STATUSES = ['UNVERIFIED', 'VERIFIED', 'LEGACY', 'REVIEW_REQUIRED', 'REVOKE
 const MESSAGES = {
   CONSENT_REQUIRED: 'กรุณาอ่านและยินยอมการประมวลผลภาพใบหน้าก่อนเริ่ม',
   RATE_LIMITED: 'ลองยืนยันหลายครั้งเกินไป กรุณารอประมาณ 30 นาทีแล้วลองใหม่',
-  VERIFICATION_IN_PROGRESS: 'มีการยืนยันที่ยังไม่เสร็จ กรุณารอสักครู่แล้วลองใหม่',
+  VERIFICATION_IN_PROGRESS: 'รอบก่อนยังไม่สิ้นสุด จึงยังไม่ได้เริ่มสแกนรอบใหม่ กรุณารอสักครู่แล้วลองอีกครั้ง',
   ALREADY_VERIFIED: 'รูปโปรไฟล์นี้ยืนยันแล้ว',
   REFERENCE_UNAVAILABLE: 'กรุณาตั้งรูปโปรไฟล์หลักผ่านแอปก่อนยืนยันใบหน้า',
   REFERENCE_UNUSABLE: 'รูปโปรไฟล์หลักใช้เปรียบเทียบไม่ได้ กรุณาอัปโหลดรูปที่เห็นใบหน้าชัด',
@@ -44,6 +44,7 @@ const MESSAGES = {
   REVIEW_REJECTED: 'เจ้าหน้าที่ตรวจแล้วยืนยันไม่ได้ กรุณาลองใหม่ด้วยรูปหลักที่เห็นใบหน้าชัด',
   NOT_APPEALABLE: 'รายการนี้ขอทบทวนไม่ได้',
   CAMERA_UNAVAILABLE: 'เปิดกล้องไม่ได้ กรุณาอนุญาตการใช้กล้องในการตั้งค่า',
+  DEVICE_MEMORY_LOW: 'หน่วยความจำของอุปกรณ์ไม่เพียงพอสำหรับสแกน กรุณาปิดแอปอื่นแล้วเริ่มใหม่',
   CANCELLED: 'ยกเลิกการยืนยันใบหน้าแล้ว',
   NATIVE_UNAVAILABLE: 'แอปเวอร์ชันนี้ยังไม่รองรับการตรวจใบหน้าจริง กรุณาอัปเดตแอป',
   GESTURES_INCOMPLETE: 'กรุณาทำท่าทางตามหน้าจอให้ครบก่อน',
@@ -265,6 +266,7 @@ export function createPhotoVerification({ client, bridge, consentVersion, syncBa
         // Credentials stay in memory for this call only and are never logged.
         streamed = await bridge.present({
           sessionId: session.sessionId, region: session.region, challenge, credentials: session.credentials,
+          ...(signal ? { signal } : {}),
         });
       } catch (error) {
         const code = ['CANCELLED', 'CAMERA_UNAVAILABLE', 'SESSION_EXPIRED'].includes(error?.code) ? error.code : 'SERVICE_UNAVAILABLE';

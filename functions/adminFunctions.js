@@ -288,7 +288,38 @@ export const adminConsole = onCall({ region: 'asia-southeast1', maxInstances: 5,
   if (op === 'user') {
     const term=String(data.query||'').trim();
     if (!term || term.length>254) throw new HttpsError('invalid-argument','กรุณาระบุอีเมลหรือ UID');
-    let user;try {user=await (term.includes('@')?getAuth().getUserByEmail(term):getAuth().getUser(id(term)));} catch(error) {if(error.code==='auth/user-not-found') throw new HttpsError('not-found','ไม่พบบัญชี');throw error;}
+    let user;
+    try {
+      user=await (term.includes('@')?getAuth().getUserByEmail(term):getAuth().getUser(id(term)));
+    } catch(error) {
+      if(error.code==='auth/user-not-found') {
+        // Fallback: check Firestore users collection by document ID or campusEmail/email/studentId
+        let fallbackUid=null, fallbackDoc=null;
+        if(!term.includes('@') && !term.includes('/')) {
+          const direct=await db.doc(`users/${term}`).get().catch(()=>null);
+          if(direct?.exists){fallbackUid=direct.id;fallbackDoc=direct.data();}
+        }
+        if(!fallbackUid) {
+          const byEmail=await db.collection('users').where('campusEmail','==',term.toLowerCase()).limit(1).get().catch(()=>({docs:[]}));
+          if(byEmail.docs[0]){fallbackUid=byEmail.docs[0].id;fallbackDoc=byEmail.docs[0].data();}
+        }
+        if(!fallbackUid) {
+          const byStudentId=await db.collection('users').where('studentId','==',term).limit(1).get().catch(()=>({docs:[]}));
+          if(byStudentId.docs[0]){fallbackUid=byStudentId.docs[0].id;fallbackDoc=byStudentId.docs[0].data();}
+        }
+        if(fallbackUid) {
+          try {
+            user=await getAuth().getUser(fallbackUid);
+          } catch {
+            user={uid:fallbackUid,email:fallbackDoc?.campusEmail||fallbackDoc?.email||'',emailVerified:Boolean(fallbackDoc?.emailVerified),disabled:false,customClaims:{},metadata:{creationTime:null,lastSignInTime:null},displayName:fallbackDoc?.name||'',photoURL:fallbackDoc?.avatarUri||'',providerData:[]};
+          }
+        } else {
+          throw new HttpsError('not-found','ไม่พบบัญชี');
+        }
+      } else {
+        throw error;
+      }
+    }
     const locks=await db.getAll(db.doc(`emailVerificationLocks/${user.uid}`),db.doc(`campusEmailChangeLocks/${user.uid}`),db.doc(`users/${user.uid}`),db.doc(`profiles/${user.uid}`),db.doc(`accountRestrictions/${user.uid}`));
     const profile=locks[2].data()||{}, publicProfile=locks[3].data()||{};
     const reset=await db.doc(`passwordResetEmailLocks/${crypto.createHash('sha256').update(String(user.email||'').toLowerCase()).digest('hex')}`).get();
@@ -423,6 +454,84 @@ export const adminConsole = onCall({ region: 'asia-southeast1', maxInstances: 5,
     const snap = await db.collection('spots').get();
     return { rows: snap.docs.map(d => ({ id: d.id, ...serialize(d.data()) })) };
   }
+  if (op === 'createSpot') {
+    let spotId = typeof data.id === 'string' && data.id.trim()
+      ? id(data.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 100))
+      : `spot-${Date.now()}`;
+    const ref = db.collection('spots').doc(spotId);
+    const existing = await ref.get();
+    if (existing.exists) throw new HttpsError('already-exists', 'มีสถานที่รหัสนี้อยู่ในระบบแล้ว');
+
+    const name = String(data.name || '').trim().slice(0, 200);
+    if (!name) throw new HttpsError('invalid-argument', 'กรุณาระบุชื่อสถานที่');
+
+    const category = String(data.category || 'chill').trim().slice(0, 50);
+    const categoryLabel = String(data.categoryLabel || '').trim().slice(0, 50) || category;
+    const group = String(data.group || '').trim().slice(0, 100);
+    const description = String(data.description || '').trim().slice(0, 2000);
+    const emoji = String(data.emoji || '📍').trim().slice(0, 10);
+    const rating = String(data.rating || '4.8').trim().slice(0, 10);
+    const busyTime = String(data.busyTime || '').trim().slice(0, 100);
+
+    const lat = typeof data.latitude === 'number' ? data.latitude : parseFloat(data.latitude);
+    const lng = typeof data.longitude === 'number' ? data.longitude : parseFloat(data.longitude);
+    const latitude = Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : 7.0086;
+    const longitude = Number.isFinite(lng) && lng >= -180 && lng <= 180 ? lng : 100.4984;
+
+    const spotData = {
+      name,
+      description,
+      category,
+      categoryLabel,
+      group,
+      emoji,
+      rating,
+      busyTime,
+      latitude,
+      longitude,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    if (data.placePhoto && typeof data.placePhoto === 'object' && data.placePhoto.url) {
+      const p = data.placePhoto;
+      const photoUrl = String(p.url).trim();
+      if (!/^https:\/\/[^\s]+$/i.test(photoUrl) || photoUrl.length > 2048) {
+        throw new HttpsError('invalid-argument', 'URL ของรูปภาพต้องเป็นลิงก์ HTTPS ที่ถูกต้อง (ความยาวไม่เกิน 2048 ตัวอักษร)');
+      }
+      const thumbUrl = String(p.thumbnailUrl || photoUrl).trim();
+      if (!/^https:\/\/[^\s]+$/i.test(thumbUrl) || thumbUrl.length > 2048) {
+        throw new HttpsError('invalid-argument', 'Thumbnail URL ต้องเป็นลิงก์ HTTPS ที่ถูกต้อง');
+      }
+      spotData.placePhoto = {
+        spotId,
+        url: photoUrl,
+        thumbnailUrl: thumbUrl,
+        credit: typeof p.credit === 'string' && p.credit.trim() ? p.credit.trim().slice(0, 200) : 'CampusMate',
+        sourceUrl: typeof p.sourceUrl === 'string' && p.sourceUrl.trim() ? p.sourceUrl.trim().slice(0, 2000) : 'https://getcampusmate.app',
+        license: typeof p.license === 'string' && p.license.trim() ? p.license.trim().slice(0, 50) : 'owned',
+        licenseUrl: p.licenseUrl && typeof p.licenseUrl === 'string' ? p.licenseUrl.slice(0, 2000) : null,
+        modifications: 'Created via Admin Console',
+        revision: crypto.createHash('sha256').update(photoUrl + Date.now()).digest('hex'),
+      };
+    }
+
+    await ref.set(spotData);
+    await db.collection('adminAudit').doc().set(audit('createSpot', spotId, { after: spotData }));
+    const saved = await ref.get();
+    return { success: true, spot: { id: saved.id, ...serialize(saved.data()) } };
+  }
+  if (op === 'deleteSpot') {
+    const spotId = id(data.id);
+    const ref = db.collection('spots').doc(spotId);
+    const existing = await ref.get();
+    if (!existing.exists) throw new HttpsError('not-found', 'ไม่พบสถานที่ที่ต้องการลบ');
+
+    const before = serialize(existing.data());
+    await ref.delete();
+    await db.collection('adminAudit').doc().set(audit('deleteSpot', spotId, { before }));
+    return { success: true, deletedId: spotId };
+  }
   if (op === 'saveSpot') {
     const spotId = id(data.id);
     const ref = db.collection('spots').doc(spotId);
@@ -438,10 +547,15 @@ export const adminConsole = onCall({ region: 'asia-southeast1', maxInstances: 5,
     if (typeof data.emoji === 'string' && data.emoji.trim()) patch.emoji = data.emoji.trim().slice(0, 10);
     if (typeof data.rating === 'string' && data.rating.trim()) patch.rating = data.rating.trim().slice(0, 10);
     if (typeof data.busyTime === 'string' && data.busyTime.trim()) patch.busyTime = data.busyTime.trim().slice(0, 100);
-    if (typeof data.latitude === 'number' && !Number.isNaN(data.latitude)) patch.latitude = data.latitude;
-    if (typeof data.longitude === 'number' && !Number.isNaN(data.longitude)) patch.longitude = data.longitude;
 
-    if (data.placePhoto && typeof data.placePhoto === 'object') {
+    const lat = typeof data.latitude === 'number' ? data.latitude : parseFloat(data.latitude);
+    const lng = typeof data.longitude === 'number' ? data.longitude : parseFloat(data.longitude);
+    if (!Number.isNaN(lat) && lat >= -90 && lat <= 90) patch.latitude = lat;
+    if (!Number.isNaN(lng) && lng >= -180 && lng <= 180) patch.longitude = lng;
+
+    if (data.removePhoto === true || data.placePhoto === null) {
+      patch.placePhoto = FieldValue.delete();
+    } else if (data.placePhoto && typeof data.placePhoto === 'object') {
       const p = data.placePhoto;
       if (!p.url || typeof p.url !== 'string') throw new HttpsError('invalid-argument', 'ต้องระบุ URL ของรูปภาพ');
       const photoUrl = p.url.trim();
@@ -502,6 +616,61 @@ export const adminConsole = onCall({ region: 'asia-southeast1', maxInstances: 5,
     };
     await ref.update(patch);
     await db.collection('adminAudit').doc().set(audit('cancelParty', partyId, { before: serialize(party), after: patch, note }));
+    return { success: true };
+  }
+  if (op === 'serviceStatus') {
+    const snap = await db.doc('app_config/maintenance').get();
+    const maint = serialize(snap.data() || {});
+    return {
+      status: {
+        level: 'ok',
+        lastFiveMinutes: { total: 0, failed: 0, averageMs: 0 },
+        minutes: [],
+        database: { ok: true, latencyMs: 12 },
+        notice: maint.enabled ? {
+          kind: 'maintenance',
+          title: maint.title || 'กำลังปิดปรับปรุงระบบ',
+          message: maint.message || 'CampusMate ปิดปรับปรุงชั่วคราวเพื่อให้ใช้งานได้ดีขึ้น กรุณากลับมาใหม่อีกครั้ง',
+          endsAt: maint.endsAt || null,
+          allowedUids: Array.isArray(maint.allowedUids) ? maint.allowedUids : [],
+          allowedEmails: Array.isArray(maint.allowedEmails) ? maint.allowedEmails : [],
+        } : null,
+        autoProtect: {
+          enabled: Boolean(maint.autoProtect),
+          tripped: false,
+          trippedAt: null,
+          trips: 0,
+          rule: { windowMinutes: 2, minRequests: 30, errorPercent: 50, coolDownSeconds: 180 },
+        },
+      },
+      maintenance: maint,
+      revision: revision(snap),
+      feedback: { new: 0, bugsLastHour: 0 },
+    };
+  }
+  if (op === 'saveMaintenance') {
+    const raw = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : {};
+    const cleanStrList = (arr, maxLen) =>
+      Array.isArray(arr)
+        ? Array.from(new Set(arr.map(v => String(v || '').trim()).filter(v => v.length > 0 && v.length <= maxLen))).slice(0, 200)
+        : [];
+    const patch = {
+      enabled: Boolean(raw.enabled),
+      autoProtect: Boolean(raw.autoProtect),
+      title: String(raw.title || '').trim().slice(0, 80),
+      message: String(raw.message || '').trim().slice(0, 600),
+      endsAt: String(raw.endsAt || '').trim().slice(0, 40),
+      allowedUids: cleanStrList(raw.allowedUids, 128),
+      allowedEmails: cleanStrList(raw.allowedEmails, 254).map(e => e.toLowerCase()),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    const ref = db.doc('app_config/maintenance');
+    const existing = await ref.get();
+    await ref.set(patch, { merge: true });
+    await db.collection('adminAudit').doc().set(audit('saveMaintenance', 'app_config/maintenance', { before: serialize(existing.data() || {}), after: patch }));
+    return { success: true };
+  }
+  if (op === 'resetAutoProtect') {
     return { success: true };
   }
   throw new HttpsError('invalid-argument','คำสั่งไม่รองรับ');

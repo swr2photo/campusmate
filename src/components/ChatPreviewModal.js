@@ -76,7 +76,7 @@ function formatMessageTime(message) {
   return `${hours}:${minutes}`;
 }
 
-const PreviewMessage = React.memo(function PreviewMessage({ accentColor, colors, conversation, conversationKey, currentUserId, item, isPreview = false }) {
+export const PreviewMessage = React.memo(function PreviewMessage({ accentColor, colors, conversation, conversationKey, currentUserId, item, isPreview = false }) {
   if (!item || item.deleted) return null;
   const mine = item?.senderId === currentUserId || item?.sender === 'me';
   const textVal = typeof item?.text === 'string' ? item.text.trim() : '';
@@ -686,3 +686,4 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: type.body, fontWeight: '700', textAlign: 'center' },
   pressed: { opacity: 0.76, transform: [{ scale: 0.985 }] },
 });
+

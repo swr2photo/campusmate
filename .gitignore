@@ -161,3 +161,6 @@ rust-backend/target/
 !scripts/staging-services.test.py
 !scripts/check-staging-providers.py
 !scripts/check-staging-providers.test.py
+
+# Holds the Cloudflare tunnel token; keep it out of git (move it to fly secrets).
+fly-tunnel/fly.toml

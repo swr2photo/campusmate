@@ -1,0 +1,218 @@
+[
+  {
+    "institution": "psu",
+    "id": "psu-hatyai",
+    "name": "วิทยาเขตหาดใหญ่",
+    "latitude": 7.008453,
+    "longitude": 100.497914,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "psu",
+    "id": "psu-pattani",
+    "name": "วิทยาเขตปัตตานี",
+    "latitude": 6.881106,
+    "longitude": 101.235972,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "psu",
+    "id": "psu-phuket",
+    "name": "วิทยาเขตภูเก็ต",
+    "latitude": 7.894153,
+    "longitude": 98.352946,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "psu",
+    "id": "psu-trang",
+    "name": "วิทยาเขตตรัง",
+    "latitude": 7.51995,
+    "longitude": 99.578992,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "cu",
+    "id": "cu-samyan",
+    "name": "สามย่าน (ปทุมวัน)",
+    "latitude": 13.743089,
+    "longitude": 100.532872,
+    "radiusMeters": 2000
+  },
+  {
+    "institution": "tu",
+    "id": "tu-rangsit",
+    "name": "ศูนย์รังสิต",
+    "latitude": 14.072775,
+    "longitude": 100.60691,
+    "radiusMeters": 2200
+  },
+  {
+    "institution": "tu",
+    "id": "tu-thaprachan",
+    "name": "ท่าพระจันทร์",
+    "latitude": 13.757618,
+    "longitude": 100.49058,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "ku",
+    "id": "ku-bangkhen",
+    "name": "บางเขน",
+    "latitude": 13.848259,
+    "longitude": 100.567543,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "ku",
+    "id": "ku-kamphaengsaen",
+    "name": "กำแพงแสน",
+    "latitude": 14.022999,
+    "longitude": 99.973866,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "mu",
+    "id": "mu-salaya",
+    "name": "ศาลายา",
+    "latitude": 13.794652,
+    "longitude": 100.321858,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "kmitl",
+    "id": "kmitl-ladkrabang",
+    "name": "ลาดกระบัง",
+    "latitude": 13.729907,
+    "longitude": 100.782983,
+    "radiusMeters": 2000
+  },
+  {
+    "institution": "kmutt",
+    "id": "kmutt-bangmod",
+    "name": "บางมด",
+    "latitude": 13.651772,
+    "longitude": 100.494409,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "kmutnb",
+    "id": "kmutnb-bangkok",
+    "name": "กรุงเทพมหานคร (บางซื่อ)",
+    "latitude": 13.821559,
+    "longitude": 100.514229,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "swu",
+    "id": "swu-prasarnmit",
+    "name": "ประสานมิตร",
+    "latitude": 13.744862,
+    "longitude": 100.564752,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "bu",
+    "id": "bu-rangsit",
+    "name": "รังสิต",
+    "latitude": 14.039185,
+    "longitude": 100.605819,
+    "radiusMeters": 1700
+  },
+  {
+    "institution": "cmu",
+    "id": "cmu-suthep",
+    "name": "สวนสัก (เชียงใหม่)",
+    "latitude": 18.800926,
+    "longitude": 98.952155,
+    "radiusMeters": 2000
+  },
+  {
+    "institution": "mfu",
+    "id": "mfu-chiangrai",
+    "name": "เชียงราย",
+    "latitude": 20.050333,
+    "longitude": 99.895149,
+    "radiusMeters": 1900
+  },
+  {
+    "institution": "nu",
+    "id": "nu-phitsanulok",
+    "name": "พิษณุโลก",
+    "latitude": 16.742714,
+    "longitude": 100.194893,
+    "radiusMeters": 2100
+  },
+  {
+    "institution": "up",
+    "id": "up-phayao",
+    "name": "พะเยา",
+    "latitude": 19.029965,
+    "longitude": 99.893529,
+    "radiusMeters": 2200
+  },
+  {
+    "institution": "kku",
+    "id": "kku-khonkaen",
+    "name": "ขอนแก่น",
+    "latitude": 16.458999,
+    "longitude": 102.811967,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "sut",
+    "id": "sut-korat",
+    "name": "นครราชสีมา",
+    "latitude": 14.881218,
+    "longitude": 102.012175,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "msu",
+    "id": "msu-mahasarakham",
+    "name": "ขามเรียง",
+    "latitude": 16.24703,
+    "longitude": 103.250562,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "ubu",
+    "id": "ubu-ubon",
+    "name": "วารินชำราบ",
+    "latitude": 15.127292,
+    "longitude": 104.919465,
+    "radiusMeters": 3000
+  },
+  {
+    "institution": "buu",
+    "id": "buu-bangsaen",
+    "name": "บางแสน",
+    "latitude": 13.276589,
+    "longitude": 100.92562,
+    "radiusMeters": 1700
+  },
+  {
+    "institution": "su",
+    "id": "su-sanamchandra",
+    "name": "พระราชวังสนามจันทร์",
+    "latitude": 13.819001,
+    "longitude": 100.040104,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "su",
+    "id": "su-thaphra",
+    "name": "วังท่าพระ",
+    "latitude": 13.753184,
+    "longitude": 100.490319,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "wu",
+    "id": "wu-nakhon",
+    "name": "ท่าศาลา",
+    "latitude": 8.640517,
+    "longitude": 99.894978,
+    "radiusMeters": 3000
+  }
+]

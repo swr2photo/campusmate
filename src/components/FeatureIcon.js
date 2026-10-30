@@ -5,6 +5,12 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { SymbolView } from 'expo-symbols';
 
 const ANDROID_ICON_MAP = {
+  // Meetup composer and place picker.
+  minus: 'remove',
+  circle: 'ellipse-outline',
+  'clock.arrow.circlepath': 'time-outline',
+  'sunrise.fill': 'partly-sunny',
+  'line.3.horizontal.decrease': 'filter',
   // Feedback sheet, maintenance screen and update prompt.
   'wrench.and.screwdriver.fill': 'construct',
   'icloud.slash.fill': 'cloud-offline',
@@ -84,8 +90,14 @@ const ANDROID_ICON_MAP = {
   'person.3.fill': 'people',
   'point.topleft.down.curvedto.point.bottomright.up': 'trail-sign',
   target: 'locate',
+  bell: 'notifications',
+  'bell.outline': 'notifications-outline',
   'bell.badge.fill': 'notifications',
   'bell.fill': 'notifications',
+  heart: 'heart',
+  shield: 'shield-checkmark',
+  message: 'chatbubble',
+  users: 'people',
   'bubble.left.fill': 'chatbubble',
   'bubble.left.and.bubble.right.fill': 'chatbubbles',
   'bubble.left.and.exclamationmark.bubble.right': 'chatbubble-ellipses',
@@ -214,6 +226,7 @@ const ANDROID_ICON_MAP = {
   'person.2.slash': 'person-remove',
   'person.badge.plus': 'person-add',
   'person.badge.key.fill': 'key',
+  'key.fill': 'key',
   'person.crop.circle.badge.checkmark': 'person-circle',
   'person.crop.circle.badge.plus': 'person-add',
   'person.crop.circle.badge.questionmark': 'help-circle',

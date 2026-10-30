@@ -19,6 +19,7 @@ import ChatGiphyPickerSheet from '../components/ChatGiphyPickerSheet';
 import SpotifyTrackSearchSheet from '../components/SpotifyTrackSearchSheet';
 import TrackPreviewButton from '../components/TrackPreviewButton';
 import TrackShareCard from '../components/TrackShareCard';
+import { stopActiveTrackPlayback } from '../utils/trackPlayback';
 import { chatImageSize, chatTrackWidth, isGifMessage, isChatMediaPlaceholder } from '../utils/chatMediaLayout';
 import { pickChatVideo } from '../services/chatVideoService';
 import { isProtectedMedia, validateChatVideo } from '../utils/chatVideoPolicy';
@@ -30,12 +31,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import MessageTimeSwipeArea from '../components/MessageTimeSwipeArea';
 import { createReplySnapshot, resolveMessageReply } from '../utils/messageReply';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { ActionSheetIOS, Animated, AppState, Image as RNImage, Keyboard, Linking, Modal, Platform, useColorScheme, View, useWindowDimensions } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { Button as SwiftButton, ContentUnavailableView, ContextMenu, Host, RNHostView, HStack, Image, List, Menu, ProgressView, ScrollView, Spacer, SwipeActions, TextField, useNativeState, VStack, ZStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, clipped, contentShape, controlSize, cornerRadius, defaultScrollAnchor, disabled, fixedSize, foregroundStyle, frame, glassEffect, id, labelStyle, layoutPriority, lineLimit, listRowBackground, listRowInsets, listRowSeparator, listStyle, menuIndicator, menuStyle, multilineTextAlignment, offset, onTapGesture, onGeometryChange, onLongPressGesture, onSubmit, opacity, padding, resizable, rotationEffect, scaleEffect, scrollDismissesKeyboard, scrollIndicators, scrollPosition, scrollContentBackground, shadow, shapes, textFieldStyle, tint } from '@expo/ui/swift-ui/modifiers';
-import { router, useLocalSearchParams } from 'expo-router';
+import { Button as SwiftButton, ContentUnavailableView, ContextMenu, ControlGroup, Divider, Host, RNHostView, HStack, Image, List, Menu, ProgressView, ScrollView, Section, Spacer, SwipeActions, TextField, useNativeState, VStack, ZStack } from '@expo/ui/swift-ui';
+import { accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, clipped, contentShape, controlSize, cornerRadius, defaultScrollAnchor, disabled, fixedSize, foregroundStyle, frame, glassEffect, id, labelStyle, layoutPriority, lineLimit, listRowBackground, listRowInsets, listRowSeparator, listStyle, menuIndicator, menuStyle, multilineTextAlignment, offset, onTapGesture, onGeometryChange, onLongPressGesture, onSubmit, opacity, padding, resizable, rotationEffect, scaleEffect, scrollDismissesKeyboard, scrollIndicators, scrollPosition, scrollTargetLayout, scrollContentBackground, shadow, shapes, textFieldStyle, tint, zIndex } from '@expo/ui/swift-ui/modifiers';
+import { router, useIsPreview, useLocalSearchParams } from 'expo-router';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, startAfter } from 'firebase/firestore';
 import { requireFirebase } from '../services/dbService';
 import { secureDiscoveryConfigured, subscribeSecureProfile } from '../services/secureDiscoveryService';
@@ -59,7 +63,8 @@ import { useRemoteImage } from '../utils/useRemoteImage';
 import { formatReadableDate } from '../utils/formatters';
 import { canCancelMeetup, isMeetupExpired } from '../utils/meetupTime';
 import { getMessageReactionSummary, recordReactionUsage, useQuickReactions } from '../utils/messageReactions';
-import InstagramMessageOverlay, { DEFAULT_MESSAGE_REACTION } from '../components/InstagramMessageOverlay';
+import InstagramMessageOverlay, { DEFAULT_MESSAGE_REACTION, EmojiReactionPickerSheet } from '../components/InstagramMessageOverlay';
+import MessageContextMenu, { NATIVE_MENU_AVAILABLE } from '../components/MessageContextMenu.ios';
 import ReactionDetailsModal from '../components/ReactionDetailsModal';
 import ChatMediaPickerSheet, { MEDIA_PICKER_COLLAPSED_HEIGHT } from '../components/ChatMediaPickerSheet';
 import DecryptedChatImage from '../components/DecryptedChatImage';
@@ -67,6 +72,8 @@ import ChatImageViewerModal from '../components/ChatImageViewerModal';
 import ChatImageEditorModal from '../components/ChatImageEditorModal';
 import ReportModal from '../components/ReportModal';
 import ChatSettingsSheet from '../components/ChatSettingsSheet';
+import AnalyticsManager from '../services/analyticsManager';
+import { showInAppNotification } from '../components/InAppNotificationBanner';
 import {
   getChatImageBubbleSize,
   measureImageAspectRatio,
@@ -75,6 +82,7 @@ import {
   extractFirstImageUrl,
   hasSeenStackFlipHint,
   setStackFlipHintSeen,
+  saveImageToGallery,
 } from '../utils/chatImageUtils';
 import { setActiveConversation } from '../services/notificationService';
 import {
@@ -92,14 +100,17 @@ import {
   verifyImageSafety,
   preCacheDecryptedMedia,
   getDecryptedMediaUri,
+  getSyncCachedMediaUri,
 } from '../services/chatMediaService';
 import { showAlert } from '../utils/appAlert';
 
 const DOUBLE_TAP_WINDOW_MS = 320;
 // Resolved once: Liquid Glass availability does not change at runtime.
 const LIQUID_GLASS_SUPPORTED = canUseLiquidGlass();
-// Matches the 44pt minimum frame NativeTypography gives every Button.
-const COMPOSER_ICON_SLOT = 44;
+// Compact slot sizes for input bar accessory icons (mic, camera)
+const COMPOSER_ICON_SIZE = 34;
+const COMPOSER_ICON_GAP = 2;
+const COMPOSER_ACCESSORY_WIDTH = 72;
 // Keep the context menu responsive while retaining a deliberate press-and-hold
 // gesture (Android uses the same ~220ms threshold).
 const LONG_PRESS_DURATION_SECONDS = 0.22;
@@ -255,6 +266,7 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, showAl
   const sentDate = messageDate(item);
   if (!sentDate) return '';
   const sentTime = sentDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const editedSuffix = (item.isEdited || item.editedAt) ? ' · แก้ไขแล้ว' : '';
 
   if (mine && item.sendStatus === 'failed') return 'ส่งไม่สำเร็จ · แตะเพื่อลองใหม่';
   if (mine && isLatest) {
@@ -266,9 +278,9 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, showAl
       const viewedDate = toDate(mediaViewedAt);
       if (viewedDate) {
         const viewedTime = viewedDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false });
-        return `เปิดดูแล้วเมื่อ ${viewedTime}`;
+        return `เปิดดูแล้วเมื่อ ${viewedTime}${editedSuffix}`;
       }
-      return `ส่งแล้วเมื่อ ${sentTime}`;
+      return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
     }
     const readDate = toDate(otherReadAt);
     const isReadByOther = Boolean(
@@ -278,14 +290,18 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, showAl
 
     if (isReadByOther) {
       const readTime = readDate ? readDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false }) : sentTime;
-      return `อ่านแล้วเมื่อ ${readTime}`;
+      return `อ่านแล้วเมื่อ ${readTime}${editedSuffix}`;
     }
 
-    return `ส่งแล้วเมื่อ ${sentTime}`;
+    return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
   }
 
   if (showAllMessageTimes) {
-    return sentTime;
+    return `${sentTime}${editedSuffix}`;
+  }
+
+  if (item.isEdited || item.editedAt) {
+    return 'แก้ไขแล้ว';
   }
 
   return '';
@@ -322,6 +338,7 @@ export default function ChatRoomScreen() {
     reportContent,
     sendMessage,
     cacheConversationMessages,
+    editMessageInChat,
     toggleMeetupAcceptanceInChat,
     unsendMessageInChat,
     updateChatSettingsInChat,
@@ -376,7 +393,10 @@ export default function ChatRoomScreen() {
   const isMarkedUnread = myChatSettings.markedUnread === true;
 
   const [actionMessage, setActionMessage] = useState(null);
+  const [nativeReactionMessage, setNativeReactionMessage] = useState(null);
+  const handleMoreReactions = useCallback(item => setNativeReactionMessage(item), []);
   const [replyingTo, setReplyingTo] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
   const [reactionDetailsMessage, setReactionDetailsMessage] = useState(null);
 
   const handleShowReactionDetails = useCallback((item) => {
@@ -436,25 +456,11 @@ export default function ChatRoomScreen() {
     setActionMessage(item);
   }, []);
 
-  const handleUnsend = useCallback(async (item) => {
-    if (!chat?.id || !item?.id) return;
-    setActionMessage(null);
-    const ok = await confirm({
-      title: 'ยกเลิกการส่ง?',
-      body: 'ข้อความนี้จะหายจากห้องสนทนาของทั้งสองฝ่าย',
-      confirmLabel: 'ยกเลิกการส่ง',
-      icon: 'arrow.uturn.backward.circle',
-    });
-    if (!ok) return;
-    try {
-      await unsendMessageInChat(chat.id, item.id);
-    } catch (error) {
-      console.error('unsend message error:', error);
-    }
-  }, [chat?.id, confirm, unsendMessageInChat]);
-
   const handleReact = useCallback(async (item, emoji) => {
     if (!chat?.id || !item?.id || !emoji) return;
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (_) {}
     setActionMessage(null);
     try {
       await reactToMessageInChat(chat.id, item.id, emoji);
@@ -472,22 +478,28 @@ export default function ChatRoomScreen() {
     setReplyingTo(item);
   }, []);
 
-  const handleDeleteForMe = useCallback(async (item) => {
-    if (!chat?.id || !item?.id) return;
+  const handleEdit = useCallback(async (item) => {
     setActionMessage(null);
-    const ok = await confirm({
-      title: 'ลบสำหรับคุณ?',
-      body: 'อีกฝ่ายจะยังเห็นข้อความนี้ตามปกติ',
-      confirmLabel: 'ลบ',
-      icon: 'trash.fill',
-    });
-    if (!ok) return;
-    try {
-      await deleteMessageForMeInChat(chat.id, item.id);
-    } catch (error) {
-      console.error('delete message error:', error);
+    if (!item?.id || !item?.text) return;
+    const msgDate = toDate(item.createdAt || item.time);
+    if (!msgDate || (Date.now() - msgDate.getTime() > 5 * 60 * 1000)) {
+      showAlert('ไม่สามารถแก้ไขได้', 'ข้อความนี้ถูกส่งเกิน 5 นาทีแล้ว', { tone: 'warning' });
+      return;
     }
-  }, [chat?.id, confirm, deleteMessageForMeInChat]);
+    setReplyingTo(null);
+    setEditingMessage(item);
+    messageState.set(item.text);
+    setHasText(true);
+    await runTextFieldCommand('setText', item.text);
+    await runTextFieldCommand('focus');
+  }, [messageState, runTextFieldCommand, showAlert]);
+
+  const handleCancelEdit = useCallback(async () => {
+    setEditingMessage(null);
+    messageState.set('');
+    setHasText(false);
+    await runTextFieldCommand('clear');
+  }, [messageState, runTextFieldCommand]);
 
   const [videoDraft, setVideoDraft] = useState(null);
   const handlePickVideo = async () => {
@@ -547,7 +559,83 @@ export default function ChatRoomScreen() {
     }
   }, [chat?.id, currentUserId, sendMessage]);
 
+  const handleCopyMessage = useCallback(async (item) => {
+    if (!item?.text) return;
+    try {
+      await Clipboard.setStringAsync(item.text);
+      showInAppNotification({
+        title: 'คัดลอกข้อความแล้ว',
+        message: 'คัดลอกข้อความลงในคลิปบอร์ดแล้ว',
+        tone: 'success',
+      });
+    } catch (e) {
+      console.error('Copy message error:', e);
+    }
+  }, []);
+
+  const handleSaveImage = useCallback(async (item) => {
+    const rawUrl = item?.mediaUrl || (Array.isArray(item?.mediaUrls) ? item?.mediaUrls[0] : null);
+    if (!rawUrl) return;
+    try {
+      let imageToSave = getSyncCachedMediaUri(rawUrl, 'image');
+      if (!imageToSave) {
+        const currentKey = await getOrFetchConversationKey(chat?.id, currentUserId).catch(() => null);
+        imageToSave = await getDecryptedMediaUri(rawUrl, {
+          conversationId: chat?.id,
+          currentUserId,
+          mediaType: 'image',
+          conversationKey: currentKey,
+        }).catch(() => rawUrl);
+      }
+      const res = await saveImageToGallery(imageToSave || rawUrl);
+      if (res?.success) {
+        showInAppNotification({
+          title: 'บันทึกรูปภาพแล้ว',
+          message: 'บันทึกรูปภาพลงในอัลบั้มรูปภาพของคุณเรียบร้อยแล้ว',
+          tone: 'success',
+        });
+      } else {
+        showAlert('บันทึกรูปไม่สำเร็จ', 'กรุณารอให้รูปโหลดเสร็จแล้วลองอีกครั้ง', { tone: 'danger' });
+      }
+    } catch (e) {
+      console.error('Save image error:', e);
+    }
+  }, [chat?.id, currentUserId]);
+
+  const handleOpenForwardMenu = useCallback((item, targetConversationId) => {
+    if (targetConversationId) { void handleForward(item, targetConversationId); return; }
+    const otherConvs = (conversations || []).filter((c) => c.id !== chat?.id);
+    if (otherConvs.length === 0) {
+      showAlert('ไม่มีห้องสนทนาอื่น', 'ไม่พบห้องสนทนาอื่นที่สามารถส่งต่อได้', { tone: 'info' });
+      return;
+    }
+    const options = [...otherConvs.map((c) => c.name || 'แชต'), 'ยกเลิก'];
+    const cancelIndex = options.length - 1;
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title: 'ส่งต่อไปยัง',
+        options,
+        cancelButtonIndex: cancelIndex,
+      },
+      (buttonIndex) => {
+        if (buttonIndex !== cancelIndex && otherConvs[buttonIndex]) {
+          void handleForward(item, otherConvs[buttonIndex].id);
+        }
+      }
+    );
+  }, [chat?.id, conversations, handleForward]);
+
+  const forwardTargets = useMemo(() => {
+    return (conversations || [])
+      .filter((c) => c.id !== chat?.id)
+      .slice(0, 5)
+      .map((c) => ({ id: c.id, name: c.name || 'แชต' }));
+  }, [chat?.id, conversations]);
+
+  const isPreview = useIsPreview?.();
+
   useEffect(() => {
+    if (isPreview) return;
     if ((!activeUnreadCount && !isMarkedUnread) || !chat?.id) {
       markedReadRef.current = null;
       return;
@@ -577,10 +665,10 @@ export default function ChatRoomScreen() {
     ...POPULAR_CHAT_EMOJIS,
   ])), [configuredQuickReactions]);
   const initialLatestId = useMemo(() => {
-    const msgs = chat?.messages || [];
-    return msgs[msgs.length - 1]?.id || chat?.lastMessageId || null;
-  }, [chat?.lastMessageId, chat?.messages]);
-  const scrollTarget = useNativeState(initialLatestId);
+    const list = Array.isArray(chat?.messages) ? chat.messages : [];
+    return list.length > 0 ? String(list[list.length - 1]?.id || '') : 'chat-bottom-spacer';
+  }, [chat?.id]);
+  const scrollTarget = useNativeState(initialLatestId || 'chat-bottom-spacer');
   const textFieldRef = useRef(null);
   const sendingRef = useRef(false);
   // TextField ref commands reject when the native view is not registered yet or
@@ -714,8 +802,12 @@ export default function ChatRoomScreen() {
         latestRawDocs = page.messages;
         try { applyDecrypted(page.messages, key); } catch (err) {
           console.warn('ChatRoom direct messages decrypt error:', err?.message || err);
+          if (isSubscribed) setDirectMessages([]);
         }
-      }, (error) => console.warn('ChatRoom direct messages listener error:', error?.message || error));
+      }, (error) => {
+        console.warn('ChatRoom direct messages listener error:', error?.message || error);
+        if (isSubscribed) setDirectMessages((prev) => prev ?? []);
+      });
     } else try {
       const { db } = requireFirebase();
       const messagesRef = collection(db, 'conversations', normalizedChatId, 'messages');
@@ -744,14 +836,17 @@ export default function ChatRoomScreen() {
             applyDecrypted(rawDocs, key);
           } catch (err) {
             console.warn('ChatRoom direct messages decrypt error (iOS):', err?.message || err);
+            if (isSubscribed) setDirectMessages([]);
           }
         },
         (error) => {
           console.warn('ChatRoom direct messages listener error (iOS):', error?.message || error);
+          if (isSubscribed) setDirectMessages((prev) => prev ?? []);
         }
       );
     } catch (err) {
       console.warn('ChatRoom direct listener setup failed (iOS):', err?.message || err);
+      if (isSubscribed) setDirectMessages((prev) => prev ?? []);
     }
 
     if (currentUserId) {
@@ -865,6 +960,53 @@ export default function ChatRoomScreen() {
       (a, b) => (toDate(messageTimestamp(a))?.getTime() || 0) - (toDate(messageTimestamp(b))?.getTime() || 0)
     );
   }, [chat?.messages, currentUserId, imageUploadMessages, localPendingMediaMessages, scopedDirectMessages, scopedOlderMessages]);
+
+  const handleUnsend = useCallback(async (item) => {
+    if (!chat?.id || !item?.id) return;
+    setActionMessage(null);
+    setDirectMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setOlderMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setLocalPendingMediaMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    decryptedMessageCacheRef.current?.delete?.(item.id);
+    if (editingMessage?.id === item.id) {
+      handleCancelEdit();
+    }
+    if (replyingTo?.id === item.id) {
+      setReplyingTo(null);
+    }
+    try {
+      await unsendMessageInChat(chat.id, item.id);
+    } catch (error) {
+      console.error('unsend message error:', error);
+    }
+  }, [chat?.id, editingMessage?.id, handleCancelEdit, replyingTo?.id, unsendMessageInChat]);
+
+  const handleDeleteForMe = useCallback(async (item) => {
+    if (!chat?.id || !item?.id) return;
+    setActionMessage(null);
+    const ok = await confirm({
+      title: 'ลบสำหรับคุณ?',
+      body: 'อีกฝ่ายจะยังเห็นข้อความนี้ตามปกติ',
+      confirmLabel: 'ลบ',
+      icon: 'trash.fill',
+    });
+    if (!ok) return;
+    setDirectMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setOlderMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setLocalPendingMediaMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    decryptedMessageCacheRef.current?.delete?.(item.id);
+    if (editingMessage?.id === item.id) {
+      handleCancelEdit();
+    }
+    if (replyingTo?.id === item.id) {
+      setReplyingTo(null);
+    }
+    try {
+      await deleteMessageForMeInChat(chat.id, item.id);
+    } catch (error) {
+      console.error('delete message error:', error);
+    }
+  }, [chat?.id, confirm, deleteMessageForMeInChat, editingMessage?.id, handleCancelEdit, replyingTo?.id]);
 
   useEffect(() => {
     if (!normalizedChatId || scopedDirectMessages === null || !cacheConversationMessages) return undefined;
@@ -1171,10 +1313,25 @@ export default function ChatRoomScreen() {
     }
   };
 
-  const scrollToLatest = useCallback(() => {
+  const scrollToLatest = useCallback((targetOverride = null) => {
     try {
-      if (latestMessageId && scrollTarget && typeof scrollTarget.set === 'function') {
-        scrollTarget.set(latestMessageId);
+      const targetId = targetOverride || latestMessageId || 'chat-bottom-spacer';
+      if (!targetId || !scrollTarget || typeof scrollTarget.set !== 'function') return;
+      const nextId = String(targetId);
+      if (scrollTarget.value === nextId) {
+        const alternateId = nextId === 'chat-bottom-spacer' && latestMessageId
+          ? String(latestMessageId)
+          : 'chat-bottom-spacer';
+        scrollTarget.set(alternateId);
+        setTimeout(() => {
+          try {
+            if (scrollTarget && typeof scrollTarget.set === 'function') {
+              scrollTarget.set(nextId);
+            }
+          } catch (_) {}
+        }, 30);
+      } else {
+        scrollTarget.set(nextId);
       }
     } catch (_) {}
   }, [latestMessageId, scrollTarget]);
@@ -1185,18 +1342,25 @@ export default function ChatRoomScreen() {
   }, [chat?.id]);
 
   useEffect(() => {
-    if (!latestMessageId) return;
+    if (!latestMessageId || effectiveMessages.length === 0) return undefined;
+
+    scrollToLatest();
+
     if (!didInitialScrollRef.current) {
       didInitialScrollRef.current = true;
-      scrollToLatest();
-      // One deferred settle after first paint — no multi-timeout chase that
-      // animates through the whole history as messages hydrate.
-      const settle = setTimeout(scrollToLatest, 80);
-      return () => clearTimeout(settle);
+      const t0 = requestAnimationFrame(() => scrollToLatest());
+      const t1 = setTimeout(() => scrollToLatest(), 50);
+      const t2 = setTimeout(() => scrollToLatest(), 150);
+      const t3 = setTimeout(() => scrollToLatest(), 300);
+      return () => {
+        cancelAnimationFrame(t0);
+        clearTimeout(t1);
+        clearTimeout(t2);
+        clearTimeout(t3);
+      };
     }
-    scrollToLatest();
     return undefined;
-  }, [latestMessageId, scrollToLatest]);
+  }, [effectiveMessages.length, latestMessageId, scrollToLatest]);
 
   useEffect(() => {
     try {
@@ -1205,6 +1369,7 @@ export default function ChatRoomScreen() {
       }
     } catch (_) {}
     setReplyingTo(null);
+    setEditingMessage(null);
     setShowAllMessageTimes(false);
     if (allMessageTimesTimerRef.current) {
       clearTimeout(allMessageTimesTimerRef.current);
@@ -1252,7 +1417,12 @@ export default function ChatRoomScreen() {
     setShowQuickEmoji(false);
     setIsMediaPickerOpen(target === 'photos');
     setIsGiphyPickerOpen(target === 'gif');
-    setIsSpotifyPickerOpen(target === 'music' && canUseSpotify);
+    if (target === 'music' && canUseSpotify) {
+      stopActiveTrackPlayback();
+      setIsSpotifyPickerOpen(true);
+    } else {
+      setIsSpotifyPickerOpen(false);
+    }
     if (target === 'camera') setCameraOpen(true);
   }, [canUseSpotify, runTextFieldCommand]);
 
@@ -1627,6 +1797,32 @@ export default function ChatRoomScreen() {
   const handleSend = useCallback(async () => {
     const trimmed = (messageState.get() || '').trim();
     if (!trimmed || sendingRef.current || !chat?.id || !isMatchActive) return;
+
+    if (editingMessage) {
+      const editTarget = editingMessage;
+      const msgDate = toDate(editTarget.createdAt || editTarget.time);
+      if (!msgDate || (Date.now() - msgDate.getTime() > 5 * 60 * 1000)) {
+        showAlert('ไม่สามารถแก้ไขได้', 'ข้อความนี้ถูกส่งเกิน 5 นาทีแล้ว', { tone: 'warning' });
+        await handleCancelEdit();
+        return;
+      }
+      if (trimmed === editTarget.text) {
+        await handleCancelEdit();
+        return;
+      }
+      sendingRef.current = true;
+      try {
+        await handleCancelEdit();
+        await editMessageInChat(chat.id, editTarget.id, trimmed);
+      } catch (error) {
+        console.error('edit message error:', error);
+        showAlert('แก้ไขข้อความไม่สำเร็จ', error?.message || 'เกิดข้อผิดพลาดในการแก้ไขข้อความ', { tone: 'danger' });
+      } finally {
+        sendingRef.current = false;
+      }
+      return;
+    }
+
     if (typeof wasFocusedBeforeAttachmentRef !== 'undefined') {
       wasFocusedBeforeAttachmentRef.current = false;
     }
@@ -1641,6 +1837,11 @@ export default function ChatRoomScreen() {
       await sendMessage(chat.id, trimmed, replySnapshot ? {
         replyTo: createReplySnapshot(replySnapshot),
       } : {});
+      AnalyticsManager.track('chat_message_sent', {
+        encryption: 'E2EE_nacl',
+        recipient: '[MASKED_PII]',
+        has_reply: Boolean(replySnapshot),
+      });
       setTimeout(scrollToLatest, 60);
       setTimeout(scrollToLatest, 200);
     } catch (error) {
@@ -1654,7 +1855,7 @@ export default function ChatRoomScreen() {
     } finally {
       sendingRef.current = false;
     }
-  }, [chat?.id, isMatchActive, messageState, replyingTo, runTextFieldCommand, scrollToLatest, sendMessage]);
+  }, [chat?.id, editMessageInChat, editingMessage, handleCancelEdit, isMatchActive, messageState, replyingTo, runTextFieldCommand, scrollToLatest, sendMessage, showAlert]);
 
   // Keep the native modifier objects stable for the lifetime of the field.
   // Recreating the submit modifier while typing or selecting a reply can make
@@ -1676,8 +1877,9 @@ export default function ChatRoomScreen() {
   // changing other local state. List owns the native rows; this memo also
   // avoids rebuilding every message element on each parent render.
   const messageRows = useMemo(() => {
-    const messagesById = new Map(effectiveMessages.map(message => [message.id, message]));
-    const messages = effectiveMessages.map(message => resolveMessageReply(message, messagesById));
+    const sourceMessages = isPreview ? effectiveMessages.slice(-10) : effectiveMessages;
+    const messagesById = new Map(sourceMessages.map(message => [message.id, message]));
+    const messages = sourceMessages.map(message => resolveMessageReply(message, messagesById));
     if (!messages.length) return null;
     const otherUnread = chat?.unreadCounts?.[otherUserId];
     return messages.map((item, index) => (
@@ -1688,19 +1890,31 @@ export default function ChatRoomScreen() {
         conversationId={chat?.id}
         currentUserId={currentUserId}
         isLatest={index === messages.length - 1}
+        isPreview={isPreview}
         item={item}
         key={item.id}
         onCallPress={(type) => {
           if (type === 'video') startVideoCall(chat, chat?.id);
           else startVoiceCall(chat, chat?.id);
         }}
+        onCopyMessage={handleCopyMessage}
+        onEditMessage={handleEdit}
+        onMoreReactions={handleMoreReactions}
+        quickReactions={configuredQuickReactions}
+        forwardTargets={forwardTargets}
+        onDeleteMessage={handleDeleteForMe}
+        onForwardMessage={handleOpenForwardMenu}
         onOpenProfile={handleOpenPartnerProfile}
         onPreviewImage={handlePreviewImage}
         onQuickReact={handleQuickReact}
+        onReact={handleReact}
         onReply={handleReply}
+        onReportMessage={handleOpenReportMessage}
+        onSaveImage={handleSaveImage}
         onScrollToMessage={handleScrollToMessage}
-        onShowReactionDetails={handleShowReactionDetails}
         onSelectMessage={handleSelectMessage}
+        onShowReactionDetails={handleShowReactionDetails}
+        onUnsendMessage={handleUnsend}
         otherUnread={otherUnread}
         previousItem={messages[index - 1]}
         readAt={otherReadAt}
@@ -1709,7 +1923,41 @@ export default function ChatRoomScreen() {
         tick={0}
       />
     ));
-  }, [acceptCall, activeCall, chat, currentUserId, chat?.avatar, chat?.avatarColor, chat?.unreadCounts, effectiveMessages, handleOpenPartnerProfile, handlePreviewImage, handleQuickReact, handleScrollToMessage, handleSelectMessage, handleShowReactionDetails, otherReadAt, otherUserId, handleReply, resolvedPartnerAvatar, showAllMessageTimes, startVideoCall, startVoiceCall]);
+  }, [
+    acceptCall,
+    activeCall,
+    chat,
+    currentUserId,
+    chat?.avatar,
+    chat?.avatarColor,
+    chat?.unreadCounts,
+    effectiveMessages,
+    handleCopyMessage,
+    handleEdit,
+    handleMoreReactions,
+    configuredQuickReactions,
+    forwardTargets,
+    handleDeleteForMe,
+    handleOpenForwardMenu,
+    handleOpenPartnerProfile,
+    handleOpenReportMessage,
+    handlePreviewImage,
+    handleQuickReact,
+    handleReact,
+    handleReply,
+    handleSaveImage,
+    handleScrollToMessage,
+    handleSelectMessage,
+    handleShowReactionDetails,
+    handleUnsend,
+    isPreview,
+    otherReadAt,
+    otherUserId,
+    resolvedPartnerAvatar,
+    showAllMessageTimes,
+    startVideoCall,
+    startVoiceCall,
+  ]);
 
   // Only the newest row shows a ticking relative time, so refresh that single
   // element instead of rebuilding every row's element tree on each tick.
@@ -1735,18 +1983,20 @@ export default function ChatRoomScreen() {
   if (!chat) {
     return (
       <View style={{ flex: 1, backgroundColor: palette.background }}>
-        <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 20 }}>
-          <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ width: '100%' }}>
-            <HStack alignment="center" spacing={12} modifiers={[padding({ top: 58, bottom: 12, horizontal: 16 }), frame({ maxWidth: Infinity })]}>
-              <Button label="ย้อนกลับ" onPress={onBack} systemImage="chevron.left" modifiers={[buttonStyle('glass'), buttonBorderShape('circle'), controlSize('large'), labelStyle('iconOnly')]} />
-              <VStack alignment="leading" spacing={2}>
-                <Text modifiers={[font({ textStyle: 'headline', weight: 'bold', design: 'rounded' }), foregroundStyle(palette.text)]}>ไม่พบห้องสนทนา</Text>
-              </VStack>
-            </HStack>
-          </Host>
-        </View>
+        {!isPreview && (
+          <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 20 }}>
+            <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ width: '100%' }}>
+              <HStack alignment="center" spacing={12} modifiers={[padding({ top: 58, bottom: 12, horizontal: 16 }), frame({ maxWidth: Infinity })]}>
+                <Button label="ย้อนกลับ" onPress={onBack} systemImage="chevron.left" modifiers={[buttonStyle('glass'), buttonBorderShape('circle'), controlSize('large'), labelStyle('iconOnly')]} />
+                <VStack alignment="leading" spacing={2}>
+                  <Text modifiers={[font({ textStyle: 'headline', weight: 'bold', design: 'rounded' }), foregroundStyle(palette.text)]}>ไม่พบห้องสนทนา</Text>
+                </VStack>
+              </HStack>
+            </Host>
+          </View>
+        )}
         <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ flex: 1 }}>
-          <VStack spacing={12} modifiers={[padding({ top: 180, horizontal: 24 }), frame({ maxWidth: Infinity })]}>
+          <VStack spacing={12} modifiers={[padding({ top: isPreview ? 40 : 180, horizontal: 24 }), frame({ maxWidth: Infinity })]}>
             <Image color={palette.secondary} size={48} systemName="bubble.left.and.exclamationmark.bubble.right" />
             <Text modifiers={[font({ size: 18, weight: 'bold' }), foregroundStyle(palette.text), multilineTextAlignment('center')]}>ไม่พบห้องสนทนา</Text>
             <Text modifiers={[font({ size: 14, weight: 'regular' }), foregroundStyle(palette.secondary), multilineTextAlignment('center')]}>ห้องสนทนานี้อาจถูกลบหรือไม่มีอยู่แล้ว</Text>
@@ -1756,7 +2006,7 @@ export default function ChatRoomScreen() {
     );
   }
 
-  const composerAccessoryWidth = 2 * COMPOSER_ICON_SLOT;
+  const composerAccessoryWidth = COMPOSER_ACCESSORY_WIDTH;
   const safeTop = Math.max(insets.top, 44);
   const baseHeaderHeight = 56 + safeTop;
   const shouldShowMeetupBanner = Boolean(partnerMeetup && showPinnedMeetup);
@@ -1777,150 +2027,150 @@ export default function ChatRoomScreen() {
       <View
         style={{ flex: 1, backgroundColor: palette.background }}
       >
-      <MessageTimeSwipeArea onReveal={revealAllMessageTimes} style={{ top: topHostHeight, bottom: undefined, height: Math.max(0, messageListHeight - topHostHeight) }} />
+      {!isPreview && (
+        <MessageTimeSwipeArea onReveal={revealAllMessageTimes} style={{ top: topHostHeight, bottom: undefined, height: Math.max(0, messageListHeight - topHostHeight) }} />
+      )}
       {/* Pinned header over a soft colour fade (no blur slab under the status bar) + meetup banner */}
-      <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topHostHeight + 18, zIndex: 20 }}>
-        <LinearGradient
-          pointerEvents="none"
-          colors={[
-            palette.background,
-            withAlpha(palette.background, 0.85),
-            'transparent',
-          ]}
-          locations={[0, 0.65, 1]}
-          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topHostHeight + 18 }}
-        />
+      {!isPreview && (
+        <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topHostHeight + 18, zIndex: 20 }}>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              palette.background,
+              withAlpha(palette.background, 0.85),
+              'transparent',
+            ]}
+            locations={[0, 0.65, 1]}
+            style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topHostHeight + 18 }}
+          />
 
-        <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ width: '100%', height: topHostHeight }}>
-          <VStack spacing={6} modifiers={[padding({ top: safeTop + 4, bottom: 4, horizontal: 12 }), frame({ maxWidth: Infinity })]}>
-            {/* Header row: uniform 44x44 circular buttons for back, call menu and settings */}
-            <HStack alignment="center" spacing={8} modifiers={[padding({ horizontal: 2 }), frame({ maxWidth: Infinity })]}>
-              <SwiftButton
-                onPress={onBack}
-                modifiers={[
-                  accessibilityLabel('ย้อนกลับ'),
-                  ...headerCircleButtonModifiers,
-                ]}
-              >
-                <Image
-                  color={palette.text}
-                  size={20}
-                  systemName="chevron.left"
-                  modifiers={[frame({ width: 20, height: 20 })]}
-                />
-              </SwiftButton>
-              <Button
-                onPress={handleOpenPartnerProfile}
-                modifiers={[buttonStyle('plain'), frame({ maxWidth: Infinity, alignment: 'leading' })]}
-              >
-                <HStack alignment="center" spacing={10} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
-                  <ResolvedProfileAvatar avatarColor={chat.avatarColor} emoji={chat.avatar} size={42} uri={resolvedPartnerAvatar} />
-                  <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
-                    <Text modifiers={[font({ textStyle: 'headline', weight: 'bold', design: 'rounded' }), foregroundStyle(palette.text), lineLimit(1)]}>{chat.name}</Text>
-                    <Text modifiers={[font({ textStyle: 'caption', weight: 'medium' }), foregroundStyle(presence.isOnline ? '#27976A' : palette.secondary), lineLimit(1)]}>{presence.label || chat.subtitle || 'เพื่อนใน CampusMate'}</Text>
-                  </VStack>
-                </HStack>
-              </Button>
-              {/* No Spacer: it split the slack with the profile button and squeezed the name. */}
-              {activeCall && activeCall.conversationId === chat?.id && (activeCall.status === 'calling' || activeCall.status === 'ringing') && activeCall.callerId !== currentUserId ? (
-                <Button
-                  label="เข้าร่วม"
-                  onPress={() => acceptCall()}
-                  systemImage="phone.fill"
-                  modifiers={[buttonStyle('glassProminent'), buttonBorderShape('capsule'), controlSize('small'), tint('#18A878')]}
-                />
-              ) : null}
-              {canCall ? (
-                <Menu
-                  label={
-                    <Image
-                      color={palette.text}
-                      size={20}
-                      systemName="video.fill"
-                      modifiers={[frame({ width: 20, height: 20 })]}
-                    />
-                  }
+          <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ width: '100%', height: topHostHeight }}>
+            <VStack spacing={6} modifiers={[padding({ top: safeTop + 4, bottom: 4, horizontal: 12 }), frame({ maxWidth: Infinity })]}>
+              {/* Header row: uniform 44x44 circular buttons for back, call menu and settings */}
+              <HStack alignment="center" spacing={8} modifiers={[padding({ horizontal: 2 }), frame({ maxWidth: Infinity })]}>
+                <SwiftButton
+                  onPress={onBack}
                   modifiers={[
-                    menuStyle('button'),
-                    menuIndicator('hidden'),
-                    accessibilityLabel('โทรหรือวิดีโอคอล'),
+                    accessibilityLabel('ย้อนกลับ'),
                     ...headerCircleButtonModifiers,
                   ]}
                 >
-                  <SwiftButton
-                    label="วิดีโอคอล"
-                    onPress={() => startVideoCall(chat, chat?.id)}
-                    systemImage="video.fill"
+                  <Image
+                    color={palette.text}
+                    size={20}
+                    systemName="chevron.left"
+                    modifiers={[frame({ width: 20, height: 20 })]}
                   />
-                  <SwiftButton
-                    label="โทรด้วยเสียง"
-                    onPress={() => startVoiceCall(chat, chat?.id)}
+                </SwiftButton>
+                <Button
+                  onPress={handleOpenPartnerProfile}
+                  modifiers={[buttonStyle('plain'), frame({ maxWidth: Infinity, alignment: 'leading' })]}
+                >
+                  <HStack alignment="center" spacing={10} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+                    <ResolvedProfileAvatar avatarColor={chat.avatarColor} emoji={chat.avatar} size={42} uri={resolvedPartnerAvatar} />
+                    <VStack alignment="leading" spacing={2} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+                      <Text modifiers={[font({ textStyle: 'headline', weight: 'bold', design: 'rounded' }), foregroundStyle(palette.text), lineLimit(1)]}>{chat.name}</Text>
+                      <Text modifiers={[font({ textStyle: 'caption', weight: 'medium' }), foregroundStyle(presence.isOnline ? '#27976A' : palette.secondary), lineLimit(1)]}>{presence.label || chat.subtitle || 'เพื่อนใน CampusMate'}</Text>
+                    </VStack>
+                  </HStack>
+                </Button>
+                {/* No Spacer: it split the slack with the profile button and squeezed the name. */}
+                {activeCall && activeCall.conversationId === chat?.id && (activeCall.status === 'calling' || activeCall.status === 'ringing') && activeCall.callerId !== currentUserId ? (
+                  <Button
+                    label="เข้าร่วม"
+                    onPress={() => acceptCall()}
                     systemImage="phone.fill"
+                    modifiers={[buttonStyle('glassProminent'), buttonBorderShape('capsule'), controlSize('small'), tint('#18A878')]}
                   />
-                </Menu>
-              ) : null}
-              <SwiftButton
-                onPress={() => setIsSettingsOpen(true)}
-                modifiers={[
-                  accessibilityLabel('ตั้งค่าแชต'),
-                  ...headerCircleButtonModifiers,
-                ]}
-              >
-                <Image
-                  color={palette.text}
-                  size={20}
-                  systemName="ellipsis"
-                  modifiers={[frame({ width: 20, height: 20 })]}
-                />
-              </SwiftButton>
-            </HStack>
+                ) : null}
+                {canCall ? (
+                  <Menu
+                    label={
+                      <Image
+                        color={palette.text}
+                        size={20}
+                        systemName="video.fill"
+                        modifiers={[frame({ width: 20, height: 20 })]}
+                      />
+                    }
+                    modifiers={[
+                      menuStyle('button'),
+                      menuIndicator('hidden'),
+                      accessibilityLabel('โทรหรือวิดีโอคอล'),
+                      ...headerCircleButtonModifiers,
+                    ]}
+                  >
+                    <SwiftButton
+                      label="วิดีโอคอล"
+                      onPress={() => startVideoCall(chat, chat?.id)}
+                      systemImage="video.fill"
+                    />
+                    <SwiftButton
+                      label="โทรด้วยเสียง"
+                      onPress={() => startVoiceCall(chat, chat?.id)}
+                      systemImage="phone.fill"
+                    />
+                  </Menu>
+                ) : null}
+                <SwiftButton
+                  onPress={() => setIsSettingsOpen(true)}
+                  modifiers={[
+                    accessibilityLabel('ตั้งค่าแชต'),
+                    ...headerCircleButtonModifiers,
+                  ]}
+                >
+                  <Image
+                    color={palette.text}
+                    size={20}
+                    systemName="ellipsis"
+                    modifiers={[frame({ width: 20, height: 20 })]}
+                  />
+                </SwiftButton>
+              </HStack>
 
-            {/* Pinned Meetup Banner (Sits directly underneath header) */}
-            {shouldShowMeetupBanner && (
-              <ChatMeetupBanner
-                encryptionPending={chat.encryptionPending}
-                isAcceptedByMe={isAcceptedByMe}
-                isExpanded={isBannerExpanded}
-                meetup={partnerMeetup}
-                onToggleAccept={handleToggleAcceptMeetup}
-                onToggleExpand={() => setIsBannerExpanded((curr) => !curr)}
-                palette={palette}
-                stats={meetupStats}
-              />
-            )}
-          </VStack>
-        </Host>
-      </View>
+              {/* Pinned Meetup Banner (Sits directly underneath header) */}
+              {shouldShowMeetupBanner && (
+                <ChatMeetupBanner
+                  encryptionPending={chat.encryptionPending}
+                  isAcceptedByMe={isAcceptedByMe}
+                  isExpanded={isBannerExpanded}
+                  meetup={partnerMeetup}
+                  onToggleAccept={handleToggleAcceptMeetup}
+                  onToggleExpand={() => setIsBannerExpanded((curr) => !curr)}
+                  palette={palette}
+                  stats={meetupStats}
+                />
+              )}
+            </VStack>
+          </Host>
+        </View>
+      )}
 
       <Host colorScheme={colorScheme} seedColor={palette.accent} style={{ flex: 1 }}>
         <VStack spacing={0} modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity })]}>
-          <List
+          <ScrollView
             modifiers={[
-              listStyle('plain'),
               onGeometryChange(handleMessageListGeometry),
-              scrollContentBackground('hidden'),
               background(palette.background),
               scrollIndicators('never', 'vertical'),
-              scrollDismissesKeyboard('never'),
+              scrollDismissesKeyboard('interactively'),
               defaultScrollAnchor('bottom'),
               scrollPosition(scrollTarget, { anchor: 'bottom' }),
             ]}
           >
             <VStack
-              spacing={10}
+              spacing={8}
               modifiers={[
+                scrollTargetLayout(),
                 padding({
-                  top: topHostHeight + 24,
-                  bottom: 24,
+                  top: isPreview ? 12 : topHostHeight + 24,
+                  bottom: isPreview ? 12 : 24,
                   horizontal: 14,
                 }),
                 frame({ maxWidth: Infinity }),
-                listRowBackground(palette.background),
-                listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 }),
-                listRowSeparator('hidden'),
               ]}
             >
-              {hasMoreOlder ? (
+              {!isPreview && hasMoreOlder ? (
                 <Button
                   label={isLoadingOlder ? 'กำลังโหลดข้อความ...' : 'โหลดข้อความก่อนหน้า'}
                   onPress={loadOlderMessages}
@@ -1933,40 +2183,94 @@ export default function ChatRoomScreen() {
                   ]}
                 />
               ) : null}
-              <HStack
-                spacing={8}
-                modifiers={[
-                  padding({ horizontal: 12, vertical: 6 }),
-                  background(
-                    chat.encryptionPending ? 'rgba(255,149,0,0.12)' : 'rgba(156, 163, 175, 0.12)',
-                    shapes.roundedRectangle({ cornerRadius: 14, roundedCornerStyle: 'continuous' })
-                  ),
-                ]}
-              >
-                <Image color={chat.encryptionPending ? '#A15C00' : '#9CA3AF'} size={13} systemName="lock.shield.fill" />
-                <Text
+              {!isPreview && (
+                <HStack
+                  spacing={8}
                   modifiers={[
-                    font({ size: 12, weight: 'medium' }),
-                    foregroundStyle(chat.encryptionPending ? '#A15C00' : '#9CA3AF'),
-                    lineLimit(2),
+                    padding({ horizontal: 12, vertical: 6 }),
+                    background(
+                      chat.encryptionPending ? 'rgba(255,149,0,0.12)' : 'rgba(156, 163, 175, 0.12)',
+                      shapes.roundedRectangle({ cornerRadius: 14, roundedCornerStyle: 'continuous' })
+                    ),
                   ]}
                 >
-                  {chat.encryptionPending
-                    ? 'กำลังเตรียมความปลอดภัยให้แชตนี้ ส่งข้อความได้เลย'
-                    : 'แชตนี้เข้ารหัสแบบต้นทางถึงปลายทาง'}
-                </Text>
-              </HStack>
-            </VStack>
-            {renderedMessageRows || (
-                <VStack spacing={12} modifiers={[padding({ vertical: 40, horizontal: 24 }), frame({ maxWidth: Infinity })]}>
+                  <Image color={chat.encryptionPending ? '#A15C00' : '#9CA3AF'} size={13} systemName="lock.shield.fill" />
+                  <Text
+                    modifiers={[
+                      font({ size: 12, weight: 'medium' }),
+                      foregroundStyle(chat.encryptionPending ? '#A15C00' : '#9CA3AF'),
+                      lineLimit(2),
+                    ]}
+                  >
+                    {chat.encryptionPending
+                      ? 'กำลังเตรียมความปลอดภัยให้แชตนี้ ส่งข้อความได้เลย'
+                      : 'แชตนี้เข้ารหัสแบบต้นทางถึงปลายทาง'}
+                  </Text>
+                </HStack>
+              )}
+              {renderedMessageRows ? (
+                renderedMessageRows
+              ) : scopedDirectMessages === null ? (
+                <VStack
+                  spacing={12}
+                  modifiers={[
+                    padding({ vertical: 40, horizontal: 24 }),
+                    frame({ maxWidth: Infinity }),
+                  ]}
+                >
+                  <ProgressView modifiers={[tint(palette.accent)]} />
+                  <Text
+                    modifiers={[
+                      font({ size: 14, weight: 'regular' }),
+                      foregroundStyle(palette.secondary),
+                      multilineTextAlignment('center'),
+                    ]}
+                  >
+                    กำลังโหลดข้อความ…
+                  </Text>
+                </VStack>
+              ) : (
+                <VStack
+                  spacing={12}
+                  modifiers={[
+                    padding({ vertical: 40, horizontal: 24 }),
+                    frame({ maxWidth: Infinity }),
+                  ]}
+                >
                   <Image color={palette.secondary} size={44} systemName="hand.wave.fill" />
-                  <Text modifiers={[font({ size: 18, weight: 'bold' }), foregroundStyle(palette.text), multilineTextAlignment('center')]}>เริ่มทักทายได้เลย</Text>
-                  <Text modifiers={[font({ size: 14, weight: 'regular' }), foregroundStyle(palette.secondary), multilineTextAlignment('center')]}>ส่งข้อความแรกเพื่อเริ่มทำความรู้จักกัน</Text>
+                  <Text
+                    modifiers={[
+                      font({ size: 18, weight: 'bold' }),
+                      foregroundStyle(palette.text),
+                      multilineTextAlignment('center'),
+                    ]}
+                  >
+                    เริ่มทักทายได้เลย
+                  </Text>
+                  <Text
+                    modifiers={[
+                      font({ size: 14, weight: 'regular' }),
+                      foregroundStyle(palette.secondary),
+                      multilineTextAlignment('center'),
+                    ]}
+                  >
+                    ส่งข้อความแรกเพื่อเริ่มทำความรู้จักกัน
+                  </Text>
                 </VStack>
               )}
-          </List>
+              {renderedMessageRows ? (
+                <VStack
+                  key="chat-bottom-spacer"
+                  modifiers={[
+                    id('chat-bottom-spacer'),
+                    frame({ height: 12 }),
+                  ]}
+                />
+              ) : null}
+            </VStack>
+          </ScrollView>
 
-          {replyingTo ? (
+          {!isPreview && replyingTo ? (
             <HStack spacing={10} modifiers={[padding({ top: 8, horizontal: 18 }), frame({ maxWidth: Infinity }), background(palette.background)]}>
               <VStack alignment="leading" spacing={2} modifiers={[padding({ leading: 9 }), frame({ maxWidth: Infinity, alignment: 'leading' })]}>
                 <Text modifiers={[font({ textStyle: 'caption', weight: 'bold' }), foregroundStyle(palette.accent)]}>ตอบกลับข้อความ</Text>
@@ -1976,7 +2280,20 @@ export default function ChatRoomScreen() {
             </HStack>
           ) : null}
 
-          {!isMatchActive ? (
+          {!isPreview && editingMessage ? (
+            <HStack spacing={10} modifiers={[padding({ top: 8, horizontal: 18 }), frame({ maxWidth: Infinity }), background(palette.background)]}>
+              <VStack alignment="leading" spacing={2} modifiers={[padding({ leading: 9 }), frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+                <HStack spacing={5} alignment="center">
+                  <Image systemName="pencil" modifiers={[font({ size: 12 }), foregroundStyle(palette.accent)]} />
+                  <Text modifiers={[font({ textStyle: 'caption', weight: 'bold' }), foregroundStyle(palette.accent)]}>แก้ไขข้อความ</Text>
+                </HStack>
+                <Text numberOfLines={1} modifiers={[font({ textStyle: 'caption2' }), foregroundStyle(palette.secondary)]}>{editingMessage.text}</Text>
+              </VStack>
+              <Button label="ยกเลิกการแก้ไข" onPress={handleCancelEdit} systemImage="xmark" modifiers={[buttonStyle('glass'), buttonBorderShape('circle'), controlSize('small'), labelStyle('iconOnly')]} />
+            </HStack>
+          ) : null}
+
+          {!isPreview && (!isMatchActive ? (
             <HStack spacing={8} modifiers={[padding({ vertical: 14, horizontal: 16 }), frame({ maxWidth: Infinity }), background(palette.background)]}>
               <Text modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), foregroundStyle(palette.secondary), frame({ maxWidth: Infinity, alignment: 'center' })]}>
                 การจับคู่สิ้นสุดลงแล้ว คุณไม่สามารถส่งข้อความได้อีกต่อไป
@@ -2092,9 +2409,9 @@ export default function ChatRoomScreen() {
 
               <HStack spacing={10} modifiers={[padding({ top: 4, bottom: isMediaPickerOpen ? 6 : 8, horizontal: 16 }), frame({ maxWidth: Infinity }), background(palette.background)]}>
                 {/* iOS 26: the input bar floats over the conversation as Liquid Glass (as in Messages); older iOS keeps the filled pill. */}
-                <HStack spacing={8} alignment="center" modifiers={[padding({ horizontal: 8, vertical: 5 }), frame({ maxWidth: Infinity, minHeight: 46, maxHeight: 110 }), fixedSize({ horizontal: false, vertical: true }), LIQUID_GLASS_SUPPORTED
-                  ? glassEffect({ glass: { variant: 'regular', interactive: false }, shape: 'roundedRectangle', cornerRadius: 23 })
-                  : background(palette.surface, shapes.roundedRectangle({ cornerRadius: 23, roundedCornerStyle: 'continuous' }))]}>
+                <HStack spacing={6} alignment="center" modifiers={[padding({ horizontal: 8, vertical: 5 }), frame({ maxWidth: Infinity, minHeight: 44, maxHeight: 110 }), fixedSize({ horizontal: false, vertical: true }), LIQUID_GLASS_SUPPORTED
+                  ? glassEffect({ glass: { variant: 'regular', interactive: false }, shape: 'roundedRectangle', cornerRadius: 22 })
+                  : background(palette.surface, shapes.roundedRectangle({ cornerRadius: 22, roundedCornerStyle: 'continuous' }))]}>
                   <ChatAttachmentMenu
                     color={palette.text}
                     colorScheme={colorScheme}
@@ -2113,32 +2430,34 @@ export default function ChatRoomScreen() {
                     ref={textFieldRef}
                     text={messageState}
                   />
-                  {/* Every native Button has a 44pt minimum frame, so the slot is
-                      sized from the visible icons; a fixed 148pt slot let four
-                      icons spill past the screen edge and over the text field.
-                      While typing only the send button needs room. */}
-                  <ZStack alignment="trailing" modifiers={[frame({ width: hasText ? 36 : composerAccessoryWidth, height: 36 }), layoutPriority(1)]}>
+                  {/* Compact accessory slot for mic and camera */}
+                  <ZStack alignment="trailing" modifiers={[frame({ width: hasText ? 34 : composerAccessoryWidth, height: 34 }), layoutPriority(1)]}>
                     <HStack
-                      spacing={0}
+                      spacing={COMPOSER_ICON_GAP}
+                      alignment="center"
                       modifiers={[
                         opacity(hasText ? 0 : 1),
                         disabled(Boolean(hasText)),
-                        frame({ width: hasText ? 0 : composerAccessoryWidth, height: 36 }),
-                        clipped(),
+                        frame({ width: hasText ? 0 : composerAccessoryWidth, height: 34 }),
                       ]}
                     >
                       <Button
                         label="ส่งข้อความเสียง"
                         onPress={handleStartRecording}
                         systemImage="mic"
-                        modifiers={[buttonStyle('plain'), labelStyle('iconOnly'), frame({ width: 36, height: 36 }), foregroundStyle(palette.text)]}
+                        modifiers={[buttonStyle('plain'), labelStyle('iconOnly'), frame({ width: COMPOSER_ICON_SIZE, height: COMPOSER_ICON_SIZE }), foregroundStyle(palette.text)]}
                       />
-                      <Button label="เปิดกล้อง" onPress={handleOpenCamera} systemImage="camera.fill" modifiers={[buttonStyle('plain'), labelStyle('iconOnly'), frame({ width: 36, height: 36 }), foregroundStyle(palette.text)]} />
+                      <Button
+                        label="เปิดกล้อง"
+                        onPress={handleOpenCamera}
+                        systemImage="camera.fill"
+                        modifiers={[buttonStyle('plain'), labelStyle('iconOnly'), frame({ width: COMPOSER_ICON_SIZE, height: COMPOSER_ICON_SIZE }), foregroundStyle(palette.text)]}
+                      />
                     </HStack>
                     <SwiftButton
-                      label="ส่งข้อความ"
+                      label={editingMessage ? "บันทึกการแก้ไข" : "ส่งข้อความ"}
                       onPress={handleSend}
-                      systemImage="paperplane.fill"
+                      systemImage={editingMessage ? "checkmark.circle.fill" : "paperplane.fill"}
                       modifiers={[
                         opacity(hasText ? 1 : 0),
                         disabled(!hasText),
@@ -2146,16 +2465,16 @@ export default function ChatRoomScreen() {
                         buttonBorderShape('circle'),
                         controlSize('small'),
                         labelStyle('iconOnly'),
-                        frame({ width: 36, height: 36 }),
+                        frame({ width: 34, height: 34 }),
                         layoutPriority(1),
-                        tint('#2563EB'),
+                        tint(editingMessage ? '#10B981' : '#2563EB'),
                       ]}
                     />
                   </ZStack>
                 </HStack>
               </HStack>
             </VStack>
-          )}
+          ))}
         </VStack>
       </Host>
       </View>
@@ -2300,6 +2619,24 @@ export default function ChatRoomScreen() {
         showPinnedMeetup={showPinnedMeetup}
       />
 
+      {nativeReactionMessage ? <Modal transparent visible animationType="fade" onRequestClose={() => setNativeReactionMessage(null)}>
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.32)' }}>
+      <EmojiReactionPickerSheet
+        accent={palette.accent}
+        isDark={isDark}
+        isOpen
+        quickReactions={configuredQuickReactions}
+        selectedReaction={nativeReactionMessage.reactions?.[currentUserId]}
+        onClose={() => setNativeReactionMessage(null)}
+        onSelect={emoji => {
+          const target = nativeReactionMessage;
+          setNativeReactionMessage(null);
+          void recordReactionUsage(emoji);
+          void handleReact(target, emoji);
+        }}
+      />
+      </GestureHandlerRootView>
+      </Modal> : null}
       <InstagramMessageOverlay
         conversations={conversations}
         currentConversationId={chat.id}
@@ -2308,6 +2645,7 @@ export default function ChatRoomScreen() {
         item={actionMessage}
         onClose={() => setActionMessage(null)}
         onDelete={handleDeleteForMe}
+        onEdit={handleEdit}
         onForward={handleForward}
         onReact={handleReact}
         onReply={handleReply}
@@ -2441,7 +2779,7 @@ const IosVoiceBubble = React.memo(function IosVoiceBubble({
         padding({ horizontal: 12, vertical: 8 }),
         background(mine ? palette.accent : palette.incoming, messageShape),
         onTapGesture(handleTogglePlay),
-        onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS),
+        ...(handleLongPress ? [onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS)] : []),
       ]}
     >
       <VStack
@@ -2544,6 +2882,14 @@ const IosImageBubble = React.memo(function IosImageBubble({
   }, [displayUri, mediaUrl]);
 
   const renderSize = chatImageSize(mediaWindowWidth, bubbleSize.width / bubbleSize.height);
+  const imageGeoRef = useRef(null);
+  const onImageLongPress = useCallback(() => {
+    handleLongPress?.(null, {
+      imageSize: renderSize,
+      mediaUrl: displayUri || mediaUrl,
+      layout: imageGeoRef.current,
+    });
+  }, [handleLongPress, renderSize, displayUri, mediaUrl]);
 
   if (loading && !displayUri) {
     return (
@@ -2573,7 +2919,6 @@ const IosImageBubble = React.memo(function IosImageBubble({
           background('rgba(255, 255, 255, 0.05)', imageBubbleShape),
           clipShape('roundedRectangle', 18),
           cornerRadius(18),
-          onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS),
         ]}
       >
         <Image color="#98A2B3" size={24} systemName="photo.badge.exclamationmark" />
@@ -2592,12 +2937,15 @@ const IosImageBubble = React.memo(function IosImageBubble({
         clipShape('roundedRectangle', 18),
         cornerRadius(18),
         shadow({ radius: 3, x: 0, y: 1, color: 'rgba(0, 0, 0, 0.12)' }),
+        onGeometryChange((geo) => {
+          imageGeoRef.current = geo;
+        }),
         onTapGesture(() => {
           if (!isUploading) {
             onPreviewImage?.(displayUri || mediaUrl);
           }
         }),
-        onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS),
+        ...(handleLongPress ? [onLongPressGesture(onImageLongPress, LONG_PRESS_DURATION_SECONDS)] : []),
       ]}
     >
       {displayUri ? (
@@ -2775,6 +3123,15 @@ const IosStackedImageCards = React.memo(function IosStackedImageCards({
   const deckWidth = cardWidth + 12;
   const deckHeight = cardHeight + 12;
   const bottomBarWidth = Math.max(140, cardWidth - 16);
+  const stackGeoRef = useRef(null);
+
+  const onStackLongPress = useCallback(() => {
+    handleLongPress?.(null, {
+      imageSize: { width: deckWidth, height: deckHeight },
+      mediaUrls,
+      layout: stackGeoRef.current,
+    });
+  }, [handleLongPress, deckWidth, deckHeight, mediaUrls]);
 
   return (
     <ZStack
@@ -2782,6 +3139,9 @@ const IosStackedImageCards = React.memo(function IosStackedImageCards({
       modifiers={[
         frame({ width: deckWidth, height: deckHeight }),
         padding({ horizontal: 6, vertical: 6 }),
+        onGeometryChange((geo) => {
+          stackGeoRef.current = geo;
+        }),
       ]}
     >
       {/* Layer 3: Deepest card (shown if 3 or more photos) */}
@@ -2845,7 +3205,7 @@ const IosStackedImageCards = React.memo(function IosStackedImageCards({
               setActiveIndex((prev) => (prev + 1) % total);
             }
           }),
-          onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS),
+          ...(handleLongPress ? [onLongPressGesture(onStackLongPress, LONG_PRESS_DURATION_SECONDS)] : []),
         ]}
       >
         <IosCardLayer
@@ -2945,7 +3305,40 @@ const IosStackedImageCards = React.memo(function IosStackedImageCards({
   );
 });
 
-const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmoji, avatarUri, conversationId, currentUserId, isLatest, item, onCallPress, onOpenProfile, onPreviewImage, onQuickReact, onScrollToMessage, onSelectMessage, onShowReactionDetails, otherUnread, otherUserId, readAt, showAllMessageTimes }) {
+const NATIVE_MESSAGE_CONTEXT = Number.parseInt(String(Platform.Version), 10) >= 26 && NATIVE_MENU_AVAILABLE;
+
+const MessageBubble = React.memo(function MessageBubble({
+  avatarColor,
+  avatarEmoji,
+  avatarUri,
+  conversationId,
+  currentUserId,
+  isLatest,
+  item,
+  onCallPress,
+  onCopyMessage,
+  onEditMessage,
+  onMoreReactions,
+  quickReactions,
+  forwardTargets,
+  onDeleteMessage,
+  onForwardMessage,
+  onOpenProfile,
+  onPreviewImage,
+  onQuickReact,
+  onReact,
+  onReply,
+  onReportMessage,
+  onSaveImage,
+  onScrollToMessage,
+  onSelectMessage,
+  onShowReactionDetails,
+  onUnsendMessage,
+  otherUnread,
+  otherUserId,
+  readAt,
+  showAllMessageTimes,
+}) {
   const palette = usePalette();
   const mine = item.sender === 'me' || (Boolean(currentUserId) && item.senderId === currentUserId);
   const mediaViewedAt = usePeerMediaView(
@@ -2962,7 +3355,7 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
   );
   const lastTapAtRef = useRef(0);
   const doubleTapTimerRef = useRef(null);
-  const longPressAtRef = useRef(0);
+  const layoutRef = useRef(null);
 
   useEffect(() => () => {
     if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
@@ -2970,11 +3363,6 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
 
   const handleTap = useCallback(() => {
     const now = Date.now();
-    if (now - longPressAtRef.current < 500) {
-      longPressAtRef.current = 0;
-      return;
-    }
-
     const elapsed = now - lastTapAtRef.current;
     if (elapsed > 0 && elapsed <= DOUBLE_TAP_WINDOW_MS) {
       lastTapAtRef.current = 0;
@@ -2991,16 +3379,45 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
     }, DOUBLE_TAP_WINDOW_MS);
   }, [item, onQuickReact]);
 
-  const handleLongPress = useCallback((_event, mediaDetails) => {
-    longPressAtRef.current = Date.now();
-    lastTapAtRef.current = 0;
-    if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
-    onSelectMessage?.(mediaDetails ? { ...item, ...mediaDetails } : item);
+  const handleLegacyLongPress = useCallback((_event, mediaDetails) => {
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch (_) {}
+    const layout = mediaDetails?.layout || layoutRef.current || null;
+    onSelectMessage?.({
+      ...item,
+      ...(mediaDetails || {}),
+      ...(layout ? { layout } : {}),
+    });
   }, [item, onSelectMessage]);
+  const handleLongPress = NATIVE_MESSAGE_CONTEXT ? undefined : handleLegacyLongPress;
 
   const { width: windowWidth } = useWindowDimensions();
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || windowWidth >= 700;
   const bubbleMaxWidth = isTablet ? Math.min(windowWidth * 0.65, 520) : 300;
+
+  const hasCopyableText = Boolean(
+    item.text &&
+    !isChatMediaPlaceholder(item.text) &&
+    item.text !== '[รูปภาพ]' &&
+    item.text !== '[ข้อความเสียง]' &&
+    !item.text.startsWith('[รูปภาพ ')
+  );
+
+  const canSaveImage = Boolean(
+    (item.mediaUrl || (Array.isArray(item.mediaUrls) && item.mediaUrls.length > 0)) &&
+    (item.mediaType === 'image' || isGifMessage(item) || (!item.mediaType && !item.text)) &&
+    item.viewMode !== 'once' &&
+    item.viewMode !== 'replay' &&
+    !isProtectedMedia(item)
+  );
+
+  const canForward = Boolean(
+    item.mediaType !== 'call' &&
+    item.viewMode !== 'once' &&
+    item.viewMode !== 'replay' &&
+    !isProtectedMedia(item)
+  );
 
   const messageRow = (
     <HStack alignment="bottom" spacing={7} modifiers={[frame({ maxWidth: Infinity, alignment: mine ? 'trailing' : 'leading' })]}>
@@ -3031,134 +3448,172 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
             </HStack>
           </Button>
         ) : null}
-        <VStack
-          alignment={mine ? 'trailing' : 'leading'}
-          spacing={3}
-          modifiers={[frame({ maxWidth: bubbleMaxWidth, alignment: mine ? 'trailing' : 'leading' })]}
-        >
-          {item.mediaType === 'call' ? (
-            <RNHostView>
-              <CallMessageBubble
-                item={item}
+        <VStack alignment={mine ? 'leading' : 'trailing'} spacing={0}>
+          <MessageContextMenu
+            enabled={NATIVE_MESSAGE_CONTEXT}
+            item={item}
+            currentUserId={currentUserId}
+            conversationId={conversationId}
+            palette={palette}
+            onReply={onReply}
+            onReact={onReact}
+            onMoreReactions={onMoreReactions}
+        quickReactions={quickReactions}
+        forwardTargets={forwardTargets}
+            onCopy={onCopyMessage}
+            onEdit={onEditMessage}
+            onForward={onForwardMessage}
+            onSaveImage={onSaveImage}
+            onDelete={onDeleteMessage}
+            onUnsend={onUnsendMessage}
+            onReport={onReportMessage}
+          >
+          <VStack
+            alignment={mine ? 'trailing' : 'leading'}
+            spacing={3}
+            modifiers={[
+              onGeometryChange((geo) => {
+                layoutRef.current = geo;
+              }),
+            ]}
+          >
+            {item.mediaType === 'call' ? (
+              <RNHostView>
+                <CallMessageBubble
+                  item={item}
+                  mine={mine}
+                  onCallPress={onCallPress}
+                />
+              </RNHostView>
+            ) : null}
+            {item.mediaType === 'video' && item.mediaUrl ? (
+              <RNHostView>
+                <ChatVideoBubble handleLongPress={handleLongPress} onLongPress={handleLongPress} item={item} conversationId={conversationId} currentUserId={currentUserId} otherUserId={otherUserId} mine={mine} />
+              </RNHostView>
+            ) : null}
+            {item.mediaType === 'image' && item.viewMode && item.viewMode !== 'chat' && item.mediaUrl ? (
+              <RNHostView matchContents>
+                <ChatProtectedImageBubble handleLongPress={handleLongPress} onLongPress={handleLongPress} item={item} conversationId={conversationId} currentUserId={currentUserId} otherUserId={otherUserId} mine={mine} />
+              </RNHostView>
+            ) : null}
+            {/* Voice Message */}
+            {item.mediaType === 'audio' || item.audioUrl ? (
+              <IosVoiceBubble
+                audioDuration={item.audioDuration}
+                audioUrl={item.audioUrl || item.mediaUrl}
+                conversationId={conversationId}
+                currentUserId={currentUserId}
+                handleLongPress={handleLongPress}
+                messageShape={messageShape}
                 mine={mine}
-                onCallPress={onCallPress}
+                palette={palette}
               />
-            </RNHostView>
-          ) : null}
-          {item.mediaType === 'video' && item.mediaUrl ? (
-            <RNHostView>
-              <ChatVideoBubble onLongPress={handleLongPress} item={item} conversationId={conversationId} currentUserId={currentUserId} otherUserId={otherUserId} mine={mine} />
-            </RNHostView>
-          ) : null}
-          {item.mediaType === 'image' && item.viewMode && item.viewMode !== 'chat' && item.mediaUrl ? <RNHostView matchContents><ChatProtectedImageBubble onLongPress={handleLongPress} item={item} conversationId={conversationId} currentUserId={currentUserId} otherUserId={otherUserId} mine={mine} /></RNHostView> : null}
-          {/* Voice Message */}
-          {item.mediaType === 'audio' || item.audioUrl ? (
-            <IosVoiceBubble
-              audioDuration={item.audioDuration}
-              audioUrl={item.audioUrl || item.mediaUrl}
-              conversationId={conversationId}
-              currentUserId={currentUserId}
-              handleLongPress={handleLongPress}
-              messageShape={messageShape}
-              mine={mine}
-              palette={palette}
-            />
-          ) : null}
+            ) : null}
 
-          {item.mediaType === 'track' ? (
-            // React Native content inside the SwiftUI row must be hosted and
-            // measured; unhosted, SwiftUI gave it no size and the read receipt
-            // drew on top of the card.
-            <RNHostView matchContents>
-              <View style={[mine ? { alignSelf: 'flex-end' } : { alignSelf: 'flex-start' }]}>
-                <TrackShareCard
-                  albumArt={item.albumArt}
-                  artists={item.artists}
-                  name={item.trackName || item.text}
-                  onLongPress={handleLongPress}
-                  size={chatTrackWidth(windowWidth)}
-                >
-                  {(item.previewUrl || item.youtubeVideoId || item.trackName) ? (
-                    <TrackPreviewButton
-                      fill
-                      backgroundColor="transparent"
-                      color="#FFFFFF"
-                      previewEndMs={item.previewEndMs}
-                      previewStartMs={item.previewStartMs}
-                      previewUrl={item.previewUrl}
-                      size={36}
-                      track={item}
-                      trackArtists={item.artists}
-                      trackName={item.trackName || item.text}
-                      youtubeVideoId={item.youtubeVideoId}
-                    />
-                  ) : null}
-                </TrackShareCard>
-              </View>
-            </RNHostView>
-          ) : null}
+            {item.mediaType === 'track' ? (
+              // React Native content inside the SwiftUI row must be hosted and
+              // measured; unhosted, SwiftUI gave it no size and the read receipt
+              // drew on top of the card.
+              <RNHostView matchContents>
+                <View style={[mine ? { alignSelf: 'flex-end' } : { alignSelf: 'flex-start' }]}>
+                  <TrackShareCard
+                    albumArt={item.albumArt}
+                    artists={item.artists}
+                    name={item.trackName || item.text}
+                    onLongPress={handleLongPress}
+                    size={chatTrackWidth(windowWidth)}
+                  >
+                    {(item.previewUrl || item.youtubeVideoId || item.trackName) ? (
+                      <TrackPreviewButton
+                        fill
+                        backgroundColor="transparent"
+                        color="#FFFFFF"
+                        previewEndMs={item.previewEndMs}
+                        previewStartMs={item.previewStartMs}
+                        previewUrl={item.previewUrl}
+                        size={36}
+                        track={item}
+                        trackArtists={item.artists}
+                        trackName={item.trackName || item.text}
+                        youtubeVideoId={item.youtubeVideoId}
+                      />
+                    ) : null}
+                  </TrackShareCard>
+                </View>
+              </RNHostView>
+            ) : null}
 
-          {/* Image Message */}
-          {item.mediaUrl && ((!item.viewMode || item.viewMode === 'chat') && (item.mediaType === 'image' || item.mediaType === 'gif' || !item.mediaType)) ? (
-            item.mediaUrls && item.mediaUrls.length > 1 ? (
-              <IosStackedImageCards
-                conversationId={conversationId}
-                currentUserId={currentUserId}
-                handleLongPress={handleLongPress}
-                isUploading={Boolean(item.isUploading)}
-                mediaUrls={item.mediaUrls}
-                mine={mine}
-                onPreviewImage={onPreviewImage}
-              />
-            ) : (
-              isGifMessage(item) ? <RNHostView matchContents><DecryptedChatImage isGif useDynamicSize conversationId={conversationId} currentUserId={currentUserId} isUploading={Boolean(item.isUploading)} mediaUrl={item.mediaUrl} onLongPress={handleLongPress} onPress={onPreviewImage} /></RNHostView> :
-              <IosImageBubble
-                conversationId={conversationId}
-                currentUserId={currentUserId}
-                handleLongPress={handleLongPress}
-                isUploading={Boolean(item.isUploading)}
-                mediaUrl={item.mediaUrl}
-                onPreviewImage={onPreviewImage}
-              />
-            )
-          ) : null}
-          {/* Image Link Preview (if message text contains an image URL without attached media) */}
-          {!item.mediaUrl && item.mediaType !== 'audio' && item.text ? (() => {
-            const linkedImageUrl = extractFirstImageUrl(item.text);
-            if (!linkedImageUrl) return null;
-            return (
-              <IosImageBubble
-                conversationId={conversationId}
-                currentUserId={currentUserId}
-                handleLongPress={handleLongPress}
-                mediaUrl={linkedImageUrl}
-                onPreviewImage={onPreviewImage}
-              />
-            );
-          })() : null}
+            {/* Image Message */}
+            {item.mediaUrl && ((!item.viewMode || item.viewMode === 'chat') && (item.mediaType === 'image' || item.mediaType === 'gif' || !item.mediaType)) ? (
+              item.mediaUrls && item.mediaUrls.length > 1 ? (
+                <IosStackedImageCards
+                  conversationId={conversationId}
+                  currentUserId={currentUserId}
+                  handleLongPress={handleLongPress}
+                  isUploading={Boolean(item.isUploading)}
+                  mediaUrls={item.mediaUrls}
+                  mine={mine}
+                  onPreviewImage={onPreviewImage}
+                />
+              ) : (
+                isGifMessage(item) ? (
+                  <RNHostView matchContents>
+                    <DecryptedChatImage handleLongPress={handleLongPress} isGif onLongPress={handleLongPress} useDynamicSize conversationId={conversationId} currentUserId={currentUserId} isUploading={Boolean(item.isUploading)} mediaUrl={item.mediaUrl} onPress={onPreviewImage} />
+                  </RNHostView>
+                ) : (
+                  <IosImageBubble
+                    conversationId={conversationId}
+                    currentUserId={currentUserId}
+                    handleLongPress={handleLongPress}
+                    isUploading={Boolean(item.isUploading)}
+                    mediaUrl={item.mediaUrl}
+                    onPreviewImage={onPreviewImage}
+                  />
+                )
+              )
+            ) : null}
+            {/* Image Link Preview (if message text contains an image URL without attached media) */}
+            {!item.mediaUrl && item.mediaType !== 'audio' && item.text ? (() => {
+              const linkedImageUrl = extractFirstImageUrl(item.text);
+              if (!linkedImageUrl) return null;
+              return (
+                <IosImageBubble
+                  conversationId={conversationId}
+                  currentUserId={currentUserId}
+                  handleLongPress={handleLongPress}
+                  mediaUrl={linkedImageUrl}
+                  onPreviewImage={onPreviewImage}
+                />
+              );
+            })() : null}
 
-          {/* Text Bubble */}
-          {item.mediaType !== 'call' && item.mediaType !== 'track' && item.text && !isChatMediaPlaceholder(item.text) && item.text !== '[รูปภาพ]' && item.text !== '[ข้อความเสียง]' && !item.text.startsWith('[รูปภาพ ') ? (
-            <Text
-              modifiers={[
-                onTapGesture(handleTap),
-                onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS),
-                padding({ horizontal: 12, vertical: 7 }),
-                background(mine ? palette.accent : palette.incoming, messageShape),
-                font({ textStyle: 'subheadline', weight: 'regular' }),
-                multilineTextAlignment('leading'),
-                foregroundStyle(mine ? palette.white : palette.text),
-              ]}
-            >
-              {item.text}
-            </Text>
-          ) : null}
+            {/* Text Bubble */}
+            {item.mediaType !== 'call' && item.mediaType !== 'track' && item.text && !isChatMediaPlaceholder(item.text) && item.text !== '[รูปภาพ]' && item.text !== '[ข้อความเสียง]' && !item.text.startsWith('[รูปภาพ ') ? (
+              <Text
+                modifiers={[
+                  onTapGesture(handleTap),
+                  ...(handleLongPress ? [onLongPressGesture(handleLongPress, LONG_PRESS_DURATION_SECONDS)] : []),
+                  padding({ horizontal: 12, top: 7, bottom: reactionCount ? 12 : 7 }),
+                  background(mine ? palette.accent : palette.incoming, messageShape),
+                  font({ textStyle: 'subheadline', weight: 'regular' }),
+                  multilineTextAlignment('leading'),
+                  foregroundStyle(mine ? palette.white : palette.text),
+                ]}
+              >
+                {item.text}
+              </Text>
+            ) : null}
+          </VStack>
+          </MessageContextMenu>
           {reactionCount ? (
             <HStack
               alignment="center"
               modifiers={[
-                frame({ maxWidth: Infinity, alignment: mine ? 'leading' : 'trailing' }),
-                padding({ top: 1 }),
+                zIndex(10),
+                offset({ x: mine ? -2 : 2, y: -10 }),
+                padding({
+                  bottom: -8,
+                }),
               ]}
             >
               <ReactionBadge
@@ -3192,7 +3647,16 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
   && previous.onCallPress === next.onCallPress
   && previous.item.id === next.item.id
   && previous.item.sender === next.item.sender
+  && previous.item.senderId === next.item.senderId
+  && previous.item.viewMode === next.item.viewMode
+  && previous.item.videoMode === next.item.videoMode
+  && previous.item.pendingSync === next.item.pendingSync
+  && previous.item.sendStatus === next.item.sendStatus
+  && previous.item.unsent === next.item.unsent
+  && previous.item.isDeleted === next.item.isDeleted
   && previous.item.text === next.item.text
+  && previous.item.editedAt === next.item.editedAt
+  && previous.item.isEdited === next.item.isEdited
   && previous.item.mediaUrl === next.item.mediaUrl
   && JSON.stringify(previous.item.mediaUrls || []) === JSON.stringify(next.item.mediaUrls || [])
   && previous.item.mediaType === next.item.mediaType
@@ -3207,6 +3671,18 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
   && previous.onOpenProfile === next.onOpenProfile
   && previous.onPreviewImage === next.onPreviewImage
   && previous.onQuickReact === next.onQuickReact
+  && previous.onReact === next.onReact
+  && previous.onReply === next.onReply
+  && previous.onCopyMessage === next.onCopyMessage
+  && previous.onEditMessage === next.onEditMessage
+  && previous.onMoreReactions === next.onMoreReactions
+  && previous.quickReactions === next.quickReactions
+  && previous.forwardTargets === next.forwardTargets
+  && previous.onSaveImage === next.onSaveImage
+  && previous.onForwardMessage === next.onForwardMessage
+  && previous.onDeleteMessage === next.onDeleteMessage
+  && previous.onUnsendMessage === next.onUnsendMessage
+  && previous.onReportMessage === next.onReportMessage
   && previous.onScrollToMessage === next.onScrollToMessage
   && previous.onSelectMessage === next.onSelectMessage
   && previous.onShowReactionDetails === next.onShowReactionDetails
@@ -3220,17 +3696,48 @@ const MessageBubble = React.memo(function MessageBubble({ avatarColor, avatarEmo
   && messageDate(previous.item)?.getTime() === messageDate(next.item)?.getTime()
 ));
 
-const MessageSwipeRow = React.memo(function MessageSwipeRow({ avatarColor, avatarEmoji, avatarUri, conversationId, currentUserId, isLatest, item, onCallPress, onOpenProfile, onPreviewImage, onQuickReact, onReply, onScrollToMessage, onSelectMessage, onShowReactionDetails, otherUnread, otherUserId, previousItem, readAt, showAllMessageTimes, tick }) {
+const MessageSwipeRow = React.memo(function MessageSwipeRow({
+  avatarColor,
+  avatarEmoji,
+  avatarUri,
+  conversationId,
+  currentUserId,
+  isLatest,
+  isPreview = false,
+  item,
+  onCallPress,
+  onCopyMessage,
+  onEditMessage,
+  onMoreReactions,
+  quickReactions,
+  forwardTargets,
+  onDeleteMessage,
+  onForwardMessage,
+  onOpenProfile,
+  onPreviewImage,
+  onQuickReact,
+  onReact,
+  onReply,
+  onReportMessage,
+  onSaveImage,
+  onScrollToMessage,
+  onSelectMessage,
+  onShowReactionDetails,
+  onUnsendMessage,
+  otherUnread,
+  otherUserId,
+  previousItem,
+  readAt,
+  showAllMessageTimes,
+  tick,
+}) {
   const palette = usePalette();
   const { width: rowWindowWidth } = useWindowDimensions();
   const messagesAreOnDifferentDays = previousItem && !isSameDay(previousItem, item);
   const rowModifiers = [
-    id(item.id),
-    padding({ vertical: 5, leading: 14, trailing: 36 }),
+    id(String(item.id)),
+    padding({ vertical: 5, leading: 14, trailing: 14 }),
     frame({ maxWidth: Infinity }),
-    listRowBackground(palette.background),
-    listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 }),
-    listRowSeparator('hidden'),
   ];
   const messageContent = (
     <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity })]}>
@@ -3244,12 +3751,24 @@ const MessageSwipeRow = React.memo(function MessageSwipeRow({ avatarColor, avata
         isLatest={isLatest}
         item={item}
         onCallPress={onCallPress}
+        onCopyMessage={onCopyMessage}
+        onEditMessage={onEditMessage}
+        onMoreReactions={onMoreReactions}
+        quickReactions={quickReactions}
+        forwardTargets={forwardTargets}
+        onDeleteMessage={onDeleteMessage}
+        onForwardMessage={onForwardMessage}
         onOpenProfile={onOpenProfile}
         onPreviewImage={onPreviewImage}
         onQuickReact={onQuickReact}
+        onReact={onReact}
+        onReply={onReply}
+        onReportMessage={onReportMessage}
+        onSaveImage={onSaveImage}
         onScrollToMessage={onScrollToMessage}
         onSelectMessage={onSelectMessage}
         onShowReactionDetails={onShowReactionDetails}
+        onUnsendMessage={onUnsendMessage}
         otherUnread={otherUnread}
         otherUserId={otherUserId}
         readAt={readAt}
@@ -3259,20 +3778,7 @@ const MessageSwipeRow = React.memo(function MessageSwipeRow({ avatarColor, avata
     </VStack>
   );
 
-  if (item.imageOutbox) return <VStack modifiers={rowModifiers}>{messageContent}</VStack>;
-  return (
-    <SwipeActions modifiers={rowModifiers}>
-      {messageContent}
-      <SwipeActions.Actions edge="trailing" allowsFullSwipe={true}>
-        <Button
-          label="ตอบกลับ"
-          onPress={() => onReply?.(item)}
-          systemImage="arrowshape.turn.up.left.fill"
-          modifiers={[tint(palette.secondary)]}
-        />
-      </SwipeActions.Actions>
-    </SwipeActions>
-  );
+  return <VStack key={item.id} modifiers={rowModifiers}>{messageContent}</VStack>;
 }, (previous, next) => (
   (!(previous.item.imageOutbox || next.item.imageOutbox) || previous.item === next.item)
   && previous.conversationId === next.conversationId
@@ -3281,9 +3787,19 @@ const MessageSwipeRow = React.memo(function MessageSwipeRow({ avatarColor, avata
   && previous.avatarEmoji === next.avatarEmoji
   && previous.avatarUri === next.avatarUri
   && previous.isLatest === next.isLatest
+  && previous.isPreview === next.isPreview
   && previous.item.id === next.item.id
   && previous.item.sender === next.item.sender
+  && previous.item.senderId === next.item.senderId
+  && previous.item.viewMode === next.item.viewMode
+  && previous.item.videoMode === next.item.videoMode
+  && previous.item.pendingSync === next.item.pendingSync
+  && previous.item.sendStatus === next.item.sendStatus
+  && previous.item.unsent === next.item.unsent
+  && previous.item.isDeleted === next.item.isDeleted
   && previous.item.text === next.item.text
+  && previous.item.editedAt === next.item.editedAt
+  && previous.item.isEdited === next.item.isEdited
   && previous.item.mediaUrl === next.item.mediaUrl
   && JSON.stringify(previous.item.mediaUrls || []) === JSON.stringify(next.item.mediaUrls || [])
   && previous.item.mediaType === next.item.mediaType
@@ -3296,13 +3812,24 @@ const MessageSwipeRow = React.memo(function MessageSwipeRow({ avatarColor, avata
   && previous.item.audioDuration === next.item.audioDuration
   && previous.item.forwarded === next.item.forwarded
   && previous.onCallPress === next.onCallPress
+  && previous.onCopyMessage === next.onCopyMessage
+  && previous.onEditMessage === next.onEditMessage
+  && previous.onMoreReactions === next.onMoreReactions
+  && previous.quickReactions === next.quickReactions
+  && previous.forwardTargets === next.forwardTargets
+  && previous.onDeleteMessage === next.onDeleteMessage
+  && previous.onForwardMessage === next.onForwardMessage
   && previous.onQuickReact === next.onQuickReact
+  && previous.onReact === next.onReact
+  && previous.onReply === next.onReply
+  && previous.onReportMessage === next.onReportMessage
+  && previous.onSaveImage === next.onSaveImage
   && previous.onOpenProfile === next.onOpenProfile
   && previous.onPreviewImage === next.onPreviewImage
   && previous.onScrollToMessage === next.onScrollToMessage
   && previous.onSelectMessage === next.onSelectMessage
   && previous.onShowReactionDetails === next.onShowReactionDetails
-  && previous.onReply === next.onReply
+  && previous.onUnsendMessage === next.onUnsendMessage
   && previous.showAllMessageTimes === next.showAllMessageTimes
   && previous.previousItem?.id === next.previousItem?.id
   && previous.tick === next.tick
@@ -3330,6 +3857,7 @@ function ReactionBadge({ count, emojis, onPress, palette }) {
         frame({ minWidth: badgeWidth, height: 22 }),
         background(palette.surface, shapes.capsule()),
         shadow({ color: 'black', opacity: 0.18, radius: 4, x: 0, y: 1 }),
+        ...(onPress ? [onTapGesture(onPress)] : []),
       ]}
     >
       {visibleEmojis.map((emoji, index) => (
@@ -3358,15 +3886,7 @@ function ReactionBadge({ count, emojis, onPress, palette }) {
       ) : null}
     </HStack>
   );
-  if (!onPress) return badge;
-  return (
-    <Button
-      onPress={onPress}
-      modifiers={[buttonStyle('plain')]}
-    >
-      {badge}
-    </Button>
-  );
+  return badge;
 }
 
 function DayDivider({ label }) {
@@ -3559,3 +4079,5 @@ function ChatMeetupBanner({ encryptionPending, isAcceptedByMe, isExpanded, meetu
     </VStack>
   );
 }
+
+

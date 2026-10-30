@@ -109,7 +109,7 @@ export default function DecryptedChatImage({
       accessibilityLabel={isUnavailable ? 'โหลดรูปภาพอีกครั้ง' : accessibilityLabel}
       delayLongPress={220}
       disabled={isUploading}
-      onLongPress={onLongPress}
+      onLongPress={onLongPress ? (e) => onLongPress(e, { imageSize: responsiveSize, mediaUrl: displayUri || mediaUrl }) : undefined}
       onPress={handlePress}
       style={[styles.container, dynamicContainerStyle, style]}
     >

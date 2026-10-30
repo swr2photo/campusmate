@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
@@ -14,10 +14,10 @@ import { motion } from '../../theme';
 // Spots that suit each kind of weather: indoors when it rains, outdoors when
 // it is fine, 24-hour study corners and cafes at night.
 const SUITED = {
-  sunny: ['chill', 'sports', 'running'],
-  cloudy: ['chill', 'running', 'sports', 'cafe'],
-  rainy: ['cafe', 'study', 'gym'],
-  night: ['study', 'cafe'],
+  sunny: ['recreation_and_park', 'sport'],
+  cloudy: ['recreation_and_park', 'sport', 'canteen_and_market'],
+  rainy: ['canteen_and_market', 'coworking_and_study', 'auditorium_and_hall'],
+  night: ['coworking_and_study', 'canteen_and_market'],
 };
 
 const GREETING = {
@@ -35,27 +35,33 @@ export function mascotLookFor(condition, date = new Date()) {
   return { outfit: 'none', pose: 'idle', mood: 'happy' };
 }
 
-function pickSpot(condition, previousId) {
+function pickSpot(condition, previousId, spots = CAMPUS_SPOTS) {
   const kinds = SUITED[condition] || SUITED.sunny;
-  const pool = CAMPUS_SPOTS.filter((spot) => kinds.includes(spot.category) && spot.id !== previousId);
-  return pool[Math.floor(Math.random() * pool.length)] || null;
+  const pool = spots.filter((spot) => kinds.includes(spot.category) && spot.id !== previousId);
+  // Any place on this campus beats none when nothing suits the weather.
+  const fallback = spots.filter((spot) => spot.id !== previousId);
+  const choices = pool.length ? pool : fallback;
+  return choices[Math.floor(Math.random() * choices.length)] || null;
 }
 
 /**
  * The campus mascot, dressed for the live weather, with a speech bubble.
  * Tapping the bubble suggests a popular meetup spot that suits the weather.
+ * `place` and `spots` point it at another campus (the one on the map).
  */
-export default function CampusMascotWidget({ size = 72, showBubble = true, bubbleTone = 'light', onShowSpot, style }) {
-  const { condition, theme } = useCampusWeather();
+export default function CampusMascotWidget({ size = 72, showBubble = true, bubbleTone = 'light', onShowSpot, place = null, spots = CAMPUS_SPOTS, style }) {
+  const { condition, theme } = useCampusWeather(place);
   const reduceMotion = useReducedMotion();
   const look = useMemo(() => mascotLookFor(condition), [condition]);
   const [spot, setSpot] = useState(null);
+  // A suggestion from the previous campus goes when the map switches campus.
+  useEffect(() => { setSpot(null); }, [spots]);
   const pop = useSharedValue(1);
   const bubbleStyle = useAnimatedStyle(() => ({ transform: [{ scale: pop.get() }] }));
 
   const suggest = () => {
     Haptics.selectionAsync().catch(() => {});
-    setSpot((current) => pickSpot(condition, current?.id));
+    setSpot((current) => pickSpot(condition, current?.id, spots));
     if (!reduceMotion) pop.set(withSequence(withTiming(0.92, { duration: 80 }), withSpring(1, motion.spring.bouncy)));
   };
 
@@ -80,7 +86,7 @@ export default function CampusMascotWidget({ size = 72, showBubble = true, bubbl
             </View>
           </Pressable>
           {spot ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={`ดู ${spot.name} บนแผนที่ ม.อ.`} hitSlop={6}
+            <Pressable accessibilityRole="button" accessibilityLabel={`ดู ${spot.name} บนแผนที่`} hitSlop={6}
               onPress={() => (onShowSpot ? onShowSpot(spot) : router.push({ pathname: '/campus-map', params: { spot: spot.id } }))} style={styles.mapLink}>
               <FeatureIcon name="map.fill" size={13} color={dark ? '#FFFFFF' : theme.accent} />
               <Text style={[styles.mapLinkText, { color: dark ? '#FFFFFF' : theme.accent }]}>ดูบนแผนที่</Text>

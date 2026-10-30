@@ -1037,13 +1037,22 @@ async fn one_active_session_and_explicit_consent(pool: PgPool) {
         (status, reason(&body)),
         (StatusCode::BAD_REQUEST, "CONSENT_REQUIRED")
     );
-    assert_eq!(start(&h, &token).await.0, StatusCode::OK);
+    let previous_id = start_id(&h, &token).await;
     let (status, body) = start(&h, &token).await;
-    assert_eq!(
-        (status, reason(&body)),
-        (StatusCode::CONFLICT, "VERIFICATION_IN_PROGRESS")
-    );
-    assert_eq!(h.provider.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["verificationId"].as_str(), Some(previous_id.as_str()));
+    let previous: (String, Option<String>) = sqlx::query_as(
+        "SELECT state::text,failure_code FROM face_verification_attempts WHERE id=$1",
+    )
+    .bind(uuid::Uuid::parse_str(&previous_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(previous, ("EXPIRED".into(), Some("SUPERSEDED".into())));
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM face_verification_attempts WHERE user_id='alice' AND state IN ('CREATING','CREATED','IN_PROGRESS','PROCESSING')")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(active, 1);
+    assert_eq!(h.provider.creates.load(Ordering::SeqCst), 2);
 }
 
 #[sqlx::test(migrations = "./migrations")]

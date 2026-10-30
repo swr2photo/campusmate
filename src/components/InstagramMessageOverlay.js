@@ -6,11 +6,11 @@ import { ChatVideoCover } from './ChatVideoBubble';
 import ChatProtectedImageBubble from './ChatProtectedImageBubble';
 import TrackShareCard from './TrackShareCard';
 import TrackPreviewButton from './TrackPreviewButton';
-import { chatImageSize, chatTrackWidth, isGifMessage } from '../utils/chatMediaLayout';
+import { chatImageSize, chatTrackWidth, isGifMessage, isChatMediaPlaceholder } from '../utils/chatMediaLayout';
 import { useDecryptedMedia } from '../hooks/useDecryptedMedia';
 import { getDecryptedMediaUri, getSyncCachedMediaUri } from '../services/chatMediaService';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, FlatList, Image, Modal, Platform, ScrollView, Share, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, FlatList, Image, Modal, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Reanimated, {
   Easing as ReanimatedEasing,
   cancelAnimation,
@@ -25,7 +25,9 @@ import { project, rubberband } from '../utils/motion';
 import { scheduleIdleTask } from '../utils/scheduleIdleTask';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
+import { SymbolView } from 'expo-symbols';
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import FeatureIcon from './FeatureIcon';
 import { EMOJI_CATEGORIES } from '../data/iosEmojiCategories';
 import { useRemoteImage } from '../utils/useRemoteImage';
@@ -88,8 +90,8 @@ function formatTime(item) {
 }
 
 function MenuRow({ destructive = false, icon, isDark = false, label, onPress, trailing }) {
-  const iconColor = destructive ? '#FF5A5F' : (isDark ? '#FFFFFF' : '#25272B');
-  const trailingColor = isDark ? 'rgba(255,255,255,0.42)' : 'rgba(16,32,58,0.38)';
+  const iconColor = destructive ? '#FF3B30' : (isDark ? '#FFFFFF' : '#1C1C1E');
+  const trailingColor = isDark ? 'rgba(255,255,255,0.40)' : 'rgba(0,0,0,0.30)';
   return (
     <Pressable
       accessibilityLabel={label}
@@ -101,7 +103,17 @@ function MenuRow({ destructive = false, icon, isDark = false, label, onPress, tr
       ]}
     >
       <View style={styles.menuRowCopy}>
-        <FeatureIcon color={iconColor} name={icon} size={18} />
+        {Platform.OS === 'ios' ? (
+          <SymbolView
+            name={icon}
+            size={18}
+            style={{ width: 18, height: 18 }}
+            tintColor={iconColor}
+            fallback={<FeatureIcon color={iconColor} name={icon} size={18} />}
+          />
+        ) : (
+          <FeatureIcon color={iconColor} name={icon} size={18} />
+        )}
         <Text
           numberOfLines={1}
           style={[
@@ -112,7 +124,36 @@ function MenuRow({ destructive = false, icon, isDark = false, label, onPress, tr
           {label}
         </Text>
       </View>
-      {trailing ? <FeatureIcon color={trailingColor} name="chevron.right" size={12} /> : null}
+      {trailing ? (
+        Platform.OS === 'ios' ? (
+          <SymbolView name="chevron.right" size={13} style={{ width: 13, height: 13 }} tintColor={trailingColor} />
+        ) : (
+          <FeatureIcon color={trailingColor} name="chevron.right" size={12} />
+        )
+      ) : null}
+    </Pressable>
+  );
+}
+
+function QuickAction({ icon, isDark = false, label, onPress }) {
+  const color = isDark ? '#FFFFFF' : '#1C1C1E';
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.quickAction,
+        isDark ? styles.quickActionDark : styles.quickActionLight,
+        pressed && (isDark ? styles.menuRowPressedDark : styles.menuRowPressedLight),
+      ]}
+    >
+      {Platform.OS === 'ios' ? (
+        <SymbolView name={icon} size={20} style={{ width: 20, height: 20 }} tintColor={color} fallback={<FeatureIcon color={color} name={icon} size={20} />} />
+      ) : (
+        <FeatureIcon color={color} name={icon} size={20} />
+      )}
+      <Text numberOfLines={1} style={[styles.quickActionLabel, isDark ? styles.menuLabelDark : styles.menuLabelLight]}>{label}</Text>
     </Pressable>
   );
 }
@@ -156,27 +197,25 @@ function ForwardAvatar({ conversation, fallbackColor }) {
   );
 }
 
-function GlassSurface({ children, intensity = 72, isDark = false, style }) {
+function GlassSurface({ children, intensity = 85, isDark = false, style }) {
   const glass = useLiquidGlass();
   const glassTint = useSheetGlassTint();
   const surfaceStyle = [
     styles.glassSurface,
-    isDark ? styles.glassSurfaceDark : styles.glassSurfaceLight,
     style,
   ];
   if (glass) {
-    // iOS 26: real Liquid Glass for the reaction bar and menus (system context
-    // menus use the same material). Corner radii follow the caller's style.
     const flat = StyleSheet.flatten(style) || {};
+    const radius = flat.borderRadius ?? 22;
     return (
       <View style={[...surfaceStyle, styles.glassSurfaceClear]}>
         <GlassBackground
           style={{
-            borderRadius: flat.borderRadius,
-            borderTopLeftRadius: flat.borderTopLeftRadius,
-            borderTopRightRadius: flat.borderTopRightRadius,
-            borderBottomLeftRadius: flat.borderBottomLeftRadius,
-            borderBottomRightRadius: flat.borderBottomRightRadius,
+            borderRadius: radius,
+            borderTopLeftRadius: flat.borderTopLeftRadius ?? radius,
+            borderTopRightRadius: flat.borderTopRightRadius ?? radius,
+            borderBottomLeftRadius: flat.borderBottomLeftRadius ?? radius,
+            borderBottomRightRadius: flat.borderBottomRightRadius ?? radius,
           }}
           tintColor={glassTint}
         />
@@ -291,7 +330,7 @@ const EmojiCell = React.memo(function EmojiCell({ emoji, onPress }) {
   );
 });
 
-function EmojiReactionPickerSheet({
+export function EmojiReactionPickerSheet({
   accent,
   initialEditingSlot = null,
   isDark = false,
@@ -1186,7 +1225,17 @@ const ReactionPlusButton = React.memo(function ReactionPlusButton({
       ]}
     >
       <Animated.View style={{ transform: [{ scale: enterScale }, { scale: pressScale }] }}>
-        <FeatureIcon color={isDark ? 'rgba(255,255,255,0.82)' : '#25272B'} name="plus" size={16} />
+        {Platform.OS === 'ios' ? (
+          <SymbolView
+            name="face.smiling"
+            size={20}
+            style={{ width: 20, height: 20 }}
+            tintColor={isDark ? 'rgba(255,255,255,0.85)' : '#25272B'}
+            fallback={<FeatureIcon color={isDark ? 'rgba(255,255,255,0.85)' : '#25272B'} name="face.smiling" size={20} />}
+          />
+        ) : (
+          <FeatureIcon color={isDark ? 'rgba(255,255,255,0.85)' : '#25272B'} name="face.smiling" size={20} />
+        )}
       </Animated.View>
     </Pressable>
   );
@@ -1200,6 +1249,7 @@ export default function InstagramMessageOverlay({
   item,
   onClose,
   onDelete,
+  onEdit,
   onForward,
   onReact,
   onReply,
@@ -1290,7 +1340,8 @@ export default function InstagramMessageOverlay({
       textStr !== '[GIF]' &&
       textStr.toUpperCase() !== '[GIF]'
     );
-    if (layoutObj && layoutObj.width > 0 && layoutObj.height > 0 && !hasCap) {
+    const maxImgWidth = Math.min(screenWidth * 0.75, 260);
+    if (layoutObj && layoutObj.width > 0 && layoutObj.height > 0 && !hasCap && layoutObj.width <= maxImgWidth) {
       return { width: layoutObj.width, height: layoutObj.height };
     }
     return getChatImageBubbleSize(null);
@@ -1328,7 +1379,8 @@ export default function InstagramMessageOverlay({
       textStr !== '[GIF]' &&
       textStr.toUpperCase() !== '[GIF]'
     );
-    if (layoutObj && layoutObj.width > 0 && layoutObj.height > 0 && !hasCap) {
+    const maxImgWidth = Math.min(screenWidth * 0.75, 260);
+    if (layoutObj && layoutObj.width > 0 && layoutObj.height > 0 && !hasCap && layoutObj.width <= maxImgWidth) {
       setImageBubbleSize({ width: layoutObj.width, height: layoutObj.height });
       return;
     }
@@ -1355,7 +1407,7 @@ export default function InstagramMessageOverlay({
   const hasLayout = Boolean(layout && typeof layout.y === 'number' && layout.width > 0);
   const emojiReactionPanelHeight = Math.min(540, Math.max(420, screenHeight * 0.62));
   const panelHeight = panel === 'actions'
-    ? (mine ? 340 : 292)
+    ? (mine ? 350 : 340)
     : panel === 'reactions'
       ? emojiReactionPanelHeight
       : 250;
@@ -1377,23 +1429,51 @@ export default function InstagramMessageOverlay({
   );
 
   const protectedSize = chatImageSize(screenWidth);
-  const effectiveImageWidth = isProtectedImage ? protectedSize.width : (hasLayout && !hasCaptionText && layout.width > 0)
-    ? layout.width
-    : (item?.imageSize?.width || imageBubbleSize.width);
+  const maxPossibleImageWidth = Math.min(screenWidth * 0.75, 260);
 
-  const effectiveImageHeight = isProtectedImage ? protectedSize.height : (hasLayout && !hasCaptionText && layout.height > 0)
-    ? layout.height
-    : (item?.imageSize?.height || imageBubbleSize.height);
+  const effectiveImageWidth = isProtectedImage
+    ? protectedSize.width
+    : (item?.imageSize?.width && item?.imageSize?.height)
+      ? item.imageSize.width
+      : (hasLayout && !hasCaptionText && layout.width > 0 && layout.width <= maxPossibleImageWidth)
+        ? layout.width
+        : (imageBubbleSize.width || chatImageSize(screenWidth).width);
 
-  const fallbackHeight = isTrack ? 84 : item.mediaType === 'video' ? (hasCaptionText ? 266 : 220) : isImage
-    ? (hasCaptionText ? effectiveImageHeight + 46 : effectiveImageHeight)
-    : isAudio
-      ? 70
-      : 44;
-  const bubbleHeight = isProtectedImage ? fallbackHeight : hasLayout ? layout.height : fallbackHeight;
-  const resolvedBubbleWidth = isTrack ? Math.min(chatTrackWidth(screenWidth), hasLayout ? layout.width : screenWidth - 48) : item.mediaType === 'video' ? 250 : isImage
-    ? (hasCaptionText ? Math.max(effectiveImageWidth, 220) : effectiveImageWidth)
-    : (hasLayout ? Math.ceil(layout.width) + 2 : Math.min(260, screenWidth - 48));
+  const effectiveImageHeight = isProtectedImage
+    ? protectedSize.height
+    : (item?.imageSize?.width && item?.imageSize?.height)
+      ? item.imageSize.height
+      : (hasLayout && !hasCaptionText && layout.height > 0 && layout.width <= maxPossibleImageWidth)
+        ? layout.height
+        : (imageBubbleSize.height || chatImageSize(screenWidth).height);
+
+  const fallbackHeight = isTrack
+    ? 84
+    : item.mediaType === 'video'
+      ? (hasCaptionText ? 266 : 220)
+      : isImage
+        ? (hasCaptionText ? effectiveImageHeight + 46 : effectiveImageHeight)
+        : isAudio
+          ? 70
+          : 44;
+  const bubbleHeight = isProtectedImage
+    ? fallbackHeight
+    : (isImage && !hasCaptionText)
+      ? effectiveImageHeight
+      : hasLayout
+        ? layout.height
+        : fallbackHeight;
+
+  const isTextMessage = !isImage && !isTrack && !isAudio && item.mediaType !== 'call' && item.mediaType !== 'video';
+  const resolvedBubbleWidth = isTrack
+    ? Math.min(chatTrackWidth(screenWidth), hasLayout ? layout.width : screenWidth - 48)
+    : item.mediaType === 'video'
+      ? 250
+      : isImage
+        ? (hasCaptionText ? Math.max(effectiveImageWidth, 220) : effectiveImageWidth)
+        : hasLayout
+          ? Math.ceil(layout.width) + 2
+          : Math.min(260, screenWidth - 48);
   const bubbleWidth = resolvedBubbleWidth;
 
   const REACTION_PILL_HEIGHT = 46;
@@ -1402,7 +1482,25 @@ export default function InstagramMessageOverlay({
   const CARD_WIDTH = panel === 'reactions'
     ? Math.min(320, screenWidth - 24)
     : (panel === 'actions' ? 252 : 270);
-  const estimatedMenuHeight = 310;
+  const EDIT_WINDOW_MS = 5 * 60 * 1000;
+  const messageDate = toDate(item?.createdAt || item?.time);
+  const isWithinEditWindow = messageDate ? (Date.now() - messageDate.getTime() <= EDIT_WINDOW_MS) : false;
+  const isTextTypeMessage = Boolean(
+    item?.text &&
+    !isImage &&
+    !isTrack &&
+    !isAudio &&
+    item?.mediaType !== 'call' &&
+    item?.mediaType !== 'video' &&
+    !isChatMediaPlaceholder(item?.text) &&
+    item?.text !== '[รูปภาพ]' &&
+    item?.text !== '[ข้อความเสียง]' &&
+    !item?.text.startsWith('[รูปภาพ ')
+  );
+  const canEdit = Boolean(mine && isWithinEditWindow && isTextTypeMessage);
+  const canExportImage = isImage && item.viewMode !== 'once' && item.viewMode !== 'replay';
+  const canForwardMessage = item.mediaType !== 'video' && item.viewMode !== 'once' && item.viewMode !== 'replay';
+  const estimatedMenuHeight = isImage ? 360 : (canEdit ? 330 : 280);
 
   const startY = hasLayout ? layout.y : Math.max(90, screenHeight * 0.3);
 
@@ -1463,6 +1561,9 @@ export default function InstagramMessageOverlay({
   };
 
   const chooseReaction = (emoji) => {
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (_) {}
     void recordReactionUsage(emoji);
     animateClose(() => onReact?.(item, emoji));
   };
@@ -1550,12 +1651,6 @@ export default function InstagramMessageOverlay({
     });
     animateClose(onClose);
   };
-  const shareMessage = () => {
-    animateClose(async () => {
-      onClose?.();
-      await Share.share({ message: item.text || '' });
-    });
-  };
 
   return (
     <Modal
@@ -1570,8 +1665,10 @@ export default function InstagramMessageOverlay({
       <GestureHandlerRootView style={styles.modalRoot}>
         {/* Root-sized backdrop never moves with the focused message/menu. */}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: fadeAnim }]}>
-          {backdropBlur ? <BlurView intensity={isDark ? 92 : 82} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} /> : null}
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: backdropBlur ? (isDark ? 'rgba(7,9,12,0.35)' : 'rgba(0,0,0,0.18)') : (isDark ? 'rgba(7,9,12,0.90)' : 'rgba(235,238,244,0.94)') }]} />
+          {Platform.OS === 'ios' ? (
+            <BlurView intensity={isDark ? 65 : 55} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
+          ) : null}
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.16)' }]} />
         </Animated.View>
         <Pressable
           accessibilityLabel="ปิดเมนูข้อความ"
@@ -1653,7 +1750,11 @@ export default function InstagramMessageOverlay({
               isAudio && styles.audioBubbleWrapper,
               isMultiImage && { backgroundColor: 'transparent', borderWidth: 0, padding: 0 },
               isTrack && { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0, paddingVertical: 0, overflow: 'visible' },
-              bubbleWidth ? { width: bubbleWidth } : null,
+              (isImage && !hasCaptionText)
+                ? { width: effectiveImageWidth, height: effectiveImageHeight }
+                : (isTextMessage
+                  ? { maxWidth: 300 }
+                  : (bubbleWidth ? { width: bubbleWidth } : null)),
               {
                 position: 'absolute',
                 top: bubbleTargetY,
@@ -1795,30 +1896,40 @@ export default function InstagramMessageOverlay({
                     nestedScrollEnabled
                     showsVerticalScrollIndicator={false}
                   >
-                    <Text style={[styles.timestamp, isDark ? styles.timestampDark : styles.timestampLight]}>{formatTime(item)}</Text>
-                    <MenuRow isDark={isDark} icon="arrowshape.turn.up.left" label="ตอบกลับ" onPress={() => animateClose(() => onReply?.(item))} />
-                    {isImage && item.viewMode !== 'once' && item.viewMode !== 'replay' ? (
-                      <MenuRow isDark={isDark} icon="arrow.down.to.line" label="บันทึกรูปภาพ" onPress={saveImage} />
+                    {/* Reply and the two most used actions as big buttons, apart from the list. */}
+                    <View style={styles.quickActions}>
+                      <QuickAction icon="arrowshape.turn.up.left" isDark={isDark} label="ตอบกลับ" onPress={() => animateClose(() => onReply?.(item))} />
+                      {hasCaptionText && !isImage ? (
+                        <QuickAction icon="doc.on.doc" isDark={isDark} label="คัดลอก" onPress={copyMessage} />
+                      ) : canExportImage ? (
+                        <QuickAction icon="arrow.down.to.line" isDark={isDark} label="บันทึก" onPress={saveImage} />
+                      ) : null}
+                      {canForwardMessage ? (
+                        <QuickAction icon="paperplane" isDark={isDark} label="ส่งต่อ" onPress={() => setPanel('forward')} />
+                      ) : null}
+                    </View>
+                    <View style={[styles.menuDivider, !isDark && styles.menuDividerLight]} />
+                    {canEdit ? (
+                      <MenuRow isDark={isDark} icon="pencil" label="แก้ไข" onPress={() => animateClose(() => onEdit?.(item))} />
                     ) : null}
-                    {isImage && item.viewMode !== 'once' && item.viewMode !== 'replay' ? (
+                    {hasCaptionText && isImage ? (
+                      <MenuRow isDark={isDark} icon="doc.on.doc" label="คัดลอกคำบรรยาย" onPress={copyMessage} />
+                    ) : null}
+                    {canExportImage ? (
                       <MenuRow isDark={isDark} icon="doc.on.doc" label="คัดลอกรูปภาพ" onPress={copyImage} />
                     ) : null}
-                    {hasCaptionText ? (
-                      <MenuRow isDark={isDark} icon="text.bubble" label={isImage ? "คัดลอกคำบรรยาย" : "คัดลอกข้อความ"} onPress={copyMessage} />
-                    ) : null}
-                    {item.mediaType !== 'video' && item.viewMode !== 'once' && item.viewMode !== 'replay' && <MenuRow isDark={isDark} icon="paperplane" label="ส่งต่อ" onPress={() => setPanel('forward')} trailing />}
-                    <MenuRow isDark={isDark} icon="trash" label="ลบสำหรับคุณ" onPress={() => animateClose(() => onDelete?.(item))} />
+                    {canEdit || (hasCaptionText && isImage) || canExportImage ? <View style={[styles.menuDivider, !isDark && styles.menuDividerLight]} /> : null}
+                    <MenuRow isDark={isDark} destructive icon="trash" label="ลบสำหรับคุณ" onPress={() => animateClose(() => onDelete?.(item))} />
                     {mine ? <MenuRow isDark={isDark} destructive icon="arrow.uturn.backward.circle" label="ยกเลิกการส่ง" onPress={() => animateClose(() => onUnsend?.(item))} /> : null}
                     {!mine && onReport ? (
                       <MenuRow
                         isDark={isDark}
                         destructive
-                        icon="exclamationmark.bubble"
+                        icon="flag"
                         label={isImage ? 'รายงานรูปภาพนี้' : isAudio ? 'รายงานข้อความเสียงนี้' : 'รายงานข้อความนี้'}
                         onPress={() => animateClose(() => onReport?.(item))}
                       />
                     ) : null}
-                    <MenuRow isDark={isDark} icon="ellipsis" label="เพิ่มเติม" onPress={() => setPanel('more')} trailing />
                   </ScrollView>
                 </GlassSurface>
               ) : null}
@@ -1883,16 +1994,6 @@ export default function InstagramMessageOverlay({
                     <FeatureIcon color={isDark ? '#FFFFFF' : '#25272B'} name="chevron.left" size={14} />
                   </Pressable>
                 </View>
-                {isImage && item.viewMode !== 'once' && item.viewMode !== 'replay' ? (
-                  <MenuRow isDark={isDark} icon="arrow.down.to.line" label="บันทึกรูปภาพ" onPress={saveImage} />
-                ) : null}
-                {isImage && item.viewMode !== 'once' && item.viewMode !== 'replay' ? (
-                  <MenuRow isDark={isDark} icon="doc.on.doc" label="คัดลอกรูปภาพ" onPress={copyImage} />
-                ) : null}
-                {hasCaptionText ? (
-                  <MenuRow isDark={isDark} icon="text.bubble" label={isImage ? "คัดลอกคำบรรยาย" : "คัดลอกข้อความ"} onPress={copyMessage} />
-                ) : null}
-                <MenuRow isDark={isDark} icon="square.and.arrow.up" label="แชร์ไปยังแอปอื่น" onPress={shareMessage} />
               </GlassSurface>
             ) : null}
           </Animated.View>
@@ -1946,36 +2047,39 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   glassSurfaceIOSDark: {
-    backgroundColor: 'rgba(20,24,31,0.94)',
-    borderColor: 'rgba(255,255,255,0.30)',
+    backgroundColor: 'rgba(32,36,46,0.65)',
+    borderColor: 'rgba(255,255,255,0.22)',
     borderWidth: 1,
   },
   glassSurfaceClear: { backgroundColor: 'transparent', borderColor: 'transparent' },
   glassSurfaceIOSLight: {
-    backgroundColor: 'rgba(255,255,255,0.90)',
+    backgroundColor: 'rgba(255,255,255,0.78)',
     borderColor: 'rgba(0,0,0,0.08)',
     borderWidth: 1,
   },
   actionCard: {
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    shadowOffset: { height: 12, width: 0 },
-    shadowRadius: 22,
+    borderRadius: 22,
+    borderWidth: 1,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    shadowColor: '#000000',
+    shadowOffset: { height: 16, width: 0 },
+    shadowOpacity: 0.45,
+    shadowRadius: 28,
     width: '100%',
   },
   actionCardDark: {
-    backgroundColor: 'rgba(28,32,40,0.94)',
-    borderColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: 'rgba(32,36,46,0.75)',
+    borderColor: 'rgba(255,255,255,0.20)',
     shadowColor: '#000000',
-    shadowOpacity: 0.38,
+    shadowOpacity: 0.45,
   },
   actionCardLight: {
-    backgroundColor: 'rgba(255,255,255,0.98)',
-    borderColor: 'rgba(16,32,58,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.84)',
+    borderColor: 'rgba(0,0,0,0.08)',
     shadowColor: '#25272B',
-    shadowOpacity: 0.15,
+    shadowOpacity: 0.16,
   },
   animatedGroup: { gap: 9, maxWidth: 320, width: '100%' },
   backdrop: { flex: 1 },
@@ -2045,16 +2149,33 @@ const styles = StyleSheet.create({
     shadowColor: '#25272B',
     shadowOpacity: 0.15,
   },
-  menuLabel: { flexShrink: 1, fontSize: 14.5, fontWeight: '500' },
+  menuDivider: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 8,
+    marginVertical: 4,
+  },
+  menuDividerLight: {
+    backgroundColor: 'rgba(0, 0, 0, 0.08)',
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 8,
+    marginVertical: 4,
+  },
+  menuLabel: { flexShrink: 1, fontSize: 15.5, fontWeight: '400', letterSpacing: -0.2 },
   menuLabelDark: { color: '#FFFFFF' },
-  menuLabelLight: { color: '#25272B' },
-  menuRow: { alignItems: 'center', borderRadius: 11, flexDirection: 'row', justifyContent: 'space-between', minHeight: 43, paddingHorizontal: 6 },
-  menuRowCopy: { alignItems: 'center', flexDirection: 'row', flexShrink: 1, gap: 13 },
-  menuRowPressedDark: { backgroundColor: 'rgba(255,255,255,0.09)' },
-  menuRowPressedLight: { backgroundColor: 'rgba(16,32,58,0.06)' },
+  menuLabelLight: { color: '#1C1C1E' },
+  menuRow: { alignItems: 'center', borderRadius: 12, flexDirection: 'row', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: 10 },
+  quickActions: { flexDirection: 'row', gap: 6, paddingBottom: 2 },
+  quickAction: { alignItems: 'center', borderRadius: 14, flex: 1, gap: 4, justifyContent: 'center', minHeight: 60, paddingHorizontal: 4, paddingVertical: 8 },
+  quickActionDark: { backgroundColor: 'rgba(255,255,255,0.08)' },
+  quickActionLight: { backgroundColor: 'rgba(0,0,0,0.04)' },
+  quickActionLabel: { fontSize: 12, fontWeight: '700' },
+  menuRowCopy: { alignItems: 'center', flexDirection: 'row', flexShrink: 1, gap: 12 },
+  menuRowPressedDark: { backgroundColor: 'rgba(255,255,255,0.12)' },
+  menuRowPressedLight: { backgroundColor: 'rgba(0,0,0,0.06)' },
   messageBubble: {
     borderRadius: 16,
-    maxWidth: 280,
+    maxWidth: 320,
     paddingHorizontal: 12,
     paddingVertical: 7,
     shadowOffset: { height: 6, width: 0 },
@@ -2110,43 +2231,46 @@ const styles = StyleSheet.create({
   },
   messageText: {
     color: '#FFFFFF',
-    fontSize: 13.5,
+    fontSize: Platform.OS === 'ios' ? 15 : 13.5,
     fontWeight: '400',
     includeFontPadding: false,
-    lineHeight: Platform.OS === 'android' ? 19 : undefined,
+    lineHeight: Platform.OS === 'ios' ? 20 : (Platform.OS === 'android' ? 19 : undefined),
   },
   messageTextLight: { color: '#25272B' },
   myBubble: { borderBottomRightRadius: 4 },
   panelHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
   panelTitle: { fontSize: 15, fontWeight: '700' },
-  reactionButton: { alignItems: 'center', borderRadius: 19, height: 38, justifyContent: 'center', width: 38 },
+  reactionButton: { alignItems: 'center', borderRadius: 20, height: 40, justifyContent: 'center', width: 40 },
   reactionButtonSelectedDark: { backgroundColor: 'rgba(255,255,255,0.22)', borderColor: 'rgba(255,255,255,0.88)', borderWidth: 1 },
   reactionButtonSelectedLight: { backgroundColor: 'rgba(16,32,58,0.08)', borderColor: 'rgba(16,32,58,0.45)', borderWidth: 1 },
   reactionButtonPressedDark: { backgroundColor: 'rgba(255,255,255,0.15)', transform: [{ scale: 1.14 }] },
   reactionButtonPressedLight: { backgroundColor: 'rgba(16,32,58,0.08)', transform: [{ scale: 1.14 }] },
-  reactionEmoji: { fontSize: 22, includeFontPadding: false, textAlign: 'center' },
+  reactionEmoji: { fontSize: 26, includeFontPadding: false, textAlign: 'center' },
   reactionPill: {
     alignItems: 'center',
     alignSelf: 'center',
-    borderRadius: 27,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 30,
+    borderWidth: 1,
     flexDirection: 'row',
-    paddingHorizontal: 5,
-    paddingVertical: 4,
-    shadowOffset: { height: 8, width: 0 },
-    shadowRadius: 16,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    shadowColor: '#000000',
+    shadowOffset: { height: 10, width: 0 },
+    shadowOpacity: 0.42,
+    shadowRadius: 20,
   },
   reactionPillDark: {
-    backgroundColor: 'rgba(28,32,40,0.92)',
-    borderColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: 'rgba(34,38,48,0.72)',
+    borderColor: 'rgba(255,255,255,0.22)',
     shadowColor: '#000000',
-    shadowOpacity: 0.34,
+    shadowOpacity: 0.42,
   },
   reactionPillLight: {
-    backgroundColor: 'rgba(255,255,255,0.98)',
-    borderColor: 'rgba(16,32,58,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.82)',
+    borderColor: 'rgba(0,0,0,0.08)',
     shadowColor: '#25272B',
-    shadowOpacity: 0.12,
+    shadowOpacity: 0.15,
   },
   replyQuote: { backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 10, marginBottom: 6, paddingHorizontal: 9, paddingVertical: 6 },
   replyQuoteLight: { backgroundColor: 'rgba(16,32,58,0.08)' },

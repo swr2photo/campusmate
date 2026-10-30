@@ -29,7 +29,8 @@ import {
   getRunningPace,
   sanitizeActivityDetails,
 } from '../data/activityCategories';
-import { FACULTIES } from '../data/faculties';
+import { educationFaculties, canonicalEducationFaculty } from '../data/education';
+import { useEducationCatalog } from '../hooks/useEducationCatalog';
 import { useResponsiveSize } from '../hooks/useResponsiveSize';
 import { compressProfileImage, MAX_PROFILE_IMAGE_SIZE_MB, validateImageSize } from '../utils/compressImage';
 import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
@@ -52,6 +53,7 @@ import {
   GENDERS,
   getProfileValidationError,
 } from './ProfileScreen';
+import { canonicalGender } from '../data/genders';
 
 // First-run profile wizard: four short steps, one idea each. Only what
 // matching needs is required; music is optional and can be skipped.
@@ -63,7 +65,6 @@ const ALL_STEPS = [
 ];
 
 const PHOTO_SLOTS = 6;
-const FACULTY_OPTIONS = FACULTIES.map((faculty) => ({ label: faculty, value: faculty }));
 const YEAR_OPTIONS = ACADEMIC_YEARS.map((year) => ({ label: year, value: year }));
 const DEFAULT_AGE = '20';
 const DEFAULT_GENDER = 'unspecified';
@@ -132,6 +133,8 @@ export default function ProfileSetupScreen({ onComplete }) {
   const { profile } = useAppProfile();
   const { markFaceVerified } = useAppActions();
   const { user } = useAuth();
+  const { catalog: educationCatalog } = useEducationCatalog(user?.id || profile?.id);
+  const FACULTY_OPTIONS = educationFaculties({ ...profile, email: user?.email || profile?.email }, undefined, educationCatalog).map(value => ({ label: value, value }));
 
   // The route only mounts this once a profile exists, so the draft is seeded
   // once and never overwritten by later profile updates (e.g. the avatar save).
@@ -146,8 +149,8 @@ export default function ProfileSetupScreen({ onComplete }) {
   );
   const academicProfile = useMemo(() => getStudentAcademicProfile(initialProfile), [initialProfile]);
   const studentId = academicProfile.studentId || initialProfile.studentId || '';
-  const derivedFaculty = studentId ? getFacultyFromStudentId(studentId) : '';
-  const derivedYear = studentId ? getAcademicYearFromStudentId(studentId) : '';
+  const derivedFaculty = studentId ? canonicalEducationFaculty(initialProfile, getFacultyFromStudentId(studentId, initialProfile.campusEmail || initialProfile.email)) : '';
+  const derivedYear = studentId ? getAcademicYearFromStudentId(studentId, undefined, initialProfile.campusEmail || initialProfile.email) : '';
 
   const [stepIndex, setStepIndex] = useState(0);
   const [direction, setDirection] = useState(1);
@@ -155,7 +158,7 @@ export default function ProfileSetupScreen({ onComplete }) {
   const [faculty, setFaculty] = useState(derivedFaculty || initialProfile.faculty || academicProfile.faculty || '');
   const [year, setYear] = useState(derivedYear || initialProfile.year || academicProfile.year || '');
   const [age, setAge] = useState(initialProfile.age ? String(initialProfile.age) : DEFAULT_AGE);
-  const [gender, setGender] = useState(initialProfile.gender || DEFAULT_GENDER);
+  const [gender, setGender] = useState(canonicalGender(initialProfile.gender) || DEFAULT_GENDER);
   const [avatarUri, setAvatarUri] = useState(initialProfile.avatarUri || null);
   const [gallery, setGallery] = useState(() => (
     Array.isArray(initialProfile.gallery) ? initialProfile.gallery.filter((uri) => typeof uri === 'string' && uri) : []
@@ -393,7 +396,7 @@ export default function ProfileSetupScreen({ onComplete }) {
           {derivedFaculty ? (
             <AndroidReadOnlyRow helper="ตั้งให้อัตโนมัติจากรหัสนักศึกษา" icon="building.columns.fill" label="คณะ" value={faculty} />
           ) : (
-            <AndroidSelectionRow icon="building.columns.fill" label="คณะ" onSelect={setFaculty} options={FACULTY_OPTIONS} placeholder="เลือกคณะ" required value={faculty} />
+            FACULTY_OPTIONS.length ? <AndroidSelectionRow icon="building.columns.fill" label="คณะ" onSelect={setFaculty} options={FACULTY_OPTIONS} placeholder="เลือกคณะ" required value={faculty} /> : <TextInput accessibilityLabel="คณะ / สำนักวิชา" maxLength={120} onChangeText={setFaculty} placeholder="ระบุคณะตามมหาวิทยาลัยของคุณ" style={styles.nameInput} value={faculty} />
           )}
           {derivedYear ? (
             <AndroidReadOnlyRow helper="ตั้งให้อัตโนมัติจากรหัสนักศึกษา" icon="graduationcap.fill" label="ชั้นปี" value={year} />

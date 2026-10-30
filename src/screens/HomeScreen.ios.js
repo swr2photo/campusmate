@@ -19,7 +19,6 @@ import {
   MATCHING_DEFAULT_AGE_MAX,
   MATCHING_GENDER_OPTIONS,
   MATCHING_MORE_ACTIVITY_OPTIONS,
-  MATCHING_MORE_GENDER_OPTIONS,
   MATCHING_PACE_OPTIONS,
   MATCHING_PRIMARY_ACTIVITY_OPTIONS,
   MATCHING_PRIMARY_GENDER_OPTIONS,
@@ -744,17 +743,6 @@ export default function HomeScreen() {
               </Section>
               <Section header={<Text>เพศ</Text>}>
                 {MATCHING_PRIMARY_GENDER_OPTIONS.map(({ icon, label, value }) => (
-                  <Toggle
-                    isOn={!!genders[value]}
-                    key={value}
-                    label={label}
-                    onIsOnChange={() => setGenders((current) => toggleMatchingOption(MATCHING_GENDER_OPTIONS, current, value))}
-                    systemImage={icon}
-                  />
-                ))}
-              </Section>
-              <Section header={<Text>เพศเพิ่มเติม</Text>}>
-                {MATCHING_MORE_GENDER_OPTIONS.map(({ icon, label, value }) => (
                   <Toggle
                     isOn={!!genders[value]}
                     key={value}

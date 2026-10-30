@@ -1,4 +1,20 @@
 /* shadcn/ui Design System for CampusMate Admin Console */
+.admin-mfa-dialog { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid #e2e8f0; border-radius: 24px; color: #0f172a; background: #fff; box-shadow: 0 24px 80px #0f172a30; overflow-y: auto; }
+.admin-mfa-dialog::backdrop { background: #0f172a66; backdrop-filter: blur(6px); }
+.admin-mfa-content { padding: 28px; }
+.admin-mfa-content h2 { margin: 16px 0 8px; font-size: 24px; }
+.admin-mfa-content p { line-height: 1.65; }
+.admin-mfa-mark { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; background: #eff6ff; color: #1d4ed8; }
+.admin-mfa-account { overflow-wrap: anywhere; font-weight: 600; }
+.admin-mfa-primary { width: 100%; min-height: 48px; margin: 8px 0; }
+.admin-mfa-waiting { padding: 12px; background: #eff6ff; border-radius: 12px; color: #1e40af; font-size: 14px; }
+.admin-mfa-recovery { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+.admin-mfa-recovery summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 8px 0; font-size: 14px; font-weight: 600; }
+.admin-mfa-recovery form { display: grid; gap: 10px; margin-top: 16px; }
+.admin-mfa-recovery input { width: 100%; min-width: 0; min-height: 44px; font-size: 14px; }
+.admin-mfa-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+.admin-mfa-dialog :focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+@media (max-width: 420px) { .admin-mfa-content { padding: 20px; } }
 :root {
   --background: 0 0% 100%;
   --foreground: 222.2 84% 4.9%;

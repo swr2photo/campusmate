@@ -29,12 +29,14 @@ const SearchField = forwardRef(function SearchField({
   onChangeText,
   placeholder = 'ค้นหาสถานที่หรือกิจกรรม',
   onClear,
+  onCancel,
+  autoFocus = false,
   style,
   autoCapitalize = 'none',
   showCancelButton = true,
 }, ref) {
   const { colors, isDark } = useTheme();
-  const [isFocused, setIsFocused] = useState(false);
+  const [isFocused, setIsFocused] = useState(Boolean(autoFocus));
   const inputRef = useRef(null);
 
   useImperativeHandle(ref, () => ({
@@ -59,6 +61,7 @@ const SearchField = forwardRef(function SearchField({
     focusScale.value = withSpring(1, { damping: 20, stiffness: 250 });
     onChangeText?.('');
     onClear?.();
+    onCancel?.();
   };
 
   const handleFocus = () => {
@@ -179,6 +182,7 @@ const SearchField = forwardRef(function SearchField({
 
             <TextInput
               ref={inputRef}
+              autoFocus={autoFocus}
               value={value}
               onChangeText={onChangeText}
               placeholder={placeholder}
@@ -236,7 +240,7 @@ const SearchField = forwardRef(function SearchField({
             onPress={handleCancel}
             style={styles.cancelButton}
           >
-            <Text style={[styles.cancelText, { color: colors.primary }]}>
+            <Text style={[styles.cancelText, { color: colors.ink }]}>
               ยกเลิก
             </Text>
           </Pressable>

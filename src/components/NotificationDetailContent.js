@@ -1,7 +1,7 @@
 import { Pressable } from './NativePressable';
 import React from 'react';
 import { ScrollView, View, useWindowDimensions } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import NotificationIcon, { notificationIconName } from './NotificationIcon';
 import AppText from './AppText';
 import { PrimaryButton } from './ui';
 import { useTheme } from '../theme';
@@ -26,7 +26,7 @@ export default function NotificationDetailContent({ notification, onClose, actio
             justifyContent: 'center',
           }}
         >
-          <Feather name="bell" size={22} color={colors.primary} />
+          <NotificationIcon name={notificationIconName(notification?.type)} size={22} color={colors.primary} />
         </View>
         <View style={{ flex: 1, gap: 3 }}>
           <AppText style={{ color: colors.inkMuted, fontSize: 12 }}>รายละเอียดแจ้งเตือน</AppText>
@@ -59,7 +59,7 @@ export default function NotificationDetailContent({ notification, onClose, actio
             pressed && { opacity: 0.7 },
           ]}
         >
-          <Feather color={colors.ink} name="x" size={18} />
+          <NotificationIcon color={colors.ink} name="close" size={18} />
         </Pressable>
       </View>
       <ScrollView

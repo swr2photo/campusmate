@@ -10,7 +10,7 @@ COPY operations/runtime-grants.sql ./operations/runtime-grants.sql
 COPY operations/neon-runtime-logins.sql ./operations/neon-runtime-logins.sql
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --locked --release && \
+    cargo build --release && \
     mkdir -p /app/bin && \
     cp /app/target/release/campusmate-backend /app/target/release/migrate \
        /app/target/release/import-export /app/target/release/email-worker \

@@ -19,11 +19,11 @@ export default function MeetupRoute() {
         headerRight: () => (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="เปิดสถานที่ รายการโปรด และคอลเลกชัน"
-            onPress={() => router.push('/landmarks')}
+            accessibilityLabel="ประวัติการนัดหมาย"
+            onPress={() => router.push('/appointments')}
             style={({ pressed }) => ({ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.6 : 1 })}
           >
-            <FeatureIcon name="globe" color={colors.ink} size={22} />
+            <FeatureIcon name="calendar.badge.clock" color={colors.ink} size={22} />
           </Pressable>
         ),
       }} />

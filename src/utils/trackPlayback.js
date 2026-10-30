@@ -1,3 +1,31 @@
+let currentGlobalStopHandler = null;
+
+export function stopActiveTrackPlayback() {
+  if (typeof currentGlobalStopHandler === 'function') {
+    const handler = currentGlobalStopHandler;
+    currentGlobalStopHandler = null;
+    try {
+      handler();
+    } catch (_) {}
+  }
+}
+
+export function registerActiveTrackPlayback(stopHandler) {
+  if (typeof stopHandler !== 'function') return;
+  if (currentGlobalStopHandler && currentGlobalStopHandler !== stopHandler) {
+    try {
+      currentGlobalStopHandler();
+    } catch (_) {}
+  }
+  currentGlobalStopHandler = stopHandler;
+}
+
+export function unregisterActiveTrackPlayback(stopHandler) {
+  if (currentGlobalStopHandler === stopHandler) {
+    currentGlobalStopHandler = null;
+  }
+}
+
 export function getPlaybackRange(startMs, endMs, durationSeconds = 0) {
   const start = Math.max(0, Number(startMs) || 0) / 1000;
   const rawEnd = Number(endMs) / 1000;

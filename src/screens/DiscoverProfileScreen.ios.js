@@ -48,6 +48,7 @@ import { describeActivityDetails } from '../data/activityCategories';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import FeatureIcon from '../components/FeatureIcon';
 import { getDiscoverySummary } from '../utils/discoveryPresentation';
+import AnalyticsManager from '../services/analyticsManager';
 
 const { height: screenHeight, width: screenWidth } = Dimensions.get('window');
 const actionButtonWidth = 96;
@@ -304,9 +305,11 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     cardOpacity.set(1);
     try {
       if (decision === 'like') {
+        AnalyticsManager.track('discovery_swiped', { direction: 'like', campus: 'psu_hatyai', target_user: candidateId });
         if (isCandidateMatched) {
           const inviteResult = await withTimeout(() => ensureConversation(candidate));
           if (inviteResult) {
+            AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
             onToast?.(`กำลังเปิดห้องแชตกับ ${candidate.name}...`, 'success');
             router.replace({ pathname: '/chat-room', params: { chatId: inviteResult } });
           } else {
@@ -315,6 +318,7 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
         } else {
           const result = await matchProfile(candidate);
           if (result.matched && result.conversationId) {
+            AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
             onToast?.(`คุณและ ${candidate.name} แมตช์กันแล้ว! กำลังเปิดห้องแชต...`, 'success');
             router.replace({ pathname: '/chat-room', params: { chatId: result.conversationId } });
           } else {
@@ -322,6 +326,7 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
           }
         }
       } else {
+        AnalyticsManager.track('discovery_swiped', { direction: 'pass', campus: 'psu_hatyai', target_user: candidateId });
         noteSwipeDismiss(candidate.id);
         await dismissProfile(candidate.id);
       }

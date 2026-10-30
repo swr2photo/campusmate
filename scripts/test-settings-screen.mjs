@@ -24,6 +24,7 @@ function fixture(section, extra = {}) {
     '../context/PreferencesContext': { usePreferences: () => ({ preferences: preferenceDefaults, ready: true, serverReady: true,
       capabilities: { presence: true, push: true, team: true, publicUsername: true }, updatePreferences: async patch => changes.push(patch), ...extra.preferences }) },
     '../context/AuthContext': { useAuth: () => ({ user: { id: 'owner', email: 'owner@example.test' } }) },
+    '../context/ToastContext': { useToast: () => ({ showToast: (message, tone) => calls.push({ message, tone }) }) },
     '../context/ConfirmContext': { useConfirm: () => ({ confirm: async () => extra.confirm !== false }) },
     '../context/AppTourContext': { useAppTour: () => ({}) },
     '../content/legalDocuments': { LEGAL_CONTACT: { supportEmail: 'team@example.test' } },
@@ -79,6 +80,40 @@ test('clear cache runs only after confirmation and clears real image caches', as
   assert.deepEqual(f.calls, ['memory', 'disk']);
   const cancelled = fixture('cookies', { confirm: false }); await cancelled.nodes.find(node => node.props.label === 'ล้างแคชรูปภาพ').props.onPress();
   assert.equal(cancelled.calls.length, 0);
+});
+
+test('username saves the last keystroke and shows success only after the canonical response', async () => {
+  let complete; const response = new Promise(resolve => { complete = resolve; }); const writes = [];
+  const f = fixture('username', { preferences: { updatePreferences: async patch => { writes.push(patch); return response; } } });
+  f.nodes.find(node => node.type === 'TextInput').props.onChangeText(' Alice_New ');
+  const save = f.nodes.find(node => node.props.label === 'บันทึกชื่อผู้ใช้').props.onPress;
+  const pending = save(); await Promise.resolve();
+  assert.equal(JSON.stringify(writes), '[{"publicUsername":"alice_new"}]');
+  assert.equal(f.calls.some(call => call?.tone === 'success'), false);
+  await save(); assert.equal(writes.length, 1);
+  complete({ publicUsername: 'alice_new' }); await pending;
+  assert.ok(f.states.some(value => typeof value === 'string' && value.includes('@alice_new') && value.includes('เรียบร้อย')));
+  assert.equal(f.calls.filter(call => call?.tone === 'success').length, 1);
+});
+
+test('username failures and conflicting canonical responses never show a successful save', async () => {
+  for (const updatePreferences of [async () => { throw Error('ชื่อผู้ใช้นี้มีคนใช้แล้ว'); }, async () => ({ publicUsername: 'someone_else' })]) {
+    const f = fixture('username', { preferences: { updatePreferences } });
+    f.nodes.find(node => node.type === 'TextInput').props.onChangeText('new_name');
+    await f.nodes.find(node => node.props.label === 'บันทึกชื่อผู้ใช้').props.onPress();
+    assert.equal(f.calls.some(call => call?.tone === 'success'), false);
+    assert.equal(f.calls.filter(call => call?.tone === 'error').length, 1);
+    assert.ok(f.states.includes('new_name'));
+  }
+});
+
+test('username validation and server unavailability give visible feedback without writing', async () => {
+  for (const [draft, serverReady] of [['กกก', true], ['valid_name', false]]) {
+    const f = fixture('username', { preferences: { serverReady } });
+    f.nodes.find(node => node.type === 'TextInput').props.onChangeText(draft);
+    await f.nodes.find(node => node.props.label === 'บันทึกชื่อผู้ใช้').props.onPress();
+    assert.equal(f.changes.length, 0); assert.ok(f.calls.some(call => call?.message));
+  }
 });
 
 test('Rust image retries reuse the persisted nonce/ciphertext and reject a packet for another account', async () => {

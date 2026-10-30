@@ -1,7 +1,7 @@
 import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import Text from '../components/AppText';
 import FeatureIcon from '../components/FeatureIcon';
@@ -15,8 +15,11 @@ import {
   verifyDeletionOtp,
   verifyUserPassword,
 } from '../services/accountSecurityService';
+import * as Clipboard from 'expo-clipboard';
+import { getMfaStatus, enrollMfa, disableMfa, regenerateRecoveryCodes } from '../services/mfaService';
 import { getStudentIdFromEmail } from '../utils/studentId';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from '../components/LiquidGlassSurface';
+import AnalyticsManager from '../services/analyticsManager';
 
 export default function AccountSecurityScreen() {
   const { colors } = useTheme();
@@ -37,7 +40,30 @@ export default function AccountSecurityScreen() {
   const [deleting, setDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
+  useEffect(() => {
+    AnalyticsManager.trackScreen('account-security', {
+      strict_masking: 'active',
+    });
+  }, []);
+
+  // 2FA Passkey (Face ID / Fingerprint) State
+  const [mfaStatus, setMfaStatus] = useState({ enabled: false, available: false, unknown: true });
+  const [mfaError, setMfaError] = useState('');
+  const [mfaLoading, setMfaLoading] = useState(true);
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [enrollModalVisible, setEnrollModalVisible] = useState(false);
+  const [enrollPassword, setEnrollPassword] = useState('');
+  const [showEnrollPassword, setShowEnrollPassword] = useState(false);
+  const [enrollError, setEnrollError] = useState('');
+  // The password modal confirms either enrolment or a new set of recovery codes.
+  const [passwordPurpose, setPasswordPurpose] = useState('enroll');
+  const [recoveryModalVisible, setRecoveryModalVisible] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+
   const cooldownTimerRef = useRef(null);
+  const mfaOwner = user?.id || user?.uid;
+  const mfaScope = useRef(mfaOwner); mfaScope.current = mfaOwner;
+  const mfaVersion = useRef(0), mfaBusyRef = useRef(false), mfaStatusRequest = useRef(0);
 
   const email = user?.email || profile?.email || '';
   const studentId = profile?.studentId || getStudentIdFromEmail(email) || '-';
@@ -51,6 +77,159 @@ export default function AccountSecurityScreen() {
     }
     return () => clearTimeout(cooldownTimerRef.current);
   }, [otpCooldown]);
+
+  const refreshMfaStatus = useCallback(async ({ preserveError = false } = {}) => {
+    const version = mfaVersion.current;
+    const requestId = ++mfaStatusRequest.current;
+    try {
+      setMfaLoading(true);
+      const status = await getMfaStatus();
+      if (mfaScope.current === mfaOwner && mfaVersion.current === version && mfaStatusRequest.current === requestId) { setMfaStatus(status); if (!preserveError) setMfaError(''); }
+    } catch (reason) {
+      if (mfaScope.current === mfaOwner && mfaVersion.current === version && mfaStatusRequest.current === requestId) {
+        setMfaStatus({ enabled: false, available: false, unknown: true });
+        setMfaError(reason?.message || 'ตรวจสอบสถานะการยืนยันสองชั้นไม่ได้');
+      }
+    } finally {
+      if (mfaScope.current === mfaOwner && mfaVersion.current === version && mfaStatusRequest.current === requestId) setMfaLoading(false);
+    }
+  }, [mfaOwner]);
+
+  useEffect(() => {
+    mfaVersion.current++; mfaBusyRef.current = false;
+    setMfaBusy(false); setMfaError(''); setMfaStatus({ enabled: false, available: false, unknown: true });
+    setEnrollModalVisible(false); setEnrollPassword(''); setRecoveryModalVisible(false); setRecoveryCodes([]);
+    void refreshMfaStatus();
+    const subscription = AppState.addEventListener('change', value => {
+      if (value === 'active' && !mfaBusyRef.current) void refreshMfaStatus();
+    });
+    return () => { mfaVersion.current++; subscription.remove(); };
+  }, [refreshMfaStatus]);
+
+  const handleOpenEnrollModal = () => {
+    setPasswordPurpose('enroll');
+    setEnrollPassword('');
+    setShowEnrollPassword(false);
+    setEnrollError('');
+    setEnrollModalVisible(true);
+  };
+
+  const handleOpenCodesModal = () => {
+    setPasswordPurpose('codes');
+    setEnrollPassword('');
+    setShowEnrollPassword(false);
+    setEnrollError('');
+    setEnrollModalVisible(true);
+  };
+
+  const handleConfirmCodes = async () => {
+    if (mfaBusyRef.current) return;
+    mfaBusyRef.current = true;
+    mfaStatusRequest.current++; setMfaLoading(false);
+    const version = mfaVersion.current;
+    setMfaBusy(true);
+    setEnrollError('');
+    try {
+      const codes = await regenerateRecoveryCodes({ password: enrollPassword });
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      setEnrollPassword('');
+      setEnrollModalVisible(false);
+      setRecoveryCodes(codes);
+      setRecoveryModalVisible(true);
+      showToast?.('สร้างรหัสสำรองชุดใหม่แล้ว รหัสชุดเดิมใช้ไม่ได้อีก', 'success');
+    } catch (err) {
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      const msg = err?.message || 'สร้างรหัสสำรองชุดใหม่ไม่สำเร็จ กรุณาลองใหม่';
+      setEnrollError(msg);
+      showToast?.(msg, 'error');
+    } finally {
+      if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
+      await refreshMfaStatus({ preserveError: true });
+    }
+  };
+
+  const handleConfirmEnroll = async () => {
+    if (mfaBusyRef.current) return;
+    mfaBusyRef.current = true;
+    mfaStatusRequest.current++; setMfaLoading(false);
+    const version = mfaVersion.current;
+    setMfaBusy(true);
+    setEnrollError('');
+    const suppliedPassword = enrollPassword;
+    try {
+      const res = await enrollMfa({ password: suppliedPassword });
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      setEnrollPassword('');
+      setEnrollModalVisible(false);
+      setMfaStatus({ enabled: true, available: true, credentialCount: 1 });
+      if (res?.recoveryCodes && res.recoveryCodes.length > 0) {
+        setRecoveryCodes(res.recoveryCodes);
+        setRecoveryModalVisible(true);
+      }
+      showToast?.('เปิดการยืนยันสองชั้นด้วย Face ID / ลายนิ้วมือ สำเร็จแล้ว', 'success');
+    } catch (err) {
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      if (err?.code === 'auth/cancelled') {
+        setEnrollModalVisible(false);
+        showToast?.('ยกเลิกการลงทะเบียนชีวมิติแล้ว', 'info');
+      } else {
+        const msg = err?.message || 'เปิดการยืนยันสองชั้นไม่สำเร็จ กรุณาลองใหม่';
+        setEnrollError(msg);
+        setMfaError(msg);
+        showToast?.(msg, 'error');
+      }
+      await refreshMfaStatus({ preserveError: true });
+    } finally {
+      if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
+    }
+  };
+
+  const handlePromptDisableMfa = () => {
+    if (mfaBusyRef.current) return;
+    const version = mfaVersion.current;
+    Alert.alert(
+      'ปิดการยืนยันสองชั้น?',
+      'ระบบจะให้ยืนยันด้วย passkey หรือรหัสกู้คืนก่อนปิด และออกจากระบบในเครื่องอื่น',
+      [
+        { text: 'ยกเลิก', style: 'cancel' },
+        {
+          text: 'ปิดการใช้งาน',
+          style: 'destructive',
+          onPress: async () => {
+            if (mfaBusyRef.current || version !== mfaVersion.current || mfaScope.current !== mfaOwner) return;
+            mfaBusyRef.current = true; setMfaError('');
+            mfaStatusRequest.current++; setMfaLoading(false);
+            setMfaBusy(true);
+            try {
+              await disableMfa();
+              if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+              setMfaStatus({ enabled: false, available: true, credentialCount: 0 });
+              showToast?.('ปิดการยืนยันสองชั้นเรียบร้อยแล้ว', 'info');
+            } catch (err) {
+              if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+              if (err?.code !== 'auth/cancelled') {
+                setMfaError(err?.message || 'ปิดการยืนยันสองชั้นไม่สำเร็จ');
+                showToast?.(err?.message || 'ปิดการยืนยันสองชั้นไม่สำเร็จ', 'error');
+              }
+              await refreshMfaStatus({ preserveError: true });
+            } finally {
+              if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleCopyRecoveryCodes = async () => {
+    if (!recoveryCodes.length) return;
+    try {
+      await Clipboard.setStringAsync(recoveryCodes.join('\n'));
+      showToast?.('คัดลอกรหัสสำรองทั้งหมดแล้ว', 'success');
+    } catch {
+      showToast?.('คัดลอกไม่สำเร็จ กรุณาคัดลอกด้วยตนเอง', 'error');
+    }
+  };
 
   const handleOpenDeleteModal = () => {
     setPassword('');
@@ -175,16 +354,137 @@ export default function AccountSecurityScreen() {
             <Text style={[styles.value, { color: colors.inkMuted }]}>••••••••</Text>
           </View>
 
-          <View style={[styles.row, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
-            <View style={styles.iconWrap}>
-              <FeatureIcon color={colors.primary} name="shield.lefthalf.filled" size={20} />
+          <View style={[styles.mfaContainer, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
+            <View style={styles.row}>
+              <View style={styles.iconWrap}>
+                <FeatureIcon
+                  color={mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.primary}
+                  name={mfaStatus.enabled ? 'checkmark.shield.fill' : 'shield.lefthalf.filled'}
+                  size={20}
+                />
+              </View>
+              <View style={styles.rowCopy}>
+                <Text style={[styles.label, { color: colors.ink }]}>การยืนยัน 2 ขั้นตอน (2FA)</Text>
+                <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
+                  {mfaStatus.enabled
+                    ? 'ใช้ Face ID / ลายนิ้วมือ ตรวจสอบก่อนเข้าสู่ระบบ'
+                    : 'ใช้ Face ID / ลายนิ้วมือ (Passkey) เพิ่มความปลอดภัย'}
+                </Text>
+              </View>
+              {mfaLoading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <View
+                  style={[
+                    styles.badgePill,
+                    {
+                      backgroundColor: mfaStatus.enabled
+                        ? (colors.greenSoft || 'rgba(47, 158, 68, 0.15)')
+                        : colors.surfaceRaised,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.badgePillText,
+                      { color: mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.inkMuted },
+                    ]}
+                  >
+                    {mfaStatus.unknown ? 'ตรวจสอบไม่ได้' : mfaStatus.enabled ? 'เปิดใช้งานแล้ว' : 'ปิดอยู่'}
+                  </Text>
+                </View>
+              )}
             </View>
-            <View style={styles.rowCopy}>
-              <Text style={[styles.label, { color: colors.ink }]}>การยืนยัน 2 ขั้นตอน (2FA)</Text>
+
+            {mfaStatus.enabled && !mfaLoading && Number.isFinite(mfaStatus.recoveryCodesRemaining) ? (
+              <Text
+                style={[
+                  styles.subLabel,
+                  { color: mfaStatus.recoveryCodesRemaining <= 2 ? colors.danger : colors.inkMuted, paddingHorizontal: 12, paddingBottom: 8 },
+                ]}
+              >
+                {mfaStatus.recoveryCodesRemaining <= 2
+                  ? `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด สร้างชุดใหม่แล้วเก็บไว้ เผื่อใช้ passkey ไม่ได้`
+                  : `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด`}
+              </Text>
+            ) : null}
+            {mfaStatus.enabled && mfaStatus.needsReenrollment ? (
+              <Text style={[styles.subLabel, { color: colors.danger, paddingHorizontal: 12, paddingBottom: 8 }]}>
+                passkey เดิมผูกกับที่อยู่เก่าของระบบ ใช้ยืนยันไม่ได้แล้ว กรุณาปิดแล้วเปิดการยืนยันสองชั้นใหม่
+              </Text>
+            ) : null}
+
+            <View style={[styles.mfaActionsRow, { gap: 8 }]}>
+              {mfaStatus.enabled ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="สร้างรหัสสำรองชุดใหม่"
+                  disabled={mfaBusy || mfaLoading}
+                  onPress={handleOpenCodesModal}
+                  style={({ pressed }) => [
+                    styles.mfaBtnOutline,
+                    { borderColor: colors.line },
+                    pressed && styles.pressed,
+                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
+                  ]}
+                >
+                  <FeatureIcon color={colors.primary} name="key.fill" size={16} />
+                  <Text style={[styles.mfaBtnText, { color: colors.primary }]}>สร้างรหัสสำรองชุดใหม่</Text>
+                </Pressable>
+              ) : null}
+              {mfaStatus.enabled ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="ปิดการยืนยันสองขั้นตอน"
+                  disabled={mfaBusy || mfaLoading || !mfaStatus.available}
+                  onPress={handlePromptDisableMfa}
+                  style={({ pressed }) => [
+                    styles.mfaBtnOutline,
+                    { borderColor: colors.dangerSoft || '#FFA8A8' },
+                    pressed && styles.pressed,
+                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
+                  ]}
+                >
+                  {mfaBusy ? (
+                    <ActivityIndicator size="small" color={colors.danger} />
+                  ) : (
+                    <>
+                      <FeatureIcon color={colors.danger} name="xmark.circle" size={16} />
+                      <Text style={[styles.mfaBtnText, { color: colors.danger }]}>
+                        ปิดการยืนยันสองชั้น
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="เปิดใช้งานด้วย Face ID หรือ ลายนิ้วมือ"
+                  disabled={mfaBusy || mfaLoading || !mfaStatus.available}
+                  onPress={handleOpenEnrollModal}
+                  style={({ pressed }) => [
+                    styles.mfaBtnPrimary,
+                    { backgroundColor: colors.primary },
+                    pressed && styles.pressed,
+                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
+                  ]}
+                >
+                  {mfaBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <FeatureIcon color="#FFFFFF" name="lock.shield.fill" size={16} />
+                      <Text style={[styles.mfaBtnText, { color: '#FFFFFF' }]}>
+                        เปิดใช้งานด้วย Face ID / ลายนิ้วมือ
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              )}
             </View>
-            <View style={[styles.badgePill, { backgroundColor: colors.primarySoft }]}>
-              <Text style={[styles.badgePillText, { color: colors.primary }]}>เปิดใช้งาน</Text>
-            </View>
+            <Text style={[styles.subLabel, { color: colors.inkMuted, padding: 12 }]}>ยืนยันในหน้าต่างของระบบ เครื่องอาจเสนอรหัสปลดล็อกแทนได้ ข้อมูลใบหน้าและลายนิ้วมือไม่ถูกส่งให้แอป</Text>
+            {mfaError ? <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 12 }}>{mfaError}</Text> : null}
+            {!mfaBusy && !mfaLoading && mfaStatus.unknown ? <Pressable accessibilityRole="button" onPress={refreshMfaStatus} style={{ padding: 14 }}><Text style={{ color: colors.primary }}>ตรวจสอบสถานะอีกครั้ง</Text></Pressable> : null}
           </View>
         </NativeCard>
 
@@ -381,6 +681,183 @@ export default function AccountSecurityScreen() {
           </NativeCard>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* 2FA Password Confirmation Modal before Passkey Biometrics */}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => !mfaBusy && setEnrollModalVisible(false)}
+        transparent
+        visible={enrollModalVisible}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <NativeCard
+            style={[
+              styles.modalCard,
+              glass
+                ? { backgroundColor: 'transparent', borderColor: 'transparent' }
+                : { backgroundColor: colors.card, borderColor: colors.line },
+            ]}
+          >
+            <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
+            <View style={styles.modalHeader}>
+              <View style={[styles.warningIconBadge, { backgroundColor: colors.primarySoft }]}>
+                <FeatureIcon color={colors.primary} name="lock.shield.fill" size={24} />
+              </View>
+              <Text style={[styles.modalTitle, { color: colors.ink }]}>
+                {passwordPurpose === 'codes' ? 'ยืนยันรหัสผ่านเพื่อสร้างรหัสสำรองใหม่' : 'ยืนยันรหัสผ่านเพื่อตั้งค่า 2FA'}
+              </Text>
+              <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
+                {passwordPurpose === 'codes'
+                  ? 'รหัสสำรองชุดเดิมจะใช้ไม่ได้ทันที หากเพิ่งเข้าสู่ระบบด้วย Google สามารถดำเนินการต่อโดยไม่กรอกรหัสผ่านได้'
+                  : 'กรอกรหัสผ่านบัญชีเพื่อยืนยันก่อนสร้าง passkey หากเพิ่งเข้าสู่ระบบด้วย Google สามารถดำเนินการต่อโดยไม่กรอกรหัสผ่านได้'}
+              </Text>
+            </View>
+
+            {enrollError ? (
+              <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
+                <FeatureIcon color={colors.danger} name="exclamationmark.circle.fill" size={16} />
+                <Text style={[styles.errorText, { color: colors.danger }]}>{enrollError}</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.inputGroup}>
+              <Text style={[styles.inputLabel, { color: colors.ink }]}>รหัสผ่านบัญชี</Text>
+              <View
+                style={[
+                  styles.inputContainer,
+                  { backgroundColor: colors.surfaceRaised, borderColor: colors.line },
+                ]}
+              >
+                <TextInput
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!mfaBusy}
+                  onChangeText={(text) => {
+                    setEnrollPassword(text);
+                    if (enrollError) setEnrollError('');
+                  }}
+                  placeholder="กรอกรหัสผ่านบัญชีของคุณ"
+                  placeholderTextColor={colors.inkSoft}
+                  secureTextEntry={!showEnrollPassword}
+                  style={[styles.textInput, { color: colors.ink }]}
+                  value={enrollPassword}
+                />
+                <Pressable
+                  onPress={() => setShowEnrollPassword((prev) => !prev)}
+                  style={styles.eyeBtn}
+                >
+                  <FeatureIcon
+                    color={colors.inkSoft}
+                    name={showEnrollPassword ? 'eye.slash.fill' : 'eye.fill'}
+                    size={18}
+                  />
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                disabled={mfaBusy}
+                onPress={passwordPurpose === 'codes' ? handleConfirmCodes : handleConfirmEnroll}
+                style={({ pressed }) => [
+                  styles.confirmDeleteBtn,
+                  { backgroundColor: colors.primary },
+                  pressed && styles.pressed,
+                  mfaBusy && { opacity: 0.5 },
+                ]}
+              >
+                {mfaBusy ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text style={styles.confirmDeleteBtnText}>
+                    {passwordPurpose === 'codes' ? 'สร้างรหัสสำรองชุดใหม่' : 'ต่อไป (เริ่มสแกน Face ID / ลายนิ้วมือ)'}
+                  </Text>
+                )}
+              </Pressable>
+
+              <Pressable
+                disabled={mfaBusy}
+                onPress={() => setEnrollModalVisible(false)}
+                style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.inkMuted }]}>ยกเลิก</Text>
+              </Pressable>
+            </View>
+          </NativeCard>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* 2FA Recovery Codes Modal */}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => {}}
+        transparent
+        visible={recoveryModalVisible}
+      >
+        <View style={styles.modalBackdrop}>
+          <NativeCard
+            style={[
+              styles.modalCard,
+              glass
+                ? { backgroundColor: 'transparent', borderColor: 'transparent' }
+                : { backgroundColor: colors.card, borderColor: colors.line },
+            ]}
+          >
+            <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
+            <View style={styles.modalHeader}>
+              <View style={[styles.warningIconBadge, { backgroundColor: colors.greenSoft || 'rgba(47, 158, 68, 0.15)' }]}>
+                <FeatureIcon color={colors.green || '#2F9E44'} name="checkmark.shield.fill" size={24} />
+              </View>
+              <Text style={[styles.modalTitle, { color: colors.ink }]}>รหัสสำรองความปลอดภัย (2FA)</Text>
+              <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
+                โปรดบันทึกรหัสเหล่านี้ไว้ในที่ปลอดภัย หากไม่สามารถใช้ Face ID หรือลายนิ้วมือได้ คุณสามารถใช้รหัส 1 ชุดต่อการเข้าสู่ระบบ 1 ครั้ง
+              </Text>
+            </View>
+
+            <ScrollView style={{ maxHeight: 200, marginVertical: 8 }}>
+              <View
+                style={[
+                  styles.recoveryCard,
+                  { backgroundColor: colors.surfaceRaised, borderColor: colors.line },
+                ]}
+              >
+                {recoveryCodes.map((code, idx) => (
+                  <Text
+                    key={idx}
+                    selectable
+                    style={[styles.recoveryCodeText, { color: colors.ink }]}
+                  >
+                    {idx + 1}. {code}
+                  </Text>
+                ))}
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={handleCopyRecoveryCodes}
+                style={({ pressed }) => [
+                  styles.confirmDeleteBtn,
+                  { backgroundColor: colors.primary },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.confirmDeleteBtnText}>คัดลอกรหัสทั้งหมด</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => { setRecoveryModalVisible(false); setRecoveryCodes([]); }}
+                style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.inkMuted }]}>เก็บรหัสไว้แล้ว</Text>
+              </Pressable>
+            </View>
+          </NativeCard>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -405,6 +882,11 @@ const styles = StyleSheet.create({
   rowCopy: { flex: 1, minWidth: 0, marginHorizontal: 12 },
   iconWrap: { alignItems: 'center', height: 28, justifyContent: 'center', width: 28 },
   label: { fontSize: type.body, fontWeight: '700' },
+  subLabel: {
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 2,
+  },
   value: { fontSize: type.caption, fontWeight: '600', maxWidth: 160 },
   badgePill: {
     borderRadius: 6,
@@ -414,6 +896,50 @@ const styles = StyleSheet.create({
   badgePillText: {
     fontSize: 11,
     fontWeight: '800',
+  },
+  mfaContainer: {
+    paddingBottom: 12,
+  },
+  mfaActionsRow: {
+    paddingHorizontal: spacing.md,
+    paddingTop: 4,
+  },
+  mfaBtnPrimary: {
+    alignItems: 'center',
+    borderRadius: radius.md || 10,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+  },
+  mfaBtnOutline: {
+    alignItems: 'center',
+    borderRadius: radius.md || 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'center',
+    minHeight: 42,
+    paddingHorizontal: spacing.md,
+  },
+  mfaBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  recoveryCard: {
+    borderRadius: radius.md || 10,
+    borderWidth: 1,
+    padding: 12,
+    marginVertical: 8,
+    gap: 6,
+  },
+  recoveryCodeText: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 13,
+    fontWeight: '600',
+    letterSpacing: 1,
+    paddingVertical: 2,
   },
   dangerCard: {
     borderRadius: radius.lg,

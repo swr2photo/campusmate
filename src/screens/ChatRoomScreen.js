@@ -72,7 +72,9 @@ import ChatGiphyPickerSheet from '../components/ChatGiphyPickerSheet';
 import SpotifyTrackSearchSheet from '../components/SpotifyTrackSearchSheet';
 import TrackPreviewButton from '../components/TrackPreviewButton';
 import TrackShareCard from '../components/TrackShareCard';
+import { stopActiveTrackPlayback } from '../utils/trackPlayback';
 import { chatImageSize, isGifMessage, isChatMediaPlaceholder } from '../utils/chatMediaLayout';
+import AnalyticsManager from '../services/analyticsManager';
 import ChatImageViewerModal from '../components/ChatImageViewerModal';
 import ChatImageEditorModal from '../components/ChatImageEditorModal';
 import { Image as ExpoImage } from 'expo-image';
@@ -226,6 +228,7 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaV
   const sentDate = toDate(messageTimestamp(item));
   if (!sentDate) return '';
   const sentTime = format24Time(sentDate);
+  const editedSuffix = (item.isEdited || item.editedAt) ? ' · แก้ไขแล้ว' : '';
 
   if (mine && item.sendStatus === 'failed') return 'ส่งไม่สำเร็จ · แตะเพื่อลองใหม่';
   if (mine && isLatest) {
@@ -235,8 +238,8 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaV
     }
     if (isProtectedMedia(item)) {
       const viewedDate = toDate(mediaViewedAt);
-      if (viewedDate) return `เปิดดูแล้วเมื่อ ${format24Time(viewedDate)}`;
-      return `ส่งแล้วเมื่อ ${sentTime}`;
+      if (viewedDate) return `เปิดดูแล้วเมื่อ ${format24Time(viewedDate)}${editedSuffix}`;
+      return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
     }
     const readDate = toDate(otherReadAt);
     const isReadByOther = Boolean(
@@ -246,10 +249,14 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaV
 
     if (isReadByOther) {
       const readTime = readDate ? format24Time(readDate) : sentTime;
-      return `อ่านแล้วเมื่อ ${readTime}`;
+      return `อ่านแล้วเมื่อ ${readTime}${editedSuffix}`;
     }
 
-    return `ส่งแล้วเมื่อ ${sentTime}`;
+    return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
+  }
+
+  if (item.isEdited || item.editedAt) {
+    return 'แก้ไขแล้ว';
   }
 
   return '';
@@ -278,6 +285,7 @@ export default function ChatRoomScreen() {
     reportContent,
     sendMessage,
     cacheConversationMessages,
+    editMessageInChat,
     toggleMeetupAcceptanceInChat,
     unsendMessageInChat,
     updateChatSettingsInChat,
@@ -311,6 +319,7 @@ export default function ChatRoomScreen() {
 
   const [actionMessage, setActionMessage] = useState(null);
   const [replyingTo, setReplyingTo] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
   const [reactionDetailsMessage, setReactionDetailsMessage] = useState(null);
 
   const handleShowReactionDetails = useCallback((item) => {
@@ -370,23 +379,6 @@ export default function ChatRoomScreen() {
     setActionMessage(item);
   }, []);
 
-  const handleUnsend = useCallback(async (item) => {
-    if (!chat?.id || !item?.id) return;
-    setActionMessage(null);
-    const ok = await confirm({
-      title: 'ยกเลิกการส่ง?',
-      body: 'ข้อความนี้จะหายจากห้องสนทนาของทั้งสองฝ่าย',
-      confirmLabel: 'ยกเลิกการส่ง',
-      icon: 'arrow.uturn.backward.circle',
-    });
-    if (!ok) return;
-    try {
-      await unsendMessageInChat(chat.id, item.id);
-    } catch (error) {
-      console.error('unsend message error:', error);
-    }
-  }, [chat?.id, confirm, unsendMessageInChat]);
-
   const defaultQuickReaction = useDefaultMessageReaction();
   const configuredQuickReactions = useQuickReactions();
   const emojiPanelEmojis = useMemo(() => Array.from(new Set([
@@ -422,22 +414,26 @@ export default function ChatRoomScreen() {
     }
   }, []);
 
-  const handleDeleteForMe = useCallback(async (item) => {
-    if (!chat?.id || !item?.id) return;
+  const handleEdit = useCallback((item) => {
     setActionMessage(null);
-    const ok = await confirm({
-      title: 'ลบสำหรับคุณ?',
-      body: 'อีกฝ่ายจะยังเห็นข้อความนี้ตามปกติ',
-      confirmLabel: 'ลบ',
-      icon: 'trash.fill',
-    });
-    if (!ok) return;
-    try {
-      await deleteMessageForMeInChat(chat.id, item.id);
-    } catch (error) {
-      console.error('delete message error:', error);
+    if (!item?.id || !item?.text) return;
+    const msgDate = toDate(item.createdAt || item.time);
+    if (!msgDate || (Date.now() - msgDate.getTime() > 5 * 60 * 1000)) {
+      showAlert('ไม่สามารถแก้ไขได้', 'ข้อความนี้ถูกส่งเกิน 5 นาทีแล้ว', { tone: 'warning' });
+      return;
     }
-  }, [chat?.id, confirm, deleteMessageForMeInChat]);
+    setReplyingTo(null);
+    setEditingMessage(item);
+    setInputText(item.text);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 120);
+  }, [showAlert]);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingMessage(null);
+    setInputText('');
+  }, []);
 
   const [videoDraft, setVideoDraft] = useState(null);
   const handlePickVideo = async () => {
@@ -713,8 +709,12 @@ export default function ChatRoomScreen() {
         latestRawDocs = page.messages;
         try { applyDecrypted(page.messages, key); } catch (err) {
           console.warn('ChatRoom direct messages decrypt error:', err?.message || err);
+          if (isSubscribed) setDirectMessages([]);
         }
-      }, (error) => console.warn('ChatRoom direct messages listener error:', error?.message || error));
+      }, (error) => {
+        console.warn('ChatRoom direct messages listener error:', error?.message || error);
+        if (isSubscribed) setDirectMessages((prev) => prev ?? []);
+      });
     } else try {
       const { db } = requireFirebase();
       const messagesRef = collection(db, 'conversations', normalizedChatId, 'messages');
@@ -745,14 +745,17 @@ export default function ChatRoomScreen() {
             applyDecrypted(rawDocs, key);
           } catch (err) {
             console.warn('ChatRoom direct messages decrypt error:', err?.message || err);
+            if (isSubscribed) setDirectMessages([]);
           }
         },
         (error) => {
           console.warn('ChatRoom direct messages listener error:', error?.message || error);
+          if (isSubscribed) setDirectMessages((prev) => prev ?? []);
         }
       );
     } catch (err) {
       console.warn('ChatRoom direct listener setup failed:', err?.message || err);
+      if (isSubscribed) setDirectMessages((prev) => prev ?? []);
     }
 
     if (currentUserId) {
@@ -866,6 +869,53 @@ export default function ChatRoomScreen() {
       (a, b) => (toDate(messageTimestamp(a))?.getTime() || 0) - (toDate(messageTimestamp(b))?.getTime() || 0)
     );
   }, [chat?.messages, currentUserId, imageUploadMessages, localPendingMediaMessages, scopedDirectMessages, scopedOlderMessages]);
+
+  const handleUnsend = useCallback(async (item) => {
+    if (!chat?.id || !item?.id) return;
+    setActionMessage(null);
+    setDirectMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setOlderMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setLocalPendingMediaMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    decryptedMessageCacheRef.current?.delete?.(item.id);
+    if (editingMessage?.id === item.id) {
+      handleCancelEdit();
+    }
+    if (replyingTo?.id === item.id) {
+      setReplyingTo(null);
+    }
+    try {
+      await unsendMessageInChat(chat.id, item.id);
+    } catch (error) {
+      console.error('unsend message error:', error);
+    }
+  }, [chat?.id, editingMessage?.id, handleCancelEdit, replyingTo?.id, unsendMessageInChat]);
+
+  const handleDeleteForMe = useCallback(async (item) => {
+    if (!chat?.id || !item?.id) return;
+    setActionMessage(null);
+    const ok = await confirm({
+      title: 'ลบสำหรับคุณ?',
+      body: 'อีกฝ่ายจะยังเห็นข้อความนี้ตามปกติ',
+      confirmLabel: 'ลบ',
+      icon: 'trash.fill',
+    });
+    if (!ok) return;
+    setDirectMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setOlderMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    setLocalPendingMediaMessages((prev) => (Array.isArray(prev) ? prev.filter((m) => m.id !== item.id) : prev));
+    decryptedMessageCacheRef.current?.delete?.(item.id);
+    if (editingMessage?.id === item.id) {
+      handleCancelEdit();
+    }
+    if (replyingTo?.id === item.id) {
+      setReplyingTo(null);
+    }
+    try {
+      await deleteMessageForMeInChat(chat.id, item.id);
+    } catch (error) {
+      console.error('delete message error:', error);
+    }
+  }, [chat?.id, confirm, deleteMessageForMeInChat, editingMessage?.id, handleCancelEdit, replyingTo?.id]);
 
   useEffect(() => {
     if (!normalizedChatId || scopedDirectMessages === null || !cacheConversationMessages) return undefined;
@@ -1227,6 +1277,7 @@ export default function ChatRoomScreen() {
   useEffect(() => {
     setInputText('');
     setReplyingTo(null);
+    setEditingMessage(null);
     setSending(false);
     setShowAllMessageTimes(false);
     setShowScrollBottom(false);
@@ -1726,6 +1777,32 @@ export default function ChatRoomScreen() {
   }, []);
 
   const handleSend = async () => {
+    if (editingMessage) {
+      const editTarget = editingMessage;
+      const trimmed = inputText.trim();
+      const msgDate = toDate(editTarget.createdAt || editTarget.time);
+      if (!msgDate || (Date.now() - msgDate.getTime() > 5 * 60 * 1000)) {
+        showAlert('ไม่สามารถแก้ไขได้', 'ข้อความนี้ถูกส่งเกิน 5 นาทีแล้ว', { tone: 'warning' });
+        handleCancelEdit();
+        return;
+      }
+      if (!trimmed || trimmed === editTarget.text) {
+        handleCancelEdit();
+        return;
+      }
+      setSending(true);
+      try {
+        handleCancelEdit();
+        await editMessageInChat(chat.id, editTarget.id, trimmed);
+      } catch (error) {
+        console.error('edit message error:', error);
+        showAlert('แก้ไขข้อความไม่สำเร็จ', error?.message || 'เกิดข้อผิดพลาดในการแก้ไขข้อความ', { tone: 'danger' });
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (selectedImage?.uri) {
       await handleSendImage(selectedImage.uris || selectedImage.uri, inputText);
       return;
@@ -1747,6 +1824,11 @@ export default function ChatRoomScreen() {
         replyTo: createReplySnapshot(replySnapshot),
       } : {});
       scrollToLatest(true, true);
+      AnalyticsManager.track('chat_message_sent', {
+        encryption: 'E2EE_nacl',
+        recipient: '[MASKED_PII]',
+        has_reply: Boolean(replySnapshot),
+      });
     } catch (error) {
       setInputText(trimmed);
       setReplyingTo(replySnapshot);
@@ -2054,13 +2136,20 @@ export default function ChatRoomScreen() {
                 </View>
               </View>
             )}
-            ListEmptyComponent={(
-              <View style={styles.emptyRoom}>
-                <FeatureIcon color={colors.primary} name="hand.wave.fill" size={38} />
-                <Text style={styles.emptyTitle}>เริ่มทักทายได้เลย</Text>
-                <Text style={styles.emptyText}>ส่งข้อความแรกเพื่อเริ่มทำความรู้จักกัน</Text>
-              </View>
-            )}
+            ListEmptyComponent={
+              scopedDirectMessages === null ? (
+                <View style={styles.emptyRoom}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                  <Text style={[styles.emptyText, { marginTop: 8 }]}>กำลังโหลดข้อความ…</Text>
+                </View>
+              ) : (
+                <View style={styles.emptyRoom}>
+                  <FeatureIcon color={colors.primary} name="hand.wave.fill" size={38} />
+                  <Text style={styles.emptyTitle}>เริ่มทักทายได้เลย</Text>
+                  <Text style={styles.emptyText}>ส่งข้อความแรกเพื่อเริ่มทำความรู้จักกัน</Text>
+                </View>
+              )
+            }
             ref={listRef}
             renderItem={renderMessage}
             initialNumToRender={flatListPerf.initialNumToRender}
@@ -2128,6 +2217,21 @@ export default function ChatRoomScreen() {
               <ReplyPreview reply={replyingTo} conversationId={chat?.id} currentUserId={currentUserId} color={colors.inkSoft} />
             </View>
             <Pressable accessibilityLabel="ยกเลิกการตอบกลับ" onPress={() => setReplyingTo(null)} style={styles.replyComposerClose}>
+              <FeatureIcon color={colors.inkSoft} name="xmark" size={12} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {editingMessage ? (
+          <View style={styles.replyComposer}>
+            <View style={styles.replyComposerCopy}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <FeatureIcon color={colors.primary} name="pencil" size={13} />
+                <Text style={[styles.replyComposerTitle, { color: colors.primary }]}>แก้ไขข้อความ</Text>
+              </View>
+              <Text numberOfLines={1} style={styles.replyComposerText}>{editingMessage.text}</Text>
+            </View>
+            <Pressable accessibilityLabel="ยกเลิกการแก้ไข" onPress={handleCancelEdit} style={styles.replyComposerClose}>
               <FeatureIcon color={colors.inkSoft} name="xmark" size={12} />
             </Pressable>
           </View>
@@ -2384,19 +2488,20 @@ export default function ChatRoomScreen() {
                   />
 
                   <View style={styles.capsuleTrailingContainer}>
-                    {inputText.trim().length > 0 || selectedImage || replyingTo ? (
+                    {inputText.trim().length > 0 || selectedImage || replyingTo || editingMessage ? (
                       <Pressable
-                        accessibilityLabel="ส่งข้อความ"
+                        accessibilityLabel={editingMessage ? "บันทึกการแก้ไข" : "ส่งข้อความ"}
                         focusable={false}
                         disabled={sending || uploadingMedia || (!inputText.trim() && !selectedImage)}
                         onPress={handleSend}
                         style={({ pressed }) => [
                           styles.capsuleSendButton,
+                          editingMessage && { backgroundColor: '#10B981' },
                           (sending || uploadingMedia || (!inputText.trim() && !selectedImage)) && styles.sendDisabled,
                           pressed && styles.pressed,
                         ]}
                       >
-                        <FeatureIcon color="#FFFFFF" name="paperplane.fill" size={17} />
+                        <FeatureIcon color="#FFFFFF" name={editingMessage ? "checkmark" : "paperplane.fill"} size={17} />
                       </Pressable>
                     ) : (
                       <View style={styles.capsuleActionsRow}>
@@ -2450,7 +2555,10 @@ export default function ChatRoomScreen() {
       {isMediaPickerOpen ? (
         <ChatMediaPickerSheet
           onSelectGif={() => setIsGiphyPickerOpen(true)}
-          onSelectMusic={canUseSpotify ? () => setIsSpotifyPickerOpen(true) : undefined}
+          onSelectMusic={canUseSpotify ? () => {
+            stopActiveTrackPlayback();
+            setIsSpotifyPickerOpen(true);
+          } : undefined}
           overlay
           onSelectVideo={handlePickVideo}
           colors={{ ...colors, bg: colors.canvas }}
@@ -2531,6 +2639,7 @@ export default function ChatRoomScreen() {
         item={actionMessage}
         onClose={() => setActionMessage(null)}
         onDelete={handleDeleteForMe}
+        onEdit={handleEdit}
         onForward={handleForward}
         onReact={handleReact}
         onReply={handleReply}
@@ -3133,6 +3242,8 @@ function areChatMessageItemPropsEqual(previous, next) {
   return previousItem?.id === nextItem?.id
     && previousItem?.sender === nextItem?.sender
     && previousItem?.text === nextItem?.text
+    && previousItem?.editedAt === nextItem?.editedAt
+    && previousItem?.isEdited === nextItem?.isEdited
     && previousItem?.mediaUrl === nextItem?.mediaUrl
     && JSON.stringify(previousItem?.mediaUrls || []) === JSON.stringify(nextItem?.mediaUrls || [])
     && previousItem?.mediaType === nextItem?.mediaType

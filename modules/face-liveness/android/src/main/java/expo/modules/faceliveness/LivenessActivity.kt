@@ -14,18 +14,23 @@ import com.amplifyframework.ui.liveness.ui.FaceLivenessDetector
 
 // AWS API is pinned in build.gradle. A compile pass still needs device QA.
 class LivenessActivity : ComponentActivity() {
+  private var ownedRequest: LivenessRequest.Pending? = null
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // Keep the face video out of screenshots, screen recording and recents.
     window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
 
     // After process death the in-memory request is gone: never resume it.
-    val request = LivenessRequest.current
+    val request = LivenessRequest.current?.takeIf {
+      it.requestId == intent.getStringExtra(LivenessRequest.REQUEST_ID)
+    }
     if (request == null || savedInstanceState != null) {
-      LivenessRequest.finish("SESSION_EXPIRED")
+      request?.let { LivenessRequest.finish(it, "SESSION_EXPIRED") }
       finish()
       return
     }
+    ownedRequest = request
+    request.activity = java.lang.ref.WeakReference(this)
     val provider = object : AWSCredentialsProvider<AWSCredentials> {
       override fun fetchAWSCredentials(onSuccess: Consumer<AWSCredentials>, onError: Consumer<AuthException>) {
         if (request.expirationEpochSeconds <= java.time.Instant.now().epochSecond || LivenessRequest.current !== request) {
@@ -44,12 +49,12 @@ class LivenessActivity : ComponentActivity() {
         region = request.region,
         credentialsProvider = provider,
         onComplete = {
-          LivenessRequest.finish(null)
+          LivenessRequest.finish(request, null)
           finish()
         },
         onError = { error ->
           val name = error::class.simpleName.orEmpty()
-          LivenessRequest.finish(
+          LivenessRequest.finish(request,
             when {
               name.contains("UserCancelled") -> "CANCELLED"
               name.contains("CameraPermission") -> "CAMERA_UNAVAILABLE"
@@ -65,7 +70,17 @@ class LivenessActivity : ComponentActivity() {
 
   override fun onDestroy() {
     // Leaving the screen any other way counts as cancelling.
-    if (isFinishing) LivenessRequest.finish("CANCELLED")
+    val request = ownedRequest
+    ownedRequest = null
+    if (isFinishing && request != null) LivenessRequest.finish(request, "CANCELLED")
     super.onDestroy()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isFinishing && !isChangingConfigurations) {
+      ownedRequest?.let { LivenessRequest.finish(it, "CANCELLED") }
+      finish()
+    }
   }
 }

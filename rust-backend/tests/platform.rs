@@ -14,6 +14,53 @@ use sqlx::{postgres::PgPoolOptions, PgPool};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[sqlx::test(migrations = "./migrations")]
+async fn spot_popularity_uses_real_recent_uncancelled_plans(pool: PgPool) {
+    let alice = seed(&pool, "usage-alice", json!({"name":"Alice"})).await;
+    seed(&pool, "usage-bob", json!({"name":"Bob"})).await;
+    sqlx::query("INSERT INTO conversations(id,member_a,member_b) VALUES('usage-room','usage-alice','usage-bob')")
+        .execute(&pool).await.unwrap();
+    for id in ["usage-a", "usage-b", "unused"] {
+        sqlx::query("INSERT INTO spots(id,data) VALUES($1,$2)")
+            .bind(id)
+            .bind(json!({"name":id,"usageCount30d":9999,"campusId":"psu-hatyai"}))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (id, kind, spot, status, days) in [
+        ("p1", "campus", "usage-a", "open", 0),
+        ("p2", "campus", "usage-a", "expired", 1),
+        ("p3", "campus", "usage-a", "cancelled", 0),
+        ("p4", "campus", "usage-a", "closed", 31),
+        ("p5", "google", "usage-a", "open", 0),
+        ("p6", "campus", "usage-b", "open", 0),
+    ] {
+        sqlx::query("INSERT INTO parties(id,host_id,host,location,schedule,starts_at,ends_at,max_people,status,created_at) VALUES($1,'usage-alice','{}',$2,'{}',now(),now()+interval '1 hour',2,$3,now()-($4::integer)*interval '1 day')")
+            .bind(id).bind(json!({"kind":kind,"spotId":spot})).bind(status).bind(days)
+            .execute(&pool).await.unwrap();
+    }
+    for (id, spot, status, days) in [
+        ("a1", "usage-a", "active", 0),
+        ("a2", "usage-a", "cancelled", 0),
+        ("a3", "usage-a", "active", 31),
+        ("a4", "usage-b", "active", 1),
+    ] {
+        sqlx::query("INSERT INTO appointments(id,conversation_id,host_id,guest_id,meetup,status,created_at) VALUES($1,'usage-room','usage-alice','usage-bob',$2,$3,now()-($4::integer)*interval '1 day')")
+            .bind(id).bind(json!({"id":spot})).bind(status).bind(days)
+            .execute(&pool).await.unwrap();
+    }
+    let app = router(new_state(pool, vec![91; 32]).await.unwrap());
+    let result = ok(&app, &alice, "listSpots", json!({})).await;
+    let spots = result["spots"].as_array().unwrap();
+    for (id, expected) in [("usage-a", 3), ("usage-b", 2), ("unused", 0)] {
+        let spot = spots.iter().find(|spot| spot["id"] == id).unwrap();
+        assert_eq!(spot["usageCount30d"], expected);
+    }
+    assert!(!result.to_string().contains("usage-alice"));
+    assert!(!result.to_string().contains("usage-bob"));
+}
+
 async fn seed(pool: &PgPool, id: &str, profile: Value) -> String {
     sqlx::query("INSERT INTO accounts(id,email,email_verified) VALUES($1,$2,true)")
         .bind(id)
@@ -366,11 +413,15 @@ async fn parties_group_chat_and_calls(pool: PgPool) {
         &app,
         &host,
         "createParty",
-        json!({"maxPeople":4,"location":{"kind":"pin","latitude":13.75,"longitude":100.5},
+        json!({"maxPeople":4,"location":{"kind":"pin","latitude":40.7128,"longitude":-74.006},
         "schedule":{"date":"2099-01-01","startTime":"10:00","endTime":"11:00"}}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "outside the campus radius");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "outside the supported area"
+    );
     let created = ok(&app, &host, "createParty", json!({"maxPeople":4,"location":{"kind":"pin","latitude":7.0085,"longitude":100.4979,"name":"Court"},
         "schedule":{"date":"2099-01-01","startTime":"10:00","endTime":"11:00"}})).await;
     let party = created["partyId"].as_str().unwrap().to_owned();
@@ -795,4 +846,62 @@ async fn view_once_media_and_room_ids(pool: PgPool) {
     let membership = ok(&app, &alice, "getMembershipState", json!({})).await;
     assert_eq!(membership["plan"], "free");
     assert_eq!(membership["isAdmin"], false);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn places_are_scoped_to_your_own_campus(pool: PgPool) {
+    let psu = seed(&pool, "campus-psu", json!({"name":"P"})).await;
+    let cu = seed(&pool, "campus-cu", json!({"name":"C"})).await;
+    sqlx::query("UPDATE accounts SET email='campus-cu@chula.ac.th' WHERE id='campus-cu'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (id, data) in [
+        ("hatyai-gym", json!({"name":"gym","latitude":7.010716,"longitude":100.501053})),
+        ("phuket-cafe", json!({"name":"cafe","latitude":7.8941,"longitude":98.3529})),
+        ("legacy", json!({"name":"no coordinates"})),
+        ("tagged-trang", json!({"name":"trang","campusId":"psu-trang"})),
+    ] {
+        sqlx::query("INSERT INTO spots(id,data) VALUES($1,$2)")
+            .bind(id)
+            .bind(data)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let app = router(new_state(pool.clone(), vec![93; 32]).await.unwrap());
+    let ids = |result: &Value| {
+        let mut ids: Vec<String> = result["spots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|spot| spot["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let hatyai = ok(&app, &psu, "listSpots", json!({})).await;
+    // A place with neither a campus nor coordinates is not guessed into one.
+    assert_eq!(ids(&hatyai), ["hatyai-gym"]);
+    assert_eq!(hatyai["campus"]["id"], "psu-hatyai");
+    assert_eq!(hatyai["campuses"].as_array().unwrap().len(), 4);
+    sqlx::query("UPDATE profiles SET raw=raw||'{\"campusId\":\"psu-phuket\"}' WHERE user_id='campus-psu'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let phuket = ok(&app, &psu, "listSpots", json!({})).await;
+    assert_eq!(ids(&phuket), ["phuket-cafe"]);
+    let chula = ok(&app, &cu, "listSpots", json!({})).await;
+    assert!(ids(&chula).is_empty());
+    assert_eq!(chula["campus"]["id"], "cu-samyan");
+    // A pin outside your own campus is refused even when it is on another.
+    let (status, _) = rpc(
+        &app,
+        &cu,
+        "createParty",
+        json!({"maxPeople":4,"location":{"kind":"pin","latitude":7.0085,"longitude":100.4979,"name":"PSU court"},
+        "schedule":{"date":"2099-01-01","startTime":"10:00","endTime":"11:00"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

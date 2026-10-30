@@ -10,6 +10,7 @@ import FeatureIcon from './FeatureIcon';
 import { FaceGestureCameraView, isFaceGestureCameraAvailable } from '../../modules/face-gesture-camera';
 import { ringTicks } from '../utils/faceGestureDetector.mjs';
 import { createGestureRunner } from '../utils/faceGestureRunner.mjs';
+import { captureVerificationFrame, selectVerificationPictureSize } from '../utils/verificationFrameCapture.mjs';
 import { messageFor } from '../services/photoVerificationProtocol.mjs';
 import { Mascot } from './illustrations';
 
@@ -50,9 +51,6 @@ const HINTS = {
 };
 const RETRY_ICON = 'arrow.triangle.2.circlepath';
 /** Fallback frames: small enough to upload quickly, large enough for pose. */
-const FRAME_WIDTH = 480;
-// iOS captures VGA frames several times faster than full photos.
-const PICTURE_SIZE = Platform.OS === 'ios' ? '640x480' : undefined;
 
 const TICKS = 60;
 const DONE = '#34C759';
@@ -99,6 +97,9 @@ export default function FaceGestureStage({ gestures, expiresAt, submit, onDone, 
   const { width, height, fontScale = 1 } = useWindowDimensions();
   const [permission, requestPermission] = useCameraPermissions();
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [pictureSize, setPictureSize] = useState(Platform.OS === 'ios' ? '640x480' : undefined);
+  const chosenPictureSize = useRef(null);
+  const captureBusy = useRef(false);
   const [{ step, passed, progress, hint, phase }, setState] = useState({
     step: 0, passed: 0, progress: 0, hint: null, phase: 'tracking',
   });
@@ -124,28 +125,37 @@ export default function FaceGestureStage({ gestures, expiresAt, submit, onDone, 
   const gesture = gestures[step];
   const copy = COPY[gesture] || COPY.CENTER;
 
-  const captureFrame = useCallback(async (frameId) => {
+  const captureFrame = useCallback(async (frameId, { signal } = {}) => {
+    if (captureBusy.current) throw Object.assign(new Error('Capture busy'), { code: 'CAPTURE_FAILED' });
+    if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { code: 'CANCELLED' });
+    captureBusy.current = true;
+    try {
     if (NATIVE_TRACKING) {
       // Older native builds omit frameId and retain their capture method.
-      return Number.isInteger(frameId) ? camera.current?.captureFrame(frameId) : camera.current?.capture();
+      return await (Number.isInteger(frameId) ? camera.current?.captureFrame(frameId) : camera.current?.capture());
     }
-    let photo;
-    let frame;
-    try {
-      photo = await camera.current?.takePictureAsync({ quality: 0.5, shutterSound: false, exif: false });
-      if (!photo?.uri) return null;
-      // Re-encoding also bakes the orientation into the pixels.
-      frame = await ImageManipulator.manipulateAsync(photo.uri,
-        photo.width > FRAME_WIDTH ? [{ resize: { width: FRAME_WIDTH } }] : [], {
-          compress: 0.6, format: ImageManipulator.SaveFormat.JPEG, base64: true,
-        });
-      return { base64: frame.base64 };
-    } finally {
-      // Only this capture's temporary files, never profile or gallery images.
-      const uris = [...new Set([photo?.uri, frame?.uri])].filter((uri) =>
-        FileSystem.cacheDirectory && uri?.startsWith(FileSystem.cacheDirectory));
-      await Promise.all(uris.map((uri) => FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {})));
+    return await captureVerificationFrame({
+      takePicture: () => camera.current?.takePictureAsync({ quality: 0.5, shutterSound: false, exif: false }),
+      manipulate: (uri, options) => ImageManipulator.ImageManipulator.manipulate(uri, options),
+      deleteFile: (uri) => FileSystem.deleteAsync(uri, { idempotent: true }),
+      cacheDirectory: FileSystem.cacheDirectory,
+      signal,
+    });
+    } finally { captureBusy.current = false; }
+  }, []);
+
+  const onFallbackReady = useCallback(async () => {
+    const view = camera.current;
+    if (!view || AppState.currentState !== 'active') return;
+    if (Platform.OS === 'android' && !chosenPictureSize.current) {
+      try {
+        const size = selectVerificationPictureSize(await view.getAvailablePictureSizesAsync());
+        if (camera.current !== view || AppState.currentState !== 'active') return;
+        chosenPictureSize.current = size || 'default';
+        if (size) { setPictureSize(size); return; } // CameraX emits ready again after rebinding.
+      } catch { chosenPictureSize.current = 'default'; }
     }
+    if (camera.current === view) runner.current?.cameraReady();
   }, []);
 
   useEffect(() => {
@@ -166,7 +176,20 @@ export default function FaceGestureStage({ gestures, expiresAt, submit, onDone, 
       gestures, nativeTracking: NATIVE_TRACKING, capture: captureFrame,
       submit: (...args) => callbacks.current.submit(...args),
       onChange: setState,
-      onDone: () => callbacks.current.onDone?.(),
+      onDone: () => {
+        const view = camera.current;
+        // A terminal gesture acknowledgement is not permission to overlap cameras.
+        void (async () => {
+          try {
+            if (typeof view?.stop === 'function') await view.stop();
+            if (runner.current !== current) return;
+            if (AppState.currentState !== 'active') callbacks.current.onFail?.('CANCELLED');
+            else callbacks.current.onDone?.();
+          } catch {
+            if (runner.current === current) callbacks.current.onFail?.('CAMERA_UNAVAILABLE');
+          }
+        })();
+      },
       onFail: (code) => callbacks.current.onFail?.(code),
       onCancel: () => callbacks.current.onCancel?.(),
     });
@@ -250,8 +273,9 @@ export default function FaceGestureStage({ gestures, expiresAt, submit, onDone, 
   }, [appActive, hint, hintPop, reduceMotion]);
 
   const onFaceUpdate = useCallback(({ nativeEvent }) => runner.current?.faceUpdate(nativeEvent), []);
-  const onCameraError = useCallback(() => {
-    if (AppState.currentState === 'active') runner.current?.fail('CAMERA_UNAVAILABLE');
+  const onCameraError = useCallback((event) => {
+    if (AppState.currentState === 'active') runner.current?.fail(
+      event?.nativeEvent?.code === 'DEVICE_MEMORY_LOW' ? 'DEVICE_MEMORY_LOW' : 'CAMERA_UNAVAILABLE');
   }, []);
 
   const ticks = useMemo(
@@ -323,9 +347,9 @@ export default function FaceGestureStage({ gestures, expiresAt, submit, onDone, 
                   ref={camera}
                   facing="front"
                   mode="picture"
-                  pictureSize={PICTURE_SIZE}
+                  pictureSize={pictureSize}
                   animateShutter={false}
-                  onCameraReady={() => runner.current?.cameraReady()}
+                  onCameraReady={onFallbackReady}
                   onMountError={onCameraError}
                   style={StyleSheet.absoluteFill}
                 />

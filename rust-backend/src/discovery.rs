@@ -56,7 +56,7 @@ async fn begin(state: &AppState) -> Result<Transaction<'_, Postgres>, ApiError> 
 }
 
 // All privacy decisions use authoritative SQL rows in one snapshot, never a listener cache.
-const CANDIDATES: &str = r#"SELECT * FROM (SELECT p.user_id,p.raw,p.revision,p.face_verified,p.discoverable,p.is_new,p.visibility,
+const CANDIDATES: &str = r#"SELECT * FROM (SELECT p.user_id,p.raw,p.revision,p.face_verified,p.discoverable,p.is_new,p.visibility,a.email AS institution_email,
  (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,
  e.record AS entitlement,
  EXISTS(SELECT 1 FROM blocks b WHERE (b.actor_id=$1 AND b.target_id=p.user_id) OR (b.actor_id=p.user_id AND b.target_id=$1)) AS blocked,
@@ -119,7 +119,15 @@ pub async fn discover(
             .bind(&actor.uid)
             .fetch_optional(&mut *tx)
             .await?;
-    let validated = filters::validate(&request.filters, entitlement.as_ref(), now)?;
+    let mut validated = filters::validate(&request.filters, entitlement.as_ref(), now)?;
+    let staff =
+        actor.role == "admin" || crate::admin::is_super_admin(&actor.email, actor.email_verified);
+    crate::education::constrain(
+        &mut validated,
+        &actor.email,
+        policy::has_plan_feature(entitlement.as_ref(), "advancedFilters", now),
+        staff,
+    )?;
     let scope = scope(&validated, &date, viewer_row.get("revision"));
     let (snapshot_id, ranked, start) = if let Some(cursor) =
         request.cursor.as_deref().filter(|s| !s.is_empty())
@@ -186,7 +194,8 @@ pub async fn discover(
                     continue;
                 }
                 let raw = raw_with_timestamp(row);
-                let candidate = projection::visible_match_record(&raw);
+                let mut candidate = projection::visible_match_record(&raw);
+                candidate.raw.insert("universityId".into(), json!(crate::education::id(&row.get::<String,_>("institution_email"))));
                 let distance = crate::distance::visible_distance_km(&rank_viewer, &candidate);
                 if !filters::matches_at(&candidate, &rank_filters, distance, &rank_date, now) {
                     continue;
@@ -253,7 +262,13 @@ pub async fn discover(
                 return Err(ApiError::new("aborted", "ข้อมูลโปรไฟล์เปลี่ยน กรุณาค้นหาใหม่"));
             }
             let raw = raw_with_timestamp(row);
-            let candidate = projection::visible_match_record(&raw);
+            let mut candidate = projection::visible_match_record(&raw);
+            candidate.raw.insert(
+                "universityId".into(),
+                json!(crate::education::id(
+                    &row.get::<String, _>("institution_email")
+                )),
+            );
             let distance = crate::distance::visible_distance_km(&viewer, &candidate);
             if !filters::matches_at(&candidate, &validated, distance, &date, now) {
                 continue;
@@ -271,7 +286,16 @@ pub async fn discover(
             profile["isFaceVerified"] = json!(row.get::<bool, _>("face_verified"));
             profile["compatibility"] = json!(result.score);
             profile["matchReasons"] = json!(result.reasons);
-            profile["distance"] = json!(distance);
+            // "ซ่อนระยะห่างของฉัน" hides only the displayed value.
+            if projection::privacy_flag(&raw, "showDistance") != Some(false) {
+                profile["distance"] = json!(distance);
+            }
+            if projection::privacy_flag(&raw, "smartPhotos") == Some(true) {
+                projection::rotate_lead_photo(
+                    &mut profile,
+                    &format!("{}:{}", actor.uid, ranked.id),
+                );
+            }
             profiles.push(profile);
             if profiles.len() == PAGE_SIZE {
                 break;

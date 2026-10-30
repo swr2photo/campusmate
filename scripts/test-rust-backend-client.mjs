@@ -17,6 +17,41 @@ function fixture(handler, options = {}) {
   return { client, calls, get saved() { return saved; } };
 }
 
+const pendingMfa = () => ({ accessToken: '', refreshToken: '', expiresIn: 0, user: { uid: 'alice' }, mfa: { required: true, ticket: 'e'.repeat(64), kind: 'login', url: `${ORIGIN}/v1/mfa/page` } });
+for (const [method, args] of [['signIn', ['a', 'pw']], ['signUp', ['a', 'pw']], ['signInWithGoogle', ['google']], ['exchangeFirebase', ['firebase']]]) {
+  test(`${method} publishes and persists no session until the server verifies the second factor`, async () => {
+    const gate = deferred(); let called = false;
+    const f = fixture(req => reply(req.path.endsWith('/exchange') ? tokens('alice') : pendingMfa()), {
+      performSecondFactor: async (challenge, request, context) => {
+        called = true; assert.equal(context.origin, ORIGIN); assert.equal(challenge.required, true);
+        await gate.promise; assert.equal(context.isCurrent(), true);
+        return request('/v1/mfa/exchange', { body: { code: 'x' } });
+      },
+    });
+    const login = f.client[method](...args); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(called, true); assert.equal(f.client.user, null); assert.equal(f.saved, null);
+    gate.resolve(); await login; assert.equal(f.client.user.uid, 'alice'); assert.equal(f.saved.user.uid, 'alice');
+  });
+}
+test('MFA fails closed for an old client or a cancelled browser', async () => {
+  for (const handler of [undefined, async () => { throw Object.assign(Error('cancelled'), { code: 'auth/cancelled' }); }]) {
+    const f = fixture(() => reply(pendingMfa()), { performSecondFactor: handler });
+    await assert.rejects(f.client.signIn('a', 'pw'));
+    assert.equal(f.saved, null); assert.equal(f.client.user, null);
+  }
+});
+test('logout while MFA is open blocks exchange and cannot revive the account', async () => {
+  const gate = deferred(); let current;
+  const f = fixture(() => reply(pendingMfa()), { performSecondFactor: async (_, request, context) => {
+    current = context; await gate.promise;
+    return request('/v1/mfa/exchange', { body: {} });
+  } });
+  const login = f.client.signIn('a', 'pw'); await new Promise(resolve => setImmediate(resolve));
+  await f.client.signOut(); assert.equal(current.isCurrent(), false); gate.resolve();
+  await assert.rejects(login, error => error.code === 'account-changed');
+  assert.equal(f.calls.length, 1); assert.equal(f.saved, null); assert.equal(f.client.user, null);
+});
+
 test('only a bare HTTPS origin can receive credentials', () => {
   assert.equal(normalizeRustOrigin(`${ORIGIN}/`), ORIGIN);
   for (const bad of ['http://api.example.test', `${ORIGIN}/api`, `${ORIGIN}?token=x`, 'https://user:password@api.example.test', `${ORIGIN}#x`]) {

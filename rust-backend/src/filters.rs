@@ -20,7 +20,8 @@ const ADVANCED_KEYS: [&str; 5] = [
     "availabilityWeekdays",
     "paces",
 ];
-const ALLOWED_KEYS: [&str; 13] = [
+const ALLOWED_KEYS: [&str; 14] = [
+    "universities",
     "genders",
     "minAge",
     "maxAge",
@@ -40,6 +41,7 @@ const RESERVED: [&str; 3] = ["__proto__", "prototype", "constructor"];
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryFilters {
+    pub universities: Vec<String>,
     pub min_age: f64,
     pub max_age: f64,
     pub distance_km: f64,
@@ -137,6 +139,7 @@ pub fn validate(
     }
     let list = |key: &str| string_array(input.get(key), 30, "รายการตัวกรองไม่ถูกต้อง");
     let mut filters = DiscoveryFilters {
+        universities: list("universities")?,
         min_age,
         max_age,
         distance_km,
@@ -270,6 +273,7 @@ pub fn matches(profile: &UserRecord, filters: &DiscoveryFilters, distance: Optio
         None => return false,
     };
     if age < filters.min_age
+        || !selected(&filters.universities, "universityId")
         || age > filters.max_age
         || !selected(&filters.genders, "gender")
         || !selected(&filters.faculties, "faculty")

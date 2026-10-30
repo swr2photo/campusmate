@@ -35,7 +35,9 @@ EXPECTED_AWS_PROJECT = "502731779521"
 EXPECTED_GCP_PROJECT = "campusmate-7f1ab"
 EXPECTED_ORGANIZATION = "o-0yiwm4s86j"
 EXPECTED_MAIL_HOST = "ep-young-bonus-b3777j39-pooler.c-4.ap-southeast-1.aws.neon.tech"
-EXPECTED_EMAIL_ORIGIN = "https://campusmate-backend-502731779521.fly.dev"
+# Account-email links open the website's action pages; *.fly.dev failed to
+# resolve on Thai home networks (2026-10-30), so links must not point there.
+EXPECTED_EMAIL_ORIGIN = "https://getcampusmate.app"
 STAGING_APPS = {
     "api": "campusmate-backend-502731779521",
     "mail": "campusmate-mail-staging-502731779521",

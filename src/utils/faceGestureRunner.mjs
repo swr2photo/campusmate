@@ -22,6 +22,7 @@ export function createGestureRunner({ gestures, nativeTracking, capture, submit,
   let ready = false;
   let busy = false;
   let closed = false;
+  const captureLifetime = new AbortController();
   let timer = null;
   let continuation = null;
   let consecutive = 0;
@@ -51,6 +52,7 @@ export function createGestureRunner({ gestures, nativeTracking, capture, submit,
   const finish = (outcome, code) => {
     if (closed) return;
     closed = true;
+    captureLifetime.abort();
     clearTimer();
     clearCapture();
     continuation = null;
@@ -136,7 +138,7 @@ export function createGestureRunner({ gestures, nativeTracking, capture, submit,
     if (!sampling() || capturing || captureTimer !== null) return;
     capturing = true;
     const taken = generation;
-    Promise.resolve().then(() => capture()).then((frame) => {
+    Promise.resolve().then(() => capture(undefined, { signal: captureLifetime.signal })).then((frame) => {
       capturing = false;
       if (closed || taken !== generation) { pump(); return; }
       if (!frame?.base64) throw Object.assign(new Error('No camera frame'), { code: 'CAPTURE_FAILED' });
@@ -176,7 +178,7 @@ export function createGestureRunner({ gestures, nativeTracking, capture, submit,
     const step = state.step;
     update({ phase: 'sending' });
     try {
-      const frame = await capture(frameId);
+      const frame = await capture(frameId, { signal: captureLifetime.signal });
       if (closed) return;
       // Do not upload a frame collected while the camera was being suspended.
       if (!active) { busy = false; update({ phase: 'tracking', progress: 0 }); return; }

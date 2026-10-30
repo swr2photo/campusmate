@@ -524,6 +524,12 @@ function messageContent(message) {
   const content = {
     text: String(message?.text || ''),
   };
+  if (message?.editedAt) {
+    content.editedAt = Number(message.editedAt);
+  }
+  if (message?.isEdited) {
+    content.isEdited = true;
+  }
   if (message?.mediaType) {
     content.mediaType = String(message.mediaType);
   }
@@ -601,6 +607,8 @@ export function encryptMessageRecord(message, conversationKey) {
   }
   // These fields are routing/UI metadata and contain no message body.
   if (message.isSystem) encryptedMessage.isSystem = true;
+  if (message.isEdited) encryptedMessage.isEdited = true;
+  if (message.editedAt) encryptedMessage.editedAt = message.editedAt;
   if (message.forwarded) encryptedMessage.forwarded = true;
   if (message.forwardedFrom) encryptedMessage.forwardedFrom = message.forwardedFrom;
   if (message.hiddenFor) encryptedMessage.hiddenFor = message.hiddenFor;

@@ -7,19 +7,20 @@ import PlacePhoto from './PlacePhoto';
 import { PressScale } from './activities/motion';
 import { categoryMeta } from './activities/categories';
 import { radius, shadow, useTheme } from '../theme';
+import { spotUsageCount } from '../utils/spotSearch.mjs';
 
 // Mint is too light for small text on its own soft background.
 const SELECTED_TEXT = '#0B7A55';
 
 // Height follows the content, so long Thai names and larger text wrap
 // instead of being clipped by a fixed aspect ratio.
-export default React.memo(function PlacePreviewCard({ spot, selected = false, onPress }) {
+export default React.memo(function PlacePreviewCard({ spot, selected = false, onPress, showUsage = false }) {
   const { colors, isDark } = useTheme();
   const meta = categoryMeta(spot.category);
   return (
     <PressScale>
       <Pressable nativeCardSurface accessibilityRole="button"
-        accessibilityLabel={`ดูรายละเอียด ${spot.name}${spot.distance ? ` ห่าง ${spot.distance}` : ''}${selected ? ' จุดนัดหมายของคุณ' : ''}`}
+        accessibilityLabel={`ดูรายละเอียด ${spot.name}${showUsage ? ` ${spotUsageCount(spot)} นัดหมายและตี้ใน 30 วัน` : ''}${spot.distance ? ` ห่าง ${spot.distance}` : ''}${selected ? ' จุดนัดหมายของคุณ' : ''}`}
         accessibilityHint="เปิดข้อมูลสถานที่ นัดหมาย ปักหมุด และแผนที่"
         onPress={() => onPress?.(spot)}
         style={({ pressed }) => [styles.card, shadow.card, {
@@ -35,11 +36,17 @@ export default React.memo(function PlacePreviewCard({ spot, selected = false, on
           {selected ? <View style={[styles.selected, { backgroundColor: colors.mint }]}><FeatureIcon name="checkmark" size={11} color="#FFFFFF" /></View> : null}
         </View>
         <View style={styles.copy}>
-          <Text numberOfLines={1} style={[styles.category, { color: selected ? (isDark ? colors.mint : SELECTED_TEXT) : colors.inkMuted }]}>
-            {selected ? 'จุดนัดหมายของคุณ' : spot.categoryLabel || 'สถานที่ใน ม.อ.'}
+          <Text numberOfLines={showUsage ? 2 : 1} style={[styles.category, { color: selected ? (isDark ? colors.mint : SELECTED_TEXT) : colors.inkMuted }]}>
+            {showUsage ? `${spotUsageCount(spot).toLocaleString('th-TH')} นัดหมาย/ตี้ · 30 วัน` : selected ? 'จุดนัดหมายของคุณ' : spot.categoryLabel || 'สถานที่ใน ม.อ.'}
           </Text>
           <Text numberOfLines={2} style={[styles.name, { color: colors.ink }]}>{spot.name}</Text>
           <View style={styles.metaRow}>
+            {spot.rating ? (
+              <View style={styles.ratingBadge}>
+                <FeatureIcon color="#F59E0B" name="star.fill" size={10} />
+                <Text numberOfLines={1} style={[styles.ratingText, { color: colors.ink }]}>{spot.rating}</Text>
+              </View>
+            ) : null}
             {spot.distance ? (
               <View style={styles.distance}>
                 <FeatureIcon color={colors.accentText} name="location.fill" size={10} />
@@ -103,6 +110,8 @@ const styles = StyleSheet.create({
   metaRow: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   distance: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 3 },
   distanceText: { fontSize: 12, fontWeight: '700' },
+  ratingBadge: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 3 },
+  ratingText: { fontSize: 12, fontWeight: '700' },
   description: { flex: 1, fontSize: 12 },
   chevron: { alignItems: 'center', borderRadius: 14, height: 28, justifyContent: 'center', width: 28 },
 });

@@ -32,6 +32,9 @@ pub async fn me(
     ))
 }
 
+/// Keys of the profile "Interests" cards (src/data/profileInterestCards.js).
+pub const INTEREST_CARD_KEYS: &[&str] = &["eating", "watching", "movies", "team", "games", "artist"];
+
 pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
     let raw = profile
         .as_object()
@@ -73,6 +76,8 @@ pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
         "studentId",
         "notificationsEnabled",
         "consentAcceptedAt",
+        "interestCards",
+        "campusId",
     ];
     if raw.keys().any(|key| !KEYS.contains(&key.as_str())) {
         return Err(ApiError::invalid("มีฟิลด์ที่ไม่ได้รับอนุญาต"));
@@ -191,6 +196,24 @@ pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
     if raw.get("locationEnabled").is_some_and(|v| !v.is_boolean()) {
         return Err(ApiError::invalid("การตั้งค่าตำแหน่งไม่ถูกต้อง"));
     }
+    // "Interests ของฉัน" cards: a few short labels per known card.
+    if raw.get("interestCards").is_some_and(|v| {
+        v.as_object().is_none_or(|cards| {
+            cards.len() > INTEREST_CARD_KEYS.len()
+                || cards.iter().any(|(key, items)| {
+                    !INTEREST_CARD_KEYS.contains(&key.as_str())
+                        || items.as_array().is_none_or(|list| {
+                            list.len() > 5
+                                || list.iter().any(|item| {
+                                    item.as_str()
+                                        .is_none_or(|s| s.trim().is_empty() || s.chars().count() > 60)
+                                })
+                        })
+                })
+        })
+    }) {
+        return Err(ApiError::invalid("ข้อมูลความสนใจไม่ถูกต้อง"));
+    }
     Ok(())
 }
 
@@ -204,6 +227,22 @@ pub async fn save(
     validate_profile(&input.profile)?;
     let mut tx = state.db.begin().await?;
     crate::auth::lock_business_session(&mut tx, &headers, &principal.uid).await?;
+    if let Some(faculty) = input.profile.get("faculty").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let previous_faculty: Option<String> = sqlx::query_scalar("SELECT raw->>'faculty' FROM profiles WHERE user_id=$1").bind(&principal.uid).fetch_one(&mut *tx).await?;
+        if previous_faculty.as_deref() != Some(faculty) { crate::education::validate_faculty(&principal.email, faculty)?; }
+    }
+    // Places are scoped to this campus, so it must be one of your own school's.
+    if let Some(campus) = input.profile.get("campusId") {
+        if !campus.as_str().is_some_and(|id| crate::campus::belongs(&principal.email, id)) {
+            return Err(ApiError::invalid("วิทยาเขตนี้ไม่ใช่ของมหาวิทยาลัยคุณ"));
+        }
+    }
+    if let Some(selected) = input.profile.pointer("/matchingPreferences/university").and_then(Value::as_str).filter(|s| *s != "own") {
+        let previous_university: Option<String> = sqlx::query_scalar("SELECT raw#>>'{matchingPreferences,university}' FROM profiles WHERE user_id=$1").bind(&principal.uid).fetch_one(&mut *tx).await?;
+        let record = sqlx::query_scalar::<_,Value>("SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE").bind(&principal.uid).fetch_optional(&mut *tx).await?;
+        if previous_university.as_deref() != Some(selected) && selected != crate::education::id(&principal.email) && !policy::has_plan_feature(record.as_ref(), "advancedFilters", chrono::Utc::now().timestamp_millis()) { return Err(ApiError::plus_required("advancedFilters")); }
+        if selected != "all" && !crate::education::known(selected) { return Err(ApiError::invalid("มหาวิทยาลัยไม่ถูกต้อง")); }
+    }
     // A photo badge covers the photo it was verified against. Replacing that
     // photo revokes the badge and ends any attempt pinned to the old one.
     let previous: Option<String> =
@@ -401,5 +440,14 @@ mod tests {
         assert!(validate_profile(&json!({"age":17})).is_err());
         assert!(validate_profile(&json!({"privacy":{"showAge":"false"}})).is_err());
         assert!(validate_profile(&json!({"privacy":{"showLocation":{"hidden":true}}})).is_err());
+    }
+    #[test]
+    fn interest_cards_are_bounded() {
+        assert!(validate_profile(&json!({"interestCards":{"eating":["หมูกระทะ"],"games":[]}})).is_ok());
+        assert!(validate_profile(&json!({"interestCards":{"unknown":["x"]}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":{"eating":"หมูกระทะ"}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":{"eating":["a","b","c","d","e","f"]}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":{"eating":["   "]}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":["eating"]})).is_err());
     }
 }

@@ -35,12 +35,21 @@ const sameNotice = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || n
 function cleanNotice(value) {
   if (!value || typeof value !== 'object' || !['maintenance', 'incident'].includes(value.kind)) return null;
   const text = (input, limit) => (typeof input === 'string' ? input.trim().slice(0, limit) : '');
+  const list = (input, limit) =>
+    Array.isArray(input)
+      ? input
+          .map((item) => text(item, limit))
+          .filter(Boolean)
+          .slice(0, 200)
+      : [];
   const endsAt = text(value.endsAt, 40);
   return {
     kind: value.kind,
     title: text(value.title, 80),
     message: text(value.message, 600),
     endsAt: endsAt && Number.isFinite(Date.parse(endsAt)) ? endsAt : null,
+    allowedUids: list(value.allowedUids, 128),
+    allowedEmails: list(value.allowedEmails, 254).map((e) => e.toLowerCase()),
   };
 }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildActionCodeSettings,
   buildCampusVerifyEmail,
+  buildIosWaitlistConfirmationEmail,
   buildSignupVerifyEmail,
   buildGoogleSignInNoticeEmail,
   buildHostedEmailActionUrl,
@@ -278,4 +279,15 @@ test('sends transactional email through Resend API', async () => {
   assert.deepEqual(body.to, ['6710210317@psu.ac.th']);
   assert.equal(body.subject, 'ยืนยันอีเมลด่วน');
   assert.equal(body.headers['Importance'], 'high');
+});
+
+test('builds an iOS pre-registration waitlist confirmation email', () => {
+  const email = buildIosWaitlistConfirmationEmail({
+    email: '6710210317@psu.ac.th',
+    universityName: 'มหาวิทยาลัยสงขลานครินทร์ (ม.อ.)',
+  });
+  assert.match(email.subject, /ลงทะเบียนรอเปิดตัว CampusMate บน iOS/);
+  assert.match(email.html, /6710210317@psu\.ac\.th/);
+  assert.match(email.html, /มหาวิทยาลัยสงขลานครินทร์/);
+  assert.match(email.html, /สิทธิประโยชน์สำหรับผู้ลงทะเบียนล่วงหน้า/);
 });

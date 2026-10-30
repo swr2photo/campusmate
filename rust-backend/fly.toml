@@ -17,8 +17,12 @@ primary_region = "sin"
 
 [env]
   APP_ENV = "production"
-  BIND_HOST = "0.0.0.0"
+  BIND_HOST = "::"
   PORT = "8080"
+  MFA_ORIGIN = "https://api.getcampusmate.app"
+  # Passkeys belong to the registrable domain, so they keep working if the API
+  # moves to another getcampusmate.app subdomain. Changing this orphans them.
+  MFA_RP_ID = "getcampusmate.app"
   AWS_REGION = "ap-southeast-7"
   AWS_DEFAULT_REGION = "ap-southeast-7"
   AWS_ROLE_ARN = "arn:aws:iam::502731779521:role/campusmate-backend"
@@ -51,23 +55,14 @@ primary_region = "sin"
   # Public OAuth client IDs (web, iOS, Android); ID tokens must name one as audience.
   GOOGLE_OAUTH_CLIENT_IDS = "865275661439-fvhsudae20viohqniq13iufb7b97p7h4.apps.googleusercontent.com,865275661439-88thtqomehff31taquhc4srga14fbvav.apps.googleusercontent.com,865275661439-1md7lkrhld462jgfn7s1dnmbjrnl2ve4.apps.googleusercontent.com"
 
-[http_service]
-  internal_port = 8080
-  force_https = true
-  # Push delivery, receipt checks and expiry sweeps run inside the API process.
-  # Keep one staging instance alive even when there are no incoming requests.
-  auto_stop_machines = "off"
-  auto_start_machines = true
-  min_machines_running = 1
-
-  [[http_service.checks]]
-    interval = "30s"
-    timeout = "5s"
-    grace_period = "20s"
-    method = "GET"
-    # Liveness only: a database probe every 30 s would keep Neon from ever
-    # suspending. `/healthz` still checks the database for manual and deploy checks.
-    path = "/livez"
+[checks.livez]
+  port = 8080
+  type = "http"
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "20s"
+  method = "GET"
+  path = "/livez"
 
 [[vm]]
   cpu_kind = "shared"

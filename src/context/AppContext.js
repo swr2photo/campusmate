@@ -64,6 +64,7 @@ import {
   ensureAppointmentHistory,
   subscribeToAppointments,
   deleteMessageForUser,
+  editMessage,
   unsendMessage,
   reactToMessage,
   updateChatSettings,
@@ -95,6 +96,8 @@ import {
 } from '../services/offlineStorage';
 import { writeQueuedGroupMessage } from '../services/partyService';
 
+const PLACE_CATEGORY_IDS = new Set(PLACE_CATEGORIES.map((category) => category.id));
+
 function isAuthActionRequiredError(error) {
   if (!error) return false;
   const reason = error?.details?.reason;
@@ -110,6 +113,8 @@ import {
   saveCachedUserLocation,
 } from '../services/userLocationService';
 import { CAMPUS_SPOTS } from '../data/campusSpots';
+import { campusHoldsSpot } from '../utils/campusRadius';
+import { canonicalPlaceCategory, PLACE_CATEGORIES } from '../components/activities/categories';
 import { saveAccount } from '../services/accountStorage';
 import { getFastBootData, getFastBootMemory, saveFastBootData } from '../services/fastBootService';
 import AppSplashScreen from '../components/AppSplashScreen';
@@ -757,6 +762,8 @@ async function executeQueuedOperation(operation) {
       return updateChatSettings(payload.conversationId, userId, payload.settings);
     case 'unsendMessage':
       return unsendMessage(payload.conversationId, payload.messageId, userId);
+    case 'editMessage':
+      return editMessage(payload.conversationId, payload.messageId, userId, payload.newText);
     case 'deleteMessageForUser':
       return deleteMessageForUser(payload.conversationId, payload.messageId, userId);
     case 'reactToMessage':
@@ -848,6 +855,10 @@ export function AppProvider({ children }) {
   }, [discoveryRecycledProfileIds]);
   const [discoveryRetryKey, setDiscoveryRetryKey] = useState(0);
   const [campusSpots, setCampusSpots] = useState([]);
+  // From listSpots: the user's campus (null when their university has none
+  // yet) and every campus of their university. Undefined until the server
+  // says, or on the legacy backend, where every place is shown as before.
+  const [campusScope, setCampusScope] = useState({ campus: undefined, campuses: [] });
   const [incomingLikes, setIncomingLikes] = useState([]);
   const [serverPendingLikeCount, setServerPendingLikeCount] = useState(0);
   const [discoveryActionCount, setDiscoveryActionCount] = useState(0);
@@ -1511,7 +1522,10 @@ export function AppProvider({ children }) {
     const interactionTask = runAfterInteractionsHelper(() => {
       if (!active) return;
       const unsubscribers = [
-        subscribeToSpots(setCampusSpots, handleSubscriptionError('spots')),
+        subscribeToSpots((spots, scope) => {
+          setCampusSpots(spots);
+          if (scope) setCampusScope(scope);
+        }, handleSubscriptionError('spots')),
         subscribeToAppointments(user.id, setAppointments, handleSubscriptionError('appointments', { blocking: false })),
       ];
       unsubscribeSecondarySubscriptions = () => {
@@ -2924,8 +2938,13 @@ export function AppProvider({ children }) {
   const computedSpots = useMemo(() => {
     const firestoreSpotMap = new Map(campusSpots.map((s) => [s.id, s]));
 
-    // นำ CAMPUS_SPOTS ทั้งหมดมาแสดงเสมอ
-    const mergedList = CAMPUS_SPOTS.map((localSpot) => {
+    // สถานที่ในแอปเป็นของ ม.อ. หาดใหญ่ แสดงเฉพาะคนที่อยู่วิทยาเขตนั้น
+    // (สถานที่จากเซิร์ฟเวอร์ถูกกรองตามวิทยาเขตมาแล้ว)
+    const ownCampus = campusScope.campus;
+    const localSpots = ownCampus === undefined
+      ? CAMPUS_SPOTS
+      : CAMPUS_SPOTS.filter((spot) => campusHoldsSpot(ownCampus, spot));
+    const mergedList = localSpots.map((localSpot) => {
       const remote = firestoreSpotMap.get(localSpot.id);
       if (remote) {
         firestoreSpotMap.delete(localSpot.id);
@@ -2935,17 +2954,17 @@ export function AppProvider({ children }) {
           ?? normalizeCoordinate(remote.lat, -90, 90);
         const remoteLongitude = normalizeCoordinate(remote.longitude, -180, 180)
           ?? normalizeCoordinate(remote.lng, -180, 180);
+        // A remote category in the six-category scheme was set on purpose; an
+        // older one (cafe, chill, …) gives way to the curated local data.
+        const remoteCategory = PLACE_CATEGORY_IDS.has(remote.category) ? remote.category : null;
         return {
           ...localSpot,
           ...remote,
-          category: localSpot.category || remote.category,
-          categoryLabel: localSpot.categoryLabel || remote.categoryLabel,
-          group: localSpot.group || remote.group,
-          // Static campus entries are the source of truth for known spots.
-          // Firestore still provides coordinates when a local entry is missing
-          // a valid coordinate.
-          latitude: localLatitude ?? remoteLatitude,
-          longitude: localLongitude ?? remoteLongitude,
+          category: remoteCategory || localSpot.category,
+          categoryLabel: remote.categoryLabel || localSpot.categoryLabel,
+          group: (remoteCategory && remote.group) || localSpot.group,
+          latitude: remoteLatitude ?? localLatitude,
+          longitude: remoteLongitude ?? localLongitude,
         };
       }
       return localSpot;
@@ -2959,6 +2978,7 @@ export function AppProvider({ children }) {
         ?? normalizeCoordinate(remoteSpot.lng, -180, 180);
       mergedList.push({
         ...remoteSpot,
+        category: canonicalPlaceCategory(remoteSpot.category),
         ...(latitude !== null ? { latitude } : {}),
         ...(longitude !== null ? { longitude } : {}),
       });
@@ -2979,7 +2999,7 @@ export function AppProvider({ children }) {
       if (aDistance !== bDistance) return aDistance - bDistance;
       return String(a.name || '').localeCompare(String(b.name || ''), 'th');
     });
-  }, [campusSpots, profile?.latitude, profile?.longitude]);
+  }, [campusScope.campus, campusSpots, profile?.latitude, profile?.longitude]);
 
   const chooseMeetup = async (spot, schedule = null) => {
     const scheduleInfo = schedule
@@ -3277,6 +3297,47 @@ export function AppProvider({ children }) {
       { conversationId, messageId },
       () => unsendMessage(conversationId, messageId, user.id),
       { dedupeKey: `unsend:${conversationId}:${messageId}` }
+    );
+    return true;
+  };
+
+  const editMessageInChat = async (conversationId, messageId, newText) => {
+    const trimmedText = String(newText || '').trim();
+    if (!user?.id || !conversationId || !messageId || !trimmedText) return false;
+
+    const currentConversation = conversations.find((conversation) => conversation.id === conversationId);
+    const existingMessage = (currentConversation?.messages || []).find((m) => m.id === messageId);
+    if (existingMessage) {
+      const createdAt = existingMessage.createdAt?.toDate ? existingMessage.createdAt.toDate().getTime() : (existingMessage.createdAt || existingMessage.time || 0);
+      if (createdAt && (Date.now() - createdAt > 5 * 60 * 1000)) {
+        throw new Error('ไม่สามารถแก้ไขข้อความที่ส่งเกิน 5 นาทีแล้ว');
+      }
+    }
+
+    setConversations((current) => current.map((conversation) => {
+      if (conversation.id !== conversationId) return conversation;
+      const messages = (conversation.messages || []).map((message) => {
+        if (message.id !== messageId) return message;
+        return {
+          ...message,
+          text: trimmedText,
+          editedAt: Date.now(),
+          isEdited: true,
+        };
+      });
+      const isLatest = messages[messages.length - 1]?.id === messageId;
+      return {
+        ...conversation,
+        messages,
+        ...(isLatest ? { lastMessage: trimmedText } : {}),
+      };
+    }));
+
+    await runOrQueue(
+      'editMessage',
+      { conversationId, messageId, newText: trimmedText },
+      () => editMessage(conversationId, messageId, user.id, trimmedText),
+      { dedupeKey: `edit:${conversationId}:${messageId}` }
     );
     return true;
   };
@@ -3603,6 +3664,7 @@ export function AppProvider({ children }) {
     syncNow,
     toggleMeetupAcceptanceInChat,
     unblockUser,
+    editMessageInChat,
     unsendMessageInChat,
     updateChatSettingsInChat,
     updateMeetupSchedule,
@@ -3681,6 +3743,8 @@ export function AppProvider({ children }) {
     availableProfiles: filteredAvailableProfiles,
     blockedUserIds,
     campusSpots: computedSpots,
+    campus: campusScope.campus || null,
+    campuses: campusScope.campuses,
     hasMoreProfiles: hasMoreDiscoveryProfiles,
     incomingLikes,
     isDiscoveryReady,
@@ -3703,6 +3767,7 @@ export function AppProvider({ children }) {
     discoveryActionCount,
     acceptedIncomingLikes,
     blockedUserIds,
+    campusScope,
     computedSpots,
     decisionsError,
     decisionSnapshots,
@@ -3778,6 +3843,8 @@ export function AppProvider({ children }) {
     pendingOutgoingLikes,
     appointments: combinedAppointments,
     campusSpots: computedSpots,
+    campus: campusScope.campus || null,
+    campuses: campusScope.campuses,
     selectedMeetup,
     blockedUserIds,
     isOnline,
@@ -3793,6 +3860,7 @@ export function AppProvider({ children }) {
     activeConversations,
     combinedAppointments,
     blockedUserIds,
+    campusScope,
     computedSpots,
     filteredAvailableProfiles,
     hasMoreDiscoveryProfiles,

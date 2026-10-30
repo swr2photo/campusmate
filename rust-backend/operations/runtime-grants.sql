@@ -18,6 +18,7 @@ DO $$ BEGIN
 END $$;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO campusmate_api,campusmate_mail;
+GRANT SELECT ON public.education_institutions,public.education_faculties TO campusmate_api;
 GRANT SELECT ON public.accounts,public.profiles,public.entitlements,public.sessions,
     public.auth_challenges,public.blocks,public.decisions,public.action_receipts,
     public.conversations,public.encrypted_messages,public.encryption_devices,
@@ -30,10 +31,12 @@ GRANT INSERT,UPDATE,DELETE ON public.sessions,public.auth_challenges,public.bloc
 GRANT USAGE ON SEQUENCE public.decisions_sequence_seq,public.matching_history_sequence_seq,
     public.encrypted_messages_sequence_seq TO campusmate_api;
 GRANT INSERT ON public.outbox TO campusmate_api;
-GRANT SELECT(id,kind,user_id,created_at) ON public.outbox TO campusmate_api;
+GRANT SELECT(id,kind,user_id,created_at,delivered_at,finished_at,attempts,last_error_code) ON public.outbox TO campusmate_api;
 GRANT EXECUTE ON FUNCTION public.scrub_auth_outbox() TO campusmate_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.user_app_settings,public.user_presence TO campusmate_api;
 REVOKE ALL ON public.user_app_settings,public.user_presence FROM campusmate_mail;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes TO campusmate_api;
+REVOKE ALL ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes FROM campusmate_mail;
 -- In-app feedback: users file reports, admins triage them. Never deleted by
 -- the API; account deletion cascades.
 GRANT SELECT,INSERT ON public.app_feedback TO campusmate_api;
@@ -92,4 +95,8 @@ GRANT SELECT(user_id,kind,token_hash,expires_at,used_at) ON public.auth_challeng
 GRANT SELECT ON public.outbox TO campusmate_mail;
 GRANT UPDATE(payload,attempts,next_attempt_at,lease_id,locked_until,finished_at,
     last_error_code,delivered_at) ON public.outbox TO campusmate_mail;
+-- Public launch signup writes only this separate table. Only authenticated
+-- administrator operations can read or delete registrations through the API.
+REVOKE ALL ON public.ios_waitlist FROM PUBLIC,campusmate_api,campusmate_mail;
+GRANT SELECT,INSERT,DELETE ON public.ios_waitlist TO campusmate_api;
 COMMIT;

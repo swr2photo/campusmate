@@ -1,5 +1,6 @@
 import { getActivityCategory } from '../data/activityCategories';
 import { CAMPUS_SPOTS } from '../data/campusSpots';
+import { canonicalPlaceCategory } from '../components/activities/categories';
 
 // What someone is up to, derived only from what their profile already says
 // (their chosen meetup spot and activities) or real presence data. Nothing
@@ -7,6 +8,8 @@ import { CAMPUS_SPOTS } from '../data/campusSpots';
 
 const SPOT_BY_ID = Object.fromEntries(CAMPUS_SPOTS.map((spot) => [spot.id, spot]));
 const ACTIVITY_KIND = { study: 'studying', chill: 'cafe', food: 'cafe', running: 'running', sports: 'sports', gym: 'sports' };
+// Parks, clubs and halls have no fitting status icon, so they show as online.
+const PLACE_KIND = { sport: 'sports', coworking_and_study: 'studying', canteen_and_market: 'cafe' };
 
 function meetupTime(meetup) {
   const raw = meetup?.schedule?.time || meetup?.time;
@@ -25,7 +28,7 @@ export function statusBadgeFor(profile) {
   if (meetup?.name) {
     const spot = SPOT_BY_ID[meetup.id] || SPOT_BY_ID[meetup.spotId];
     const category = spot?.category || meetup.category;
-    const kind = category === 'cafe' ? 'cafe' : category === 'study' ? 'studying' : ACTIVITY_KIND[category] || 'online';
+    const kind = category === 'running' ? 'running' : PLACE_KIND[canonicalPlaceCategory(category)] || 'online';
     const time = meetupTime(meetup);
     return { kind, text: `นัดที่ ${meetup.name}${time ? ` ${time}` : ''}` };
   }

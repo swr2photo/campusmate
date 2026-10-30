@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
 import * as activities from '../src/data/activityCategories.js';
+import * as genders from '../src/data/genders.js';
 import { finishMatchingFilters } from '../src/utils/matchingFilterNavigation.js';
 import { isReliablePreviewUrl } from '../src/utils/trackPlayback.js';
 
@@ -23,7 +24,7 @@ const filters = source('src/screens/MatchingFiltersScreen.js'), app = source('sr
 const matchingFile = source('src/data/matchingFilters.js');
 const matchingNames = matchingFile.nodes.filter(node => node.type === 'ExportNamedDeclaration').flatMap(node =>
   node.declaration?.type === 'VariableDeclaration' ? node.declaration.declarations.map(value => value.id.name) : [node.declaration?.id?.name]).filter(Boolean);
-const matchingContext = vm.createContext({ ...activities });
+const matchingContext = vm.createContext({ ...activities, ...genders });
 const matchingSource = readFileSync('src/data/matchingFilters.js', 'utf8').replace(/import[\s\S]*?from '[^']+';?/g, '').replace(/^export /gm, '');
 vm.runInContext(matchingSource + `;globalThis.api = {${matchingNames.join(',')}};`, matchingContext);
 const matching = matchingContext.api;

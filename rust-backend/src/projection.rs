@@ -426,6 +426,9 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
         if !details.is_empty() {
             out.insert("activityDetails".into(), Value::Object(details));
         }
+        if let Some(cards) = interest_cards(raw.get("interestCards")) {
+            out.insert("interestCards".into(), cards);
+        }
     }
     if visible(raw, "showLocation") && raw.get("locationEnabled") != Some(&Value::Bool(false)) {
         if let Some(meetup) = meetup(raw.get("meetup"), visible(raw, "showAvailability")) {
@@ -436,6 +439,55 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
         out.insert("updatedAt".into(), updated_at.into());
     }
     out
+}
+
+/// Known "Interests" cards only, each a few short, de-duplicated labels.
+fn interest_cards(value: Option<&Value>) -> Option<Value> {
+    let cards = value?.as_object()?;
+    let mut out = Map::new();
+    for key in crate::profiles::INTEREST_CARD_KEYS {
+        let items = string_list(cards.get(*key), 5, 60);
+        if !items.is_empty() {
+            out.insert((*key).to_owned(), Value::Array(items));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// An owner's boolean privacy flag, `None` when it was never set.
+pub fn privacy_flag(raw: &Value, field: &str) -> Option<bool> {
+    raw.get("privacy")
+        .and_then(|privacy| privacy.get(field))
+        .and_then(Value::as_bool)
+}
+
+/// Smart Photos: each viewer sees a stable, viewer-specific first photo
+/// chosen from the owner's public photos (avatar and gallery swap places).
+pub fn rotate_lead_photo(profile: &mut Value, seed: &str) {
+    let Some(map) = profile.as_object_mut() else {
+        return;
+    };
+    let Some(avatar) = map.get("avatarUri").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    let Some(gallery) = map.get_mut("gallery").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if gallery.is_empty() {
+        return;
+    }
+    let hash = seed
+        .bytes()
+        .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let slot = (hash % (gallery.len() as u64 + 1)) as usize;
+    if slot == 0 {
+        return;
+    }
+    let Some(lead) = gallery[slot - 1].as_str().map(str::to_owned) else {
+        return;
+    };
+    gallery[slot - 1] = Value::String(avatar);
+    map.insert("avatarUri".into(), Value::String(lead));
 }
 
 /// Public response; contains neither account data nor exact coordinates or keys.
@@ -479,6 +531,30 @@ pub fn visible_match_record(raw: &Value) -> UserRecord {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn interest_cards_and_smart_photos() {
+        let raw = json!({"interestCards":{"eating":[" หมูกระทะ ","หมูกระทะ"],"secret":["x"]},
+            "privacy":{"smartPhotos":true,"showDistance":false},
+            "avatarUri":"https://cdn.example.test/a.jpg","gallery":["https://cdn.example.test/b.jpg"]});
+        let profile = discovery_profile("u1", &raw);
+        assert_eq!(profile["interestCards"], json!({"eating":["หมูกระทะ"]}));
+        assert_eq!(privacy_flag(&raw, "smartPhotos"), Some(true));
+        assert_eq!(privacy_flag(&raw, "showDistance"), Some(false));
+        assert_eq!(privacy_flag(&raw, "showAge"), None);
+        let hidden = discovery_profile("u1", &json!({"interestCards":{"eating":["x"]},"privacy":{"showActivity":false}}));
+        assert!(hidden.get("interestCards").is_none());
+        let mut leads = HashSet::new();
+        for seed in ["a", "b", "c", "d", "e", "f"] {
+            let mut copy = profile.clone();
+            rotate_lead_photo(&mut copy, seed);
+            let lead = copy["avatarUri"].as_str().unwrap_or_default().to_owned();
+            let rest = copy["gallery"][0].as_str().unwrap_or_default().to_owned();
+            assert_ne!(lead, rest);
+            leads.insert(lead);
+        }
+        assert_eq!(leads.len(), 2);
+    }
 
     #[test]
     fn allowlist_never_copies_account_secrets_nested_keys_or_exact_gps() {

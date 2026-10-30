@@ -14,16 +14,20 @@ import { GlassBackground, GlassIconButton, useLiquidGlass, withAlpha } from '../
 import AnimatedPin, { PIN_KINDS } from '../components/map/AnimatedPin';
 import WeatherBackdrop from '../components/weather/WeatherBackdrop';
 import CampusMascotWidget from '../components/weather/CampusMascotWidget';
-import { CAMPUS_SPOTS } from '../data/campusSpots';
-import { useAppAppointments, useAppConversations, useAppProfile } from '../context/AppContext';
+import { CAMPUS_SPOTS, getSpotsForCampus } from '../data/campusSpots';
+import { THAI_UNIVERSITY_CAMPUSES, detectUniversityFromEmail, getCampusById } from '../data/thaiUniversities';
+import { useAppAppointments, useAppConversations, useAppFeed, useAppProfile } from '../context/AppContext';
 import { useCampusWeather } from '../context/WeatherContext';
+import { useAnalytics } from '../context/AnalyticsContext';
 import { useResponsiveSize } from '../hooks/useResponsiveSize';
 import { isMeetupExpired } from '../utils/meetupTime';
 import { motion, useTheme } from '../theme';
+import { canonicalPlaceCategory } from '../components/activities/categories';
 
-// Illustrated 2.5D map of PSU Hat Yai. Positions come from the real spot
-// coordinates in campusSpots; buildings are drawn as extruded blocks so the
-// map reads in depth without a map SDK, works offline and follows the weather.
+// Illustrated 2.5D campus map. Positions come from the real spot coordinates
+// in campusSpots; buildings are drawn as extruded blocks so the map reads in
+// depth without a map SDK, works offline and follows the weather. PSU Hat Yai
+// has hand-drawn landmarks; other campuses get generated, unlabelled scenery.
 
 const PAD = 70;
 // Top bar: 44 pt controls this far below the status bar.
@@ -61,12 +65,15 @@ const ROADS = [
   ['spot-black-canyon-hospital', 'spot-psu-stadium'], ['spot-eng-plaza', 'spot-icc-hatyai'], ['spot-rong-chang', 'spot-lib-the-forest-24h'],
 ];
 
+// The six place categories, plus everything and my appointments.
 const FILTERS = [
   { id: 'all', label: 'ทั้งหมด', icon: 'map.fill' },
-  { id: 'cafe', label: 'คาเฟ่', icon: 'cup.and.saucer.fill' },
-  { id: 'study', label: 'อ่านหนังสือ', icon: 'book.fill' },
-  { id: 'sports', label: 'กีฬา', icon: 'basketball.fill' },
-  { id: 'chill', label: 'พักผ่อน', icon: 'leaf.fill' },
+  { id: 'sport', label: 'กีฬา', icon: 'basketball.fill' },
+  { id: 'coworking_and_study', label: 'อ่านหนังสือ', icon: 'book.fill' },
+  { id: 'canteen_and_market', label: 'อาหาร/คาเฟ่', icon: 'cup.and.saucer.fill' },
+  { id: 'recreation_and_park', label: 'พักผ่อน', icon: 'leaf.fill' },
+  { id: 'club_and_union', label: 'ชมรม', icon: 'person.3.fill' },
+  { id: 'auditorium_and_hall', label: 'หอประชุม', icon: 'building.columns.fill' },
   { id: 'appointment', label: 'นัดของฉัน', icon: 'calendar' },
 ];
 
@@ -150,14 +157,75 @@ function spreadPins(pins) {
 }
 
 function pinKind(category) {
-  if (category === 'cafe' || category === 'study' || category === 'running' || category === 'gym') return category;
-  if (category === 'sports') return 'sports';
-  return 'chill';
+  const kind = canonicalPlaceCategory(category);
+  return PIN_KINDS[kind] ? kind : 'recreation_and_park';
 }
 
 function seeded(index, salt) {
   const x = Math.sin(index * 91.7 + salt * 47.3) * 9631.17;
   return x - Math.floor(x);
+}
+
+/** A stable number per campus id, so its generated scenery never reshuffles. */
+function campusSeed(id) {
+  let hash = 7;
+  for (const char of String(id || '')) hash = (hash * 31 + char.charCodeAt(0)) % 100003;
+  return hash;
+}
+
+const SCENERY_COLORS = ['#9CC8FF', '#FFD08A', '#B9E4C9', '#F6B6C8', '#C9B6FF', '#FFC2A8'];
+
+/**
+ * Campuses without hand-drawn landmarks get unlabelled, generated scenery
+ * (blocks, paths, a pond) so the map does not read as an empty field. Only
+ * the pins are real places; nothing generated carries a name.
+ */
+function generateScenery(seed, pins, width, height) {
+  const near = (x, y, distance) => pins.some((pin) => Math.hypot(pin.x - x, pin.y - y) < distance);
+  const blocks = pins.map((pin, index) => ({
+    id: `pin-block-${pin.id}`,
+    x: pin.x,
+    y: pin.y + 38,
+    w: Math.round(62 + seeded(seed + index, 4) * 30),
+    h: Math.round(38 + seeded(seed + index, 5) * 14),
+    color: PIN_KINDS[pin.kind]?.color ? withAlpha(PIN_KINDS[pin.kind].color, 0.55) : SCENERY_COLORS[index % SCENERY_COLORS.length],
+  }));
+  const cols = 5;
+  const rows = 4;
+  const cellW = (width - PAD * 2) / cols;
+  const cellH = (height - PAD * 2) / rows;
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const cell = seed + row * cols + col;
+      if (seeded(cell, 6) < 0.3) continue;
+      const x = PAD + cellW * (col + 0.5 + (seeded(cell, 7) - 0.5) * 0.45);
+      const y = PAD + cellH * (row + 0.5 + (seeded(cell, 8) - 0.5) * 0.45);
+      if (near(x, y, 95)) continue;
+      blocks.push({
+        id: `block-${row}-${col}`,
+        x,
+        y,
+        w: Math.round(54 + seeded(cell, 9) * 42),
+        h: Math.round(34 + seeded(cell, 10) * 20),
+        color: SCENERY_COLORS[Math.floor(seeded(cell, 11) * SCENERY_COLORS.length)],
+      });
+    }
+  }
+  // A main road each way, and a short path from every place to the nearer one.
+  const midY = height * (0.42 + seeded(seed, 12) * 0.16);
+  const midX = width * (0.4 + seeded(seed, 13) * 0.2);
+  const roads = [
+    { id: 'road-main-x', from: { x: PAD * 0.6, y: midY }, to: { x: width - PAD * 0.6, y: midY } },
+    { id: 'road-main-y', from: { x: midX, y: PAD * 0.6 }, to: { x: midX, y: height - PAD * 0.6 } },
+    ...pins.map((pin) => (Math.abs(pin.y - midY) < Math.abs(pin.x - midX)
+      ? { id: `road-${pin.id}`, from: { x: pin.x, y: pin.y }, to: { x: pin.x, y: midY } }
+      : { id: `road-${pin.id}`, from: { x: pin.x, y: pin.y }, to: { x: midX, y: pin.y } })),
+  ];
+  // One pond in a quiet corner of the campus.
+  const pondX = PAD + (width - PAD * 2) * (seeded(seed, 14) < 0.5 ? 0.18 : 0.82);
+  const pondY = PAD + (height - PAD * 2) * (seeded(seed, 15) < 0.5 ? 0.22 : 0.78);
+  const ponds = near(pondX, pondY, 120) ? [] : [{ id: 'pond', x: pondX, y: pondY, w: 132, h: 80 }];
+  return { blocks, roads, ponds };
 }
 
 /** Block height below the roof, shared with the tag placement. */
@@ -201,11 +269,63 @@ export default function PSUCampusMapScreen() {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const glass = useLiquidGlass();
+  const { track } = useAnalytics();
   const { width, height, mapHeight, gutter } = useResponsiveSize();
-  const { condition, theme, temperature } = useCampusWeather();
   const { appointments = [] } = useAppAppointments();
   const { conversations = [] } = useAppConversations();
+  const { campusSpots: liveCampusSpots = [] } = useAppFeed() || {};
   const { profile } = useAppProfile();
+  const defaultCampus = useMemo(
+    () => detectUniversityFromEmail(profile?.campusEmail || profile?.email) || THAI_UNIVERSITY_CAMPUSES[0],
+    [profile?.campusEmail, profile?.email],
+  );
+  const [selectedCampusId, setSelectedCampusId] = useState(
+    typeof params.campus === 'string' ? params.campus : defaultCampus.campusId,
+  );
+  const selectedCampus = useMemo(() => getCampusById(selectedCampusId), [selectedCampusId]);
+  // Weather for the campus on the map, not a fixed one.
+  const weatherPlace = useMemo(() => ({
+    key: selectedCampus.campusId,
+    label: selectedCampus.campusNameTh,
+    latitude: selectedCampus.latitude,
+    longitude: selectedCampus.longitude,
+  }), [selectedCampus]);
+  const { condition, theme, temperature, rainProbability } = useCampusWeather(weatherPlace);
+
+  useEffect(() => {
+    track('screen_view', {
+      screen_name: 'psu-campus-map',
+      fps_guard: 'active',
+      campus: selectedCampusId,
+    });
+  }, [track, selectedCampusId]);
+  const allMergedSpots = useMemo(() => {
+    if (liveCampusSpots.length === 0) return CAMPUS_SPOTS;
+    const byId = new Map(CAMPUS_SPOTS.map((s) => [s.id, s]));
+    liveCampusSpots.forEach((s) => {
+      if (s?.id) byId.set(s.id, { ...byId.get(s.id), ...s });
+    });
+    return [...byId.values()];
+  }, [liveCampusSpots]);
+  const activeSpots = useMemo(
+    () => getSpotsForCampus(allMergedSpots, selectedCampusId),
+    [allMergedSpots, selectedCampusId],
+  );
+  const campusBounds = useMemo(() => {
+    const lats = activeSpots.map((s) => Number(s.latitude)).filter(Number.isFinite);
+    const lons = activeSpots.map((s) => Number(s.longitude)).filter(Number.isFinite);
+    if (selectedCampusId === 'psu-hatyai' && lats.length < 2) return BOUNDS;
+    // At least the campus's own area, so two nearby places are not stretched
+    // across the whole canvas and an empty campus still has a shape.
+    const half = (selectedCampus.radiusMeters || 1500) / 111000 * 0.7;
+    const lonHalf = half / Math.max(0.2, Math.cos(selectedCampus.latitude * Math.PI / 180));
+    return {
+      minLat: Math.min(selectedCampus.latitude - half, ...(lats.length ? [Math.min(...lats) - 0.0012] : [])),
+      maxLat: Math.max(selectedCampus.latitude + half, ...(lats.length ? [Math.max(...lats) + 0.0012] : [])),
+      minLon: Math.min(selectedCampus.longitude - lonHalf, ...(lons.length ? [Math.min(...lons) - 0.0012] : [])),
+      maxLon: Math.max(selectedCampus.longitude + lonHalf, ...(lons.length ? [Math.max(...lons) + 0.0012] : [])),
+    };
+  }, [activeSpots, selectedCampus, selectedCampusId]);
   const [filter, setFilter] = useState('all');
   const [selectedId, setSelectedId] = useState(typeof params.spot === 'string' ? params.spot : null);
   const night = condition === 'night';
@@ -217,14 +337,14 @@ export default function PSUCampusMapScreen() {
   const contentW = Math.round(width * 1.9);
   const contentH = Math.round(mapHeight * 1.7);
   const project = useCallback((latitude, longitude) => ({
-    x: PAD + ((longitude - BOUNDS.minLon) / Math.max(BOUNDS.maxLon - BOUNDS.minLon, 1e-6)) * (contentW - PAD * 2),
-    y: PAD + ((BOUNDS.maxLat - latitude) / Math.max(BOUNDS.maxLat - BOUNDS.minLat, 1e-6)) * (contentH - PAD * 2),
-  }), [contentH, contentW]);
+    x: PAD + ((longitude - campusBounds.minLon) / Math.max(campusBounds.maxLon - campusBounds.minLon, 1e-6)) * (contentW - PAD * 2),
+    y: PAD + ((campusBounds.maxLat - latitude) / Math.max(campusBounds.maxLat - campusBounds.minLat, 1e-6)) * (contentH - PAD * 2),
+  }), [campusBounds, contentH, contentW]);
 
   // One pin per location; spots sharing a building collapse into a counted pin.
   const spotPins = useMemo(() => {
     const groups = new Map();
-    CAMPUS_SPOTS.forEach((spot) => {
+    activeSpots.forEach((spot) => {
       if (!Number.isFinite(spot.latitude) || !Number.isFinite(spot.longitude)) return;
       const key = `${spot.latitude.toFixed(4)},${spot.longitude.toFixed(4)}`;
       const group = groups.get(key);
@@ -232,7 +352,7 @@ export default function PSUCampusMapScreen() {
       else groups.set(key, { id: spot.id, spots: [spot], ...project(spot.latitude, spot.longitude) });
     });
     return [...groups.values()].map((group) => ({ ...group, kind: pinKind(group.spots[0].category), label: group.spots[0].name, count: group.spots.length }));
-  }, [project]);
+  }, [activeSpots, project]);
 
   // Upcoming meetups that have a real place on campus, with the other person's photo.
   const appointmentPins = useMemo(() => {
@@ -264,18 +384,25 @@ export default function PSUCampusMapScreen() {
 
   const visiblePins = useMemo(() => {
     const pins = filter === 'appointment' ? appointmentPins
-      : [...(filter === 'all' ? spotPins : spotPins.filter((pin) => pin.kind === filter || (filter === 'sports' && ['sports', 'gym', 'running'].includes(pin.kind)))),
+      : [...(filter === 'all' ? spotPins : spotPins.filter((pin) => pin.kind === filter)),
         ...(filter === 'all' ? appointmentPins : [])];
     return pins.map((pin) => placedById.get(pin.id) || pin);
   }, [appointmentPins, filter, placedById, spotPins]);
 
+  // Hat Yai's landmarks are drawn by hand; every other campus gets generated scenery.
+  const handDrawn = selectedCampusId === 'psu-hatyai';
+  const scenery = useMemo(
+    () => (handDrawn ? { blocks: [], roads: [], ponds: [] } : generateScenery(campusSeed(selectedCampusId), spotPins, contentW, contentH)),
+    [contentH, contentW, handDrawn, selectedCampusId, spotPins],
+  );
+
   // Landmark names sit under their building or ground shape.
-  const labels = useMemo(() => placeLabels(LANDMARKS.map((landmark) => {
+  const labels = useMemo(() => (handDrawn ? placeLabels(LANDMARKS.map((landmark) => {
     const spot = SPOT_BY_ID[landmark.spotId];
     const { x, y } = project(spot.latitude, spot.longitude);
     const bottom = landmark.kind ? landmark.h / 2 : landmark.h / 2 + blockDepth(landmark.h) - 8;
     return { id: landmark.spotId, label: landmark.label, x, y: y + bottom + 6 };
-  })), [project]);
+  })) : []), [handDrawn, project]);
 
   // ---- Map panning -------------------------------------------------------
   // The top bar and the bottom panel float over the map; the map can be
@@ -339,9 +466,9 @@ export default function PSUCampusMapScreen() {
 
   const listItems = useMemo(() => {
     if (filter === 'appointment') return appointmentPins.map((pin) => ({ id: pin.id, pinId: pin.id, title: pin.label, subtitle: 'นัดที่กำลังจะถึง', kind: 'appointment' }));
-    const spots = CAMPUS_SPOTS.filter((spot) => filter === 'all' || pinKind(spot.category) === filter || (filter === 'sports' && ['sports', 'gym', 'running'].includes(spot.category)));
+    const spots = activeSpots.filter((spot) => filter === 'all' || pinKind(spot.category) === filter);
     return spots.map((spot) => ({ id: spot.id, pinId: spotPins.find((pin) => pin.spots.some((item) => item.id === spot.id))?.id, title: spot.name, subtitle: [spot.categoryLabel, spot.busyTime].filter(Boolean).join(' · '), kind: pinKind(spot.category), rating: spot.rating }));
-  }, [appointmentPins, filter, spotPins]);
+  }, [activeSpots, appointmentPins, filter, spotPins]);
 
   const surface = isDark ? colors.surfaceContainerHigh : colors.card;
 
@@ -355,7 +482,7 @@ export default function PSUCampusMapScreen() {
         <GestureDetector gesture={pan}>
           <Animated.View style={[{ width: contentW, height: contentH }, mapStyle]}>
             <View style={[styles.ground, { backgroundColor: ground.grass }]} />
-            {ROADS.map(([fromId, toId]) => {
+            {(handDrawn ? ROADS : []).map(([fromId, toId]) => {
               const from = project(SPOT_BY_ID[fromId]?.latitude, SPOT_BY_ID[fromId]?.longitude);
               const to = project(SPOT_BY_ID[toId]?.latitude, SPOT_BY_ID[toId]?.longitude);
               if (![from.x, from.y, to.x, to.y].every(Number.isFinite)) return null;
@@ -363,10 +490,22 @@ export default function PSUCampusMapScreen() {
               const angle = Math.atan2(to.y - from.y, to.x - from.x);
               return <View key={`${fromId}-${toId}`} style={[styles.road, { backgroundColor: ground.road, left: (from.x + to.x) / 2 - length / 2, top: (from.y + to.y) / 2 - 7, width: length, transform: [{ rotate: `${angle}rad` }] }]} />;
             })}
+            {scenery.roads.map((road) => {
+              const length = Math.hypot(road.to.x - road.from.x, road.to.y - road.from.y);
+              const angle = Math.atan2(road.to.y - road.from.y, road.to.x - road.from.x);
+              return <View key={road.id} style={[styles.road, { backgroundColor: ground.road, left: (road.from.x + road.to.x) / 2 - length / 2, top: (road.from.y + road.to.y) / 2 - 7, width: length, transform: [{ rotate: `${angle}rad` }] }]} />;
+            })}
+            {scenery.ponds.map((pond) => (
+              <View key={pond.id} pointerEvents="none" style={[styles.abs, { left: pond.x - pond.w / 2, top: pond.y - pond.h / 2, width: pond.w, height: pond.h, borderRadius: pond.h, backgroundColor: ground.water, borderWidth: 3, borderColor: withAlpha('#FFFFFF', dark ? 0.15 : 0.6) }]}>
+                <View style={[styles.wave, { top: '30%', left: '22%' }, dark && styles.waveDark]} />
+                <View style={[styles.wave, { top: '55%', left: '45%' }, dark && styles.waveDark]} />
+              </View>
+            ))}
             {Array.from({ length: 46 }, (_, index) => (
               <View key={`tree-${index}`} style={[styles.tree, { left: seeded(index, 1) * contentW, top: seeded(index, 2) * contentH, backgroundColor: ground.tree, transform: [{ scale: 0.7 + seeded(index, 3) * 0.6 }] }]} />
             ))}
-            {LANDMARKS.map((landmark) => {
+            {scenery.blocks.map((block) => <Block key={block.id} x={block.x} y={block.y} w={block.w} h={block.h} color={block.color} dark={dark} lit={night} />)}
+            {(handDrawn ? LANDMARKS : []).map((landmark) => {
               const spot = SPOT_BY_ID[landmark.spotId];
               const { x, y } = project(spot.latitude, spot.longitude);
               if (landmark.kind === 'water') {
@@ -417,10 +556,10 @@ export default function PSUCampusMapScreen() {
           <GlassIconButton accessibilityLabel="ย้อนกลับ" icon="chevron.left" iconColor={colors.ink} iconSize={18} onPress={() => (router.canGoBack() ? router.back() : router.replace('/home'))} size={44} fallbackBackgroundColor={surface} />
           <View style={[styles.titlePill, { backgroundColor: glass ? 'transparent' : surface }]}>
             <GlassBackground style={{ borderRadius: 22 }} />
-            <Text style={[styles.title, { color: colors.ink }]}>แผนที่ ม.อ.</Text>
+            <Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{selectedCampus.campusNameTh}</Text>
             <View style={[styles.weatherChip, { backgroundColor: withAlpha(theme.accent, 0.18) }]}>
               <FeatureIcon name={theme.icon} size={13} color={theme.accent} />
-              <Text style={[styles.weatherText, { color: colors.ink }]}>{theme.label}{temperature != null ? ` ${temperature}°` : ''}</Text>
+              <Text numberOfLines={1} style={[styles.weatherText, { color: colors.ink }]}>{theme.label}{temperature != null ? ` ${temperature}°` : ''}</Text>
             </View>
           </View>
           <GlassIconButton accessibilityLabel="กลับไปกลางแผนที่" icon="scope" iconColor={colors.ink} iconSize={18} onPress={() => centerOn({ x: contentW / 2, y: contentH / 2 })} size={44} fallbackBackgroundColor={surface} />
@@ -433,10 +572,40 @@ export default function PSUCampusMapScreen() {
           <View>
             <View style={styles.handleArea}><View style={[styles.handle, { backgroundColor: colors.outlineVariant || colors.line }]} /></View>
             <View style={[styles.panelHeader, { paddingHorizontal: gutter }]}>
-              <CampusMascotWidget size={46} bubbleTone={isDark ? 'dark' : 'light'} onShowSpot={(spot) => { setFilter('all'); setSelectedId(spot.id); }} />
+              <CampusMascotWidget size={46} bubbleTone={isDark ? 'dark' : 'light'} place={weatherPlace} spots={activeSpots} onShowSpot={(spot) => { setFilter('all'); setSelectedId(spot.id); }} />
             </View>
           </View>
         </GestureDetector>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.filters, { paddingHorizontal: gutter, paddingBottom: 6 }]}>
+          {THAI_UNIVERSITY_CAMPUSES.map((campus) => {
+            const active = selectedCampusId === campus.campusId;
+            return (
+              <Pressable
+                key={campus.campusId}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setSelectedCampusId(campus.campusId);
+                  setSelectedId(null);
+                }}
+                style={[
+                  styles.filterChip,
+                  {
+                    height: 32,
+                    paddingHorizontal: 11,
+                    backgroundColor: active ? colors.ink : colors.chipIdle,
+                  },
+                ]}
+              >
+                <FeatureIcon name="graduationcap.fill" size={13} color={active ? colors.canvas : colors.inkMuted} />
+                <Text numberOfLines={1} style={[styles.filterText, { fontSize: 12, color: active ? colors.canvas : colors.inkMuted }]}>
+                  {campus.campusNameTh}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.filters, { paddingHorizontal: gutter }]}>
           {FILTERS.map((item) => {
             const active = filter === item.id;
@@ -453,9 +622,9 @@ export default function PSUCampusMapScreen() {
           data={listItems}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: gutter, paddingBottom: 24, gap: 8 }}
-          ListEmptyComponent={<Text style={[styles.empty, { color: colors.inkMuted }]}>{filter === 'appointment' ? 'ยังไม่มีนัดที่ระบุจุดบนแผนที่' : 'ไม่พบสถานที่ในหมวดนี้'}</Text>}
+          ListEmptyComponent={<Text style={[styles.empty, { color: colors.inkMuted }]}>{filter === 'appointment' ? 'ยังไม่มีนัดที่ระบุจุดบนแผนที่' : activeSpots.length ? 'ไม่พบสถานที่ในหมวดนี้' : `ยังไม่มีสถานที่ใน${selectedCampus.campusNameTh} ทีมงานกำลังเพิ่มให้`}</Text>}
           renderItem={({ item }) => {
-            const meta = PIN_KINDS[item.kind] || PIN_KINDS.chill;
+            const meta = PIN_KINDS[item.kind] || PIN_KINDS.recreation_and_park;
             const active = selectedId === item.pinId || selectedId === item.id;
             return (
               <Pressable accessibilityRole="button" accessibilityLabel={`${item.title} ${item.subtitle}`} onPress={() => { if (item.pinId) select(item.pinId); }}
@@ -498,8 +667,8 @@ const styles = StyleSheet.create({
   topBar: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 8, zIndex: 5 },
   topScrim: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 4 },
   titlePill: { flex: 1, minHeight: 44, borderRadius: 22, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, overflow: 'hidden' },
-  title: { fontSize: 16, fontWeight: '800' },
-  weatherChip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3, flexShrink: 1 },
+  title: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '800' },
+  weatherChip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3, flexShrink: 0, maxWidth: 150 },
   weatherText: { fontSize: 12, fontWeight: '700' },
   panel: {
     position: 'absolute', left: 0, right: 0, bottom: 0, borderTopLeftRadius: 28, borderTopRightRadius: 28, borderCurve: 'continuous',

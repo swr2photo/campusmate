@@ -3,6 +3,7 @@ import { fetch } from 'expo/fetch';
 import { getCurrentAuthUserId, getCurrentUserIdToken } from './authService';
 import { createFirebaseIdentityClient } from './firebaseIdentityProtocol.mjs';
 import { createPhotoVerification } from './photoVerificationProtocol.mjs';
+import { createNativeLivenessBridge } from './nativeLivenessBridge.mjs';
 import { RUST_BACKEND, rustAccessToken, rustUid, rustOrigin } from './rust/backend';
 
 // The native module wraps AWS's official SwiftUI / Jetpack Compose liveness
@@ -11,16 +12,7 @@ import { RUST_BACKEND, rustAccessToken, rustUid, rustOrigin } from './rust/backe
 // falling back to an unsafe photo upload.
 const native = requireOptionalNativeModule('FaceLiveness');
 
-const bridge = {
-  isAvailable: () => Boolean(native?.present),
-  async present(options) {
-    try {
-      return await native.present(options);
-    } catch (error) {
-      throw Object.assign(new Error('liveness'), { code: error?.code || 'SERVICE_UNAVAILABLE' });
-    }
-  },
-};
+const bridge = createNativeLivenessBridge(native);
 
 export const FACE_CONSENT_VERSION = process.env.EXPO_PUBLIC_FACE_CONSENT_VERSION || 'face-consent-2026-10';
 

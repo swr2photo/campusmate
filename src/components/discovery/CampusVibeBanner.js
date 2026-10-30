@@ -18,7 +18,7 @@ import { useTheme } from '../../theme';
  */
 export default function CampusVibeBanner({ count = 0, hasMore = false, style }) {
   const { isDark } = useTheme();
-  const { condition, theme, temperature } = useCampusWeather();
+  const { condition, theme, temperature, place } = useCampusWeather();
   const { bannerHeight } = useResponsiveSize();
   const look = mascotLookFor(condition);
   const ink = isDark || condition === 'night' ? theme.inkDark : theme.ink;
@@ -33,7 +33,7 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
       <View style={styles.copy}>
         <View style={styles.weatherRow}>
           <FeatureIcon name={theme.icon} size={13} color={ink} />
-          <Text numberOfLines={1} style={[styles.weather, { color: ink }]}>{theme.label}ที่ ม.อ.{temperature != null ? ` · ${temperature}°` : ''}</Text>
+          <Text numberOfLines={1} style={[styles.weather, { color: ink }]}>{theme.label}{place ? `ที่ ${place}` : ''}{temperature != null ? ` · ${temperature}°` : ''}</Text>
         </View>
         <Text numberOfLines={2} style={[styles.title, { color: ink }]}>
           {people ? `มีเพื่อน ${people} พร้อมหาเพื่อนทำกิจกรรม` : 'มาดูกันว่าวันนี้ใครว่างบ้าง'}
@@ -41,7 +41,7 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
       </View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="เปิดแผนที่ ม.อ."
+        accessibilityLabel={place ? `เปิดแผนที่ ${place}` : 'เปิดแผนที่มหาวิทยาลัย'}
         hitSlop={6}
         onPress={() => router.push('/campus-map')}
         style={({ pressed }) => [styles.mapButton, { backgroundColor: isDark || condition === 'night' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.78)' }, pressed && { opacity: 0.75 }]}

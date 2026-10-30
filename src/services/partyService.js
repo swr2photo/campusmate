@@ -58,12 +58,14 @@ export const approvePartyRequest = (partyId, requesterId, grants) => invoke('app
   partyId, requesterId, ...grants,
 });
 export const activateLegacyPartyChat = (partyId, initialGrants) => invoke('activateLegacyPartyChat', { partyId, initialGrants });
-export const searchCampusPlaces = async (search) => {
-  const result = await invoke('searchCampusPlaces', { query: search });
+// scope 'campus' (default) searches your own campus; 'offCampus' searches
+// public venues (cafes, restaurants, malls, libraries, parks) within 10 km.
+export const searchCampusPlaces = async (search, { scope = 'campus' } = {}) => {
+  const result = await invoke('searchCampusPlaces', { query: search, scope });
   return result?.places || [];
 };
-export const resolveCampusPlace = async (placeId) => {
-  const result = await invoke('resolveCampusPlace', { placeId });
+export const resolveCampusPlace = async (placeId, { scope = 'campus' } = {}) => {
+  const result = await invoke('resolveCampusPlace', { placeId, scope });
   return result?.place;
 };
 

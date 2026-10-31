@@ -65,6 +65,11 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       };
     } catch (_) {}
   }
+  // RevenueCat's browser mode (Expo Go and web only) pulls in about 1 MB of web
+  // SDK. Native builds use the RNPurchases module and never evaluate it.
+  if (platform !== 'web' && moduleName === '@revenuecat/purchases-js-hybrid-mappings') {
+    return { type: 'empty' };
+  }
   if (defaultResolveRequest) {
     return defaultResolveRequest(context, moduleName, platform);
   }

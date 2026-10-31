@@ -133,7 +133,7 @@ import {
   getEncryptionDevices,
 } from '../services/chatEncryptionService';
 
-const loginHeroPhoto = require('../../assets/login-campus-hero.png');
+const loginHeroPhoto = require('../../assets/login-campus-hero.jpg');
 
 const OFFLINE_SNAPSHOT_DEBOUNCE_MS = 2500;
 // How long the "server trouble" banner outlives the last backend failure.

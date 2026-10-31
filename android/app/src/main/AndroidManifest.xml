@@ -39,7 +39,11 @@
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="ALWAYS"/>
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0"/>
     <meta-data android:name="expo.modules.updates.EXPO_UPDATE_URL" android:value="https://u.expo.dev/5ca64c3a-3182-460f-87f6-2342aaba4e2f"/>
-    <provider android:name="com.google.android.gms.ads.MobileAdsInitProvider" android:authorities="${applicationId}.mobileadsinitprovider" tools:node="remove"/>
+    <!-- AdMob (what react-native-google-mobile-ads' config plugin writes for app.config.js). -->
+    <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" tools:replace="android:value" android:value="ca-app-pub-7265611747779271~9876895483"/>
+    <meta-data android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT" tools:replace="android:value" android:value="true"/>
+    <meta-data android:name="com.google.android.gms.ads.flag.OPTIMIZE_INITIALIZATION" tools:replace="android:value" android:value="true"/>
+    <meta-data android:name="com.google.android.gms.ads.flag.OPTIMIZE_AD_LOADING" tools:replace="android:value" android:value="true"/>
     <!-- Lock-screen playback controls are unused (no setActiveForLockScreen), so
          the media playback foreground service and its Play declaration are dropped. -->
     <service android:name="expo.modules.audio.service.AudioControlsService" tools:node="remove"/>

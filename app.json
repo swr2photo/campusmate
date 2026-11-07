@@ -3,7 +3,7 @@
     "name": "CampusMate",
     "slug": "campusmate",
     "scheme": "campusmate",
-    "version": "3.1.20",
+    "version": "3.2.4",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
@@ -15,18 +15,22 @@
       "bundleIdentifier": "com.campusmate.app",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "CampusMate ใช้กล้องเพื่อวิดีโอคอลและส่งรูปในห้องแชต ตามความยินยอมของคุณ",
         "NSMicrophoneUsageDescription": "CampusMate ใช้ไมโครโฟนเพื่อโทรด้วยเสียง วิดีโอคอล และส่งข้อความเสียง ตามความยินยอมของคุณ",
         "NSPhotoLibraryUsageDescription": "CampusMate เข้าถึงคลังรูปภาพเฉพาะเมื่อคุณเลือกส่งรูปหรือวิดีโอในห้องแชต",
         "NSLocationWhenInUseUsageDescription": "CampusMate ใช้ตำแหน่งขณะใช้งานเพื่อคำนวณระยะทางกับเพื่อนและจุดนัดหมายในรั้วมหาวิทยาลัย พิกัดจริงไม่ถูกแสดงบนโปรไฟล์สาธารณะ",
         "CADisableMinimumFrameDurationOnPhone": true,
-        "EXDevMenuShowFloatingActionButton": false
+        "EXDevMenuShowFloatingActionButton": false,
+        "UIBackgroundModes": [
+          "remote-notification"
+        ]
       }
     },
     "android": {
       "package": "com.campusmate.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 112,
+      "versionCode": 120,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#1E6FE0"
@@ -99,7 +103,8 @@
         "expo-notifications",
         {
           "color": "#237BE7",
-          "defaultChannel": "messages"
+          "defaultChannel": "messages",
+          "enableBackgroundRemoteNotifications": true
         }
       ],
       "expo-task-manager",
@@ -160,7 +165,7 @@
       "revenueCatAndroidKey": "goog_wGhMIrpFIUnKKTRWhfdemIvuxOi"
     },
     "owner": "doralikon",
-    "runtimeVersion": "3.1.20",
+    "runtimeVersion": "3.2.4",
     "updates": {
       "url": "https://u.expo.dev/5ca64c3a-3182-460f-87f6-2342aaba4e2f"
     }

@@ -4,11 +4,11 @@ import { MAX_PROFILE_PHOTOS } from '../data/profilePhotos';
 import { AppTextInput as TextInput } from '../components/AppText';
 import { useToast } from '../context/ToastContext';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, ScrollView, StyleSheet, Switch, useWindowDimensions, View } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, Animated, BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, ScrollView, StyleSheet, Switch, useWindowDimensions, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import ChatImageEditorModal from '../components/ChatImageEditorModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -34,10 +34,18 @@ import AvailabilityModal from '../components/AvailabilityModal';
 import FaceVerificationModal from '../components/FaceVerificationModal';
 import { uploadGalleryImage } from '../services/profileGalleryService';
 import LiquidGlassSegmentedControl from '../components/LiquidGlassSegmentedControl';
-import LiquidGlassView from '../components/LiquidGlassView';
+import ProfilePhotoThumbnail from '../components/ProfilePhotoThumbnail';
 import ProfileSettingsScreen from './ProfileSettingsScreen';
+import { buildProfilePreviewCandidate, hiddenProfileFields, profileDraftKey, profileEditorCompletion, profilePreviewNotes } from '../utils/profilePreview';
 import { compressProfileImage, validateImageSize, MAX_PROFILE_IMAGE_SIZE_MB } from '../utils/compressImage';
-import { isCommittedProfilePhoto } from '../utils/profilePhoto';
+import {
+  canBypassPhotoVerification,
+  galleryAfterPromotion,
+  isCommittedProfilePhoto,
+  isPrivilegedProfile,
+  sameProfilePhoto,
+  uniqueProfileGallery,
+} from '../utils/profilePhoto';
 import BentoPhotoGrid from '../components/BentoPhotoGrid';
 import { ScreenChrome, ScreenScrollView } from '../components/ScreenChrome';
 import { radius, spacing, type, useTheme } from '../theme';
@@ -84,6 +92,25 @@ function getInitialActivityDetails(profile) {
   return details;
 }
 
+// The editable values a saved profile opens with; also the clean baseline
+// that the unsaved-changes state compares against.
+function editorValuesFromProfile(profile, { faculty, year }) {
+  return {
+    name: profile.name || '',
+    faculty,
+    year,
+    age: profile.age ? String(profile.age) : DEFAULT_AGE,
+    gender: canonicalGender(profile.gender) || DEFAULT_GENDER,
+    activityDetails: getInitialActivityDetails(profile),
+    skill: profile.skill || '',
+    bio: profile.bio || '',
+    interests: getInitialInterests(profile),
+    avatarUri: profile.avatarUri || null,
+    gallery: uniqueProfileGallery(profile.avatarUri, profile.gallery),
+    favoriteTracks: Array.isArray(profile.favoriteTracks) ? profile.favoriteTracks.slice(0, MAX_FAVORITE_TRACKS) : [],
+  };
+}
+
 export function getProfileValidationError({ age, avatarUri, bio, faculty, gender, interests, name, pace, studentId, year, availability, availabilitySlots, requireComplete = true }) {
   if (!name || name.trim().length < 2) return 'กรุณากรอกชื่อของคุณ (อย่างน้อย 2 ตัวอักษร)';
   if (!gender) return 'กรุณาเลือกเพศของคุณ';
@@ -102,116 +129,88 @@ export function getProfileValidationError({ age, avatarUri, bio, faculty, gender
   return null;
 }
 
-function ProfilePreview({
-  activityDetails,
-  activities,
-  age,
-  availability,
-  availabilitySlots,
-  avatarUri,
-  bio,
-  colors,
-  faculty,
-  favoriteTracks,
-  gallery,
-  gender,
-  name,
-  onNavigateToEdit,
-  skill,
-  year,
-}) {
+const PREVIEW_NOTE_ICONS = { warning: 'exclamationmark.triangle.fill', info: 'info.circle.fill' };
+
+// The same card other students get in Discover, built from the draft with
+// their visibility rules applied. Notes above it say whether the card is
+// shown at all, which details are hidden and whether edits are unsaved.
+function ProfilePreview({ candidate, colors, notes = [], onEdit, onNoteAction, styles }) {
   const { isDark } = useTheme();
   const discoverStyles = React.useMemo(() => getDiscoverStyles(colors, isDark), [colors, isDark]);
   const insets = useSafeAreaInsets();
-  const { profile: myProfile } = useAppProfile();
+  const { width, height } = useWindowDimensions();
   const { getMeetupStats } = useAppActions();
-
-  const candidate = React.useMemo(() => {
-    return {
-      id: myProfile?.id || 'preview',
-      avatarUri,
-      gallery,
-      name,
-      age,
-      gender,
-      faculty,
-      year,
-      bio,
-      activities,
-      activityDetails,
-      skill,
-      availabilitySlots,
-      availability,
-      favoriteTracks,
-    };
-  }, [avatarUri, gallery, name, age, gender, faculty, year, bio, activities, activityDetails, skill, availabilitySlots, availability, favoriteTracks, myProfile]);
+  // Discover fills the screen; here the card is shortened so the notes and
+  // the first details stay in view.
+  const cardHeight = Math.round(Math.max(340, Math.min(height * 0.62, Math.min(width, 820) * 1.5)));
+  const ready = !notes.some((note) => note.tone === 'warning');
 
   const previewStyles = React.useMemo(() => ({
     ...discoverStyles,
     scrollContent: {
       ...discoverStyles.scrollContent,
       paddingHorizontal: 12,
-      paddingTop: 8,
-      paddingBottom: Math.max(insets.bottom + 24, 48),
+      paddingTop: 4,
+      paddingBottom: Math.max(insets.bottom + 96, 112),
     },
   }), [discoverStyles, insets.bottom]);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
-      <View style={{ paddingHorizontal: 14, paddingTop: 6, paddingBottom: 6 }}>
-        <ScreenChrome elevated
-          style={{
-            borderRadius: 18,
-            width: '100%',
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, paddingRight: 12 }}>
-            <FeatureIcon color={colors.primary} name="eye.fill" size={17} />
-            <Text style={{ fontSize: 13, lineHeight: 20, flexShrink: 1, fontWeight: '700', color: colors.ink }}>
-              ตัวอย่างโปรไฟล์ของคุณ
+      <View style={styles.previewNotice}>
+        <View style={styles.previewNoticeHead}>
+          <View style={[styles.previewNoticeIcon, { backgroundColor: ready ? colors.greenSoft : colors.amberSoft }]}>
+            <FeatureIcon color={ready ? colors.green : colors.amber} name={ready ? 'eye.fill' : 'eye.slash.fill'} size={17} />
+          </View>
+          <View style={styles.previewNoticeCopy}>
+            <Text accessibilityRole="header" style={styles.previewNoticeTitle}>
+              {ready ? 'เพื่อนเห็นโปรไฟล์ของคุณแบบนี้' : 'ตัวอย่างการ์ดในหน้าค้นหา'}
+            </Text>
+            <Text style={styles.previewNoticeSubtitle}>
+              {ready ? 'การ์ดนี้แสดงในหน้าค้นหาแล้ว ปัดรูปเพื่อดูรูปถัดไป' : 'เพื่อนใหม่ยังไม่เห็นการ์ดนี้ ดูรายละเอียดด้านล่าง'}
             </Text>
           </View>
-          {onNavigateToEdit ? (
+          {onEdit ? (
             <Pressable
-              hitSlop={6}
-              onPress={onNavigateToEdit}
+              accessibilityLabel="กลับไปแก้ไขโปรไฟล์"
               accessibilityRole="button"
-              accessibilityLabel="แก้ไขข้อมูลโปรไฟล์"
-              style={({ pressed }) => [
-                {
-                  backgroundColor: '#3B82F6',
-                  paddingHorizontal: 16,
-                  paddingVertical: 10,
-                  minHeight: 44,
-                  flexShrink: 0,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  borderRadius: 22,
-                  shadowColor: '#3B82F6',
-                  shadowOpacity: 0.35,
-                  shadowRadius: 8,
-                  shadowOffset: { width: 0, height: 3 },
-                  elevation: 3,
-                },
-                pressed && { opacity: 0.8 },
-              ]}
+              hitSlop={4}
+              onPress={onEdit}
+              style={({ pressed }) => [styles.previewEditButton, pressed && styles.pressedRow]}
             >
-              <FeatureIcon color="#FFFFFF" name="pencil" size={14} />
-              <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '800', color: '#FFFFFF' }}>
-                แก้ไขข้อมูล
-              </Text>
+              <FeatureIcon color={colors.accentText} name="pencil" size={14} />
+              <Text style={styles.previewEditButtonText}>แก้ไข</Text>
             </Pressable>
           ) : null}
-        </ScreenChrome>
+        </View>
+        {notes.map((note) => {
+          const tint = note.tone === 'warning' ? colors.amber : colors.accentText;
+          const actionable = Boolean(note.action && onNoteAction);
+          const content = (
+            <>
+              <FeatureIcon color={tint} name={PREVIEW_NOTE_ICONS[note.tone] || PREVIEW_NOTE_ICONS.info} size={15} />
+              <Text style={styles.previewNoteText}>{note.text}</Text>
+              {actionable ? <FeatureIcon color={colors.inkSoft} name="chevron.right" size={13} /> : null}
+            </>
+          );
+          return actionable ? (
+            <Pressable
+              accessibilityLabel={note.text}
+              accessibilityRole="button"
+              key={note.key}
+              onPress={() => onNoteAction(note.action)}
+              style={({ pressed }) => [styles.previewNote, pressed && styles.pressedRow]}
+            >
+              {content}
+            </Pressable>
+          ) : (
+            <View key={note.key} style={styles.previewNote}>{content}</View>
+          );
+        })}
       </View>
       <ProfileCardView
         candidate={candidate}
+        cardHeight={cardHeight}
         colors={colors}
         insets={{ ...insets, top: 0, bottom: insets.bottom }}
         isDark={isDark}
@@ -260,15 +259,15 @@ export default function ProfileScreen({
 
   const tabConfigs = useMemo(() => {
     const configMap = {
-      edit: { id: 'edit', label: 'แก้ไขโปรไฟล์' },
-      preview: { id: 'preview', label: 'ตัวอย่าง' },
-      settings: { id: 'settings', label: 'การตั้งค่า' },
+      edit: { id: 'edit', label: 'แก้ไข', icon: 'pencil' },
+      preview: { id: 'preview', label: 'ดูตัวอย่าง', icon: 'eye.fill' },
+      settings: { id: 'settings', label: 'การตั้งค่า', icon: 'gearshape.fill' },
     };
     return tabs.map((t) => configMap[t] || { id: t, label: t });
   }, [tabs]);
 
   const { profile } = useAppProfile();
-  const { saveProfile, markFaceVerified } = useAppActions();
+  const { saveProfile, markFaceVerified, refetchProfile } = useAppActions();
   const { user } = useAuth();
   const safeProfile = useMemo(() => ({
     ...(profile || {}),
@@ -300,7 +299,7 @@ export default function ProfileScreen({
   const [bio, setBio] = useState(safeProfile.bio || '');
   const [interests, setInterests] = useState(() => getInitialInterests(safeProfile));
   const [avatarUri, setAvatarUri] = useState(safeProfile.avatarUri || null);
-  const [gallery, setGallery] = useState(() => Array.isArray(safeProfile.gallery) ? safeProfile.gallery : []);
+  const [gallery, setGallery] = useState(() => uniqueProfileGallery(safeProfile.avatarUri, safeProfile.gallery));
   const [showSpotifySearch, setShowSpotifySearch] = useState(false);
   const [favoriteTracks, setFavoriteTracks] = useState(() => Array.isArray(safeProfile.favoriteTracks) ? safeProfile.favoriteTracks.slice(0, MAX_FAVORITE_TRACKS) : []);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
@@ -314,6 +313,14 @@ export default function ProfileScreen({
 
   const photoActionTimer = useRef(null);
   useEffect(() => () => clearTimeout(photoActionTimer.current), []);
+
+  const currentOwnerId = profile?.id || user?.uid || user?.id;
+  const photoOwnerRef = useRef(currentOwnerId);
+  photoOwnerRef.current = currentOwnerId;
+  useEffect(() => () => { photoOwnerRef.current = null; }, []);
+  const isFaceVerified = Boolean(safeProfile?.isFaceVerified);
+  const isAdminProfile = isPrivilegedProfile(safeProfile, user);
+  const canBypassVerification = useCallback((candidateUri) => canBypassPhotoVerification(safeProfile, user, candidateUri), [safeProfile, user]);
 
   const requestPhotoPermission = async () => {
     if (Platform.OS !== 'web') {
@@ -436,6 +443,41 @@ export default function ProfileScreen({
     }
   };
 
+  const openPhotoActionSheet = (index) => {
+    if (Platform.OS === 'ios') {
+      const isMain = index === 0;
+      const options = isMain
+        ? ['แก้ไขรูปภาพ', 'เปลี่ยนรูปภาพ', 'จัดการรูปภาพทั้งหมด', 'ลบรูปภาพ', 'ยกเลิก']
+        : ['แก้ไขรูปภาพ', 'เปลี่ยนรูปภาพ', 'ตั้งเป็นรูปหลัก', 'จัดการรูปภาพทั้งหมด', 'ลบรูปภาพ', 'ยกเลิก'];
+      const cancelButtonIndex = isMain ? 4 : 5;
+      const destructiveButtonIndex = isMain ? 3 : 4;
+
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title: isMain ? 'รูปโปรไฟล์หลัก' : `รูปที่ ${index + 1}`,
+          options,
+          cancelButtonIndex,
+          destructiveButtonIndex,
+        },
+        (buttonIndex) => {
+          if (buttonIndex === 0) {
+            handleEditPhoto(index);
+          } else if (buttonIndex === 1) {
+            handleReplacePhoto(index);
+          } else if (!isMain && buttonIndex === 2) {
+            handleMakeMainPhoto(index);
+          } else if ((isMain && buttonIndex === 2) || (!isMain && buttonIndex === 3)) {
+            router.push('/profile-photos');
+          } else if ((isMain && buttonIndex === 3) || (!isMain && buttonIndex === 4)) {
+            handleDeletePhoto(index);
+          }
+        }
+      );
+    } else {
+      setSelectedPhotoIndex(index);
+    }
+  };
+
   const triggerReplacePhoto = (index) => {
     setSelectedPhotoIndex(null);
     clearTimeout(photoActionTimer.current);
@@ -452,53 +494,90 @@ export default function ProfileScreen({
     }, 350);
   };
 
-  const handleMakeMainPhoto = (gallerySlotIndex) => {
+  const handleMakeMainPhoto = async (gallerySlotIndex) => {
     if (gallerySlotIndex === 0) return;
     const selectedUri = gallery[gallerySlotIndex - 1];
-    if (!selectedUri) return;
-    const remainingGallery = gallery.filter((_, i) => i !== gallerySlotIndex - 1);
-    const newGallery = avatarUri ? [avatarUri, ...remainingGallery] : remainingGallery;
-    setAvatarUri(selectedUri);
-    setGallery(newGallery);
-    onToast?.('ตั้งเป็นรูปโปรไฟล์หลักแล้ว', 'success');
+    const ownerId = photoOwnerRef.current;
+    if (!selectedUri || !ownerId || isProcessingImage) return;
+    try {
+      setIsProcessingImage(true);
+      setProcessingPhotoIndex(gallerySlotIndex);
+      const uploadedUri = /^https?:\/\//i.test(selectedUri)
+        ? selectedUri
+        : await uploadGalleryImage(selectedUri, ownerId);
+      if (photoOwnerRef.current !== ownerId) return;
+      const mappedGallery = gallery.map((uri) => (sameProfilePhoto(uri, selectedUri) ? uploadedUri : uri));
+      // Swap, not loss: the old main photo takes the promoted photo's slot.
+      const newGallery = galleryAfterPromotion(avatarUri, mappedGallery,
+        uploadedUri, MAX_PROFILE_PHOTOS - 1);
+      if (canBypassVerification(uploadedUri)) {
+        const committed = await handleSave({
+          avatarUri: uploadedUri,
+          gallery: newGallery,
+          isFaceVerified: true,
+          keepOpen: true,
+          successMessage: 'ตั้งรูปโปรไฟล์หลักเรียบร้อยแล้ว',
+        });
+        if (committed) {
+          setAvatarUri(uploadedUri);
+          setGallery(newGallery);
+          if (typeof refetchProfile === 'function') {
+            refetchProfile().catch(() => {});
+          }
+        }
+        return;
+      }
+      setVerificationCandidate({ uri: uploadedUri, ownerId, gallery: mappedGallery });
+      verificationPassedRef.current = false;
+      setShowFaceVerificationModal(true);
+    } catch (error) {
+      console.warn('[Profile] Main photo replacement upload failed:', error);
+      onToast?.(error?.message || 'อัปโหลดรูปหลักไม่สำเร็จ กรุณาลองอีกครั้ง', 'error');
+    } finally {
+      setIsProcessingImage(false);
+      setProcessingPhotoIndex(null);
+    }
   };
 
   const handleDeletePhoto = (index) => {
     if (index === 0) {
-      onToast?.('เลือกรูปหลักใหม่และยืนยันใบหน้าก่อนเปลี่ยนรูปเดิม', 'info');
+      onToast?.(profile?.isFaceVerified ? 'เลือกรูปหลักใหม่และยืนยันใบหน้าก่อนเปลี่ยนรูปเดิม' : 'เลือกรูปหลักใหม่ก่อนเปลี่ยนรูปเดิม', 'info');
     } else {
       setGallery((current) => current.filter((_, i) => i !== index - 1));
       onToast?.('นำรูปภาพออกจากโปรไฟล์แล้ว', 'info');
     }
   };
-  const currentOwnerId = profile?.id || user?.uid || user?.id;
-  const photoOwnerRef = useRef(currentOwnerId);
-  photoOwnerRef.current = currentOwnerId;
-  useEffect(() => () => { photoOwnerRef.current = null; }, []);
-  const isFaceVerified = Boolean(safeProfile?.isFaceVerified);
   const [discoverable, setDiscoverable] = useState(safeProfile.isDiscoverable ?? true);
   const [notifications, setNotifications] = useState(safeProfile.notificationsEnabled ?? true);
   const [privacy, setPrivacy] = useState(safeProfile.privacy || {});
-  const [expandedSection, setExpandedSection] = useState(initialSection || 'basic');
   const [saving, setSaving] = useState(false);
+  const [verifyExistingPhoto, setVerifyExistingPhoto] = useState(false);
+  const [baselineKey, setBaselineKey] = useState(null);
   const editorScrollRef = useRef(null);
-  const musicShortcutHandled = useRef(false);
-  const musicSectionYRef = useRef(0);
+  const sectionOffsetsRef = useRef({});
+  const pendingSectionRef = useRef(null);
   const verificationPassedRef = useRef(false);
 
+  // Every section is open; a shortcut (?section=music) scrolls to it once
+  // its position is known.
+  const scrollToSection = useCallback((key, y) => {
+    setTimeout(() => {
+      editorScrollRef.current?.scrollTo({ y: Math.max(y - 8, 0), animated: true });
+    }, 120);
+  }, []);
   useEffect(() => {
-    if (initialSection) {
-      setExpandedSection(initialSection);
-      if (initialSection === 'music') {
-        musicShortcutHandled.current = false;
-        if (musicSectionYRef.current > 0) {
-          setTimeout(() => {
-            editorScrollRef.current?.scrollTo({ y: musicSectionYRef.current, animated: true });
-          }, 150);
-        }
-      }
+    if (!initialSection || initialSection === 'basic') return;
+    const y = sectionOffsetsRef.current[initialSection];
+    if (typeof y === 'number') scrollToSection(initialSection, y);
+    else pendingSectionRef.current = initialSection;
+  }, [initialSection, scrollToSection]);
+  const rememberSectionOffset = (key) => ({ nativeEvent }) => {
+    sectionOffsetsRef.current[key] = nativeEvent.layout.y;
+    if (pendingSectionRef.current === key) {
+      pendingSectionRef.current = null;
+      scrollToSection(key, nativeEvent.layout.y);
     }
-  }, [initialSection]);
+  };
   const isRunningSelected = interests.includes('running');
   const pace = isRunningSelected ? getRunningPace(activityDetails) : '';
 
@@ -522,27 +601,80 @@ export default function ProfileScreen({
     ));
   };
 
+  const draftKey = profileDraftKey({ name, faculty, year, age, gender, activityDetails, skill, bio, interests, avatarUri, gallery, favoriteTracks });
+  const dirty = baselineKey !== null && draftKey !== baselineKey;
+
   React.useEffect(() => {
-    if (profile) {
-      setName(profile.name || '');
-      setFaculty(derivedFacultyFromId || profile.faculty || academicProfile.faculty || '');
-      setYear(derivedYearFromId || profile.year || academicProfile.year || '');
-      setAge(profile.age ? String(profile.age) : DEFAULT_AGE);
-      setGender(canonicalGender(profile.gender) || DEFAULT_GENDER);
-      setActivityDetails(getInitialActivityDetails(profile));
-      setSkill(profile.skill || '');
+    if (!profile) return;
+    const next = editorValuesFromProfile(profile, {
+      faculty: derivedFacultyFromId || profile.faculty || academicProfile.faculty || '',
+      year: derivedYearFromId || profile.year || academicProfile.year || '',
+    });
+    const nextKey = profileDraftKey(next);
+    // A remote refresh (or a privacy change made on another page) must not
+    // wipe unsaved edits. A save echo matches the draft and resets cleanly.
+    const keepDraft = baselineKey !== null && draftKey !== baselineKey && draftKey !== nextKey;
+    if (keepDraft) {
+      if (derivedFacultyFromId) setFaculty(derivedFacultyFromId);
+      if (derivedYearFromId) setYear(derivedYearFromId);
+    } else {
+      setName(next.name);
+      setFaculty(next.faculty);
+      setYear(next.year);
+      setAge(next.age);
+      setGender(next.gender);
+      setActivityDetails(next.activityDetails);
+      setSkill(next.skill);
       setAvailability(profile.availability || '');
       setAvailabilitySlots(Array.isArray(profile.availabilitySlots) ? profile.availabilitySlots : []);
-      setBio(profile.bio || '');
-      setInterests(getInitialInterests(profile));
-      setAvatarUri(profile.avatarUri || null);
-      setGallery(Array.isArray(profile.gallery) ? profile.gallery : []);
-      setFavoriteTracks(Array.isArray(profile.favoriteTracks) ? profile.favoriteTracks.slice(0, MAX_FAVORITE_TRACKS) : []);
-      setDiscoverable(profile.isDiscoverable ?? true);
-      setNotifications(profile.notificationsEnabled ?? true);
-      setPrivacy(profile.privacy || {});
+      setBio(next.bio);
+      setInterests(next.interests);
+      setAvatarUri(next.avatarUri);
+      setGallery(next.gallery);
+      setFavoriteTracks(next.favoriteTracks);
+      setBaselineKey(nextKey);
     }
+    setDiscoverable(profile.isDiscoverable ?? true);
+    setNotifications(profile.notificationsEnabled ?? true);
+    setPrivacy(profile.privacy || {});
   }, [profile, derivedFacultyFromId, derivedYearFromId, academicProfile.faculty, academicProfile.year]);
+
+  const photoCount = (avatarUri ? 1 : 0) + gallery.filter(Boolean).length;
+  const completion = profileEditorCompletion({ name, photoCount, faculty, year, age, gender, interests, bio });
+  // Badge state comes only from the server-loaded profile, and only for the
+  // main photo that is actually published.
+  const mainPhotoVerified = safeProfile.isFaceVerified === true && Boolean(avatarUri) && sameProfilePhoto(avatarUri, safeProfile.avatarUri);
+  const canVerifyMainPhoto = !isFirstSetup && !isAdminProfile && safeProfile.isFaceVerified !== true && Boolean(safeProfile.avatarUri);
+  const nameMaxLength = Math.max(50, (safeProfile.name || '').length);
+  const bioMaxLength = Math.max(500, (safeProfile.bio || '').length);
+  const selectedActivityCount = interests.filter((id) => id !== 'all' && ACTIVITY_CATEGORIES.some((category) => category.id === id)).length;
+  const hiddenFields = hiddenProfileFields(privacy);
+  const previewCandidate = useMemo(() => buildProfilePreviewCandidate({
+    name, age, gender, faculty, year, bio, activities: interests, activityDetails, skill, avatarUri, gallery, favoriteTracks, privacy,
+  }, safeProfile), [activityDetails, age, avatarUri, bio, faculty, favoriteTracks, gallery, gender, interests, name, privacy, safeProfile, skill, year]);
+  const previewNotes = profilePreviewNotes({ ...safeProfile, privacy }, { dirty });
+
+  const startExistingPhotoVerification = () => {
+    if (isProcessingImage || showFaceVerificationModal) return;
+    if (!safeProfile.avatarUri) {
+      router.push('/profile-photos');
+      return;
+    }
+    verificationPassedRef.current = false;
+    setVerifyExistingPhoto(true);
+    setShowFaceVerificationModal(true);
+  };
+  // Same as the profile tab: the server recorded the result, the app only
+  // re-reads the committed profile.
+  const handleExistingPhotoVerified = async () => {
+    await markFaceVerified?.();
+    verificationPassedRef.current = true;
+    onToast?.('ยืนยันใบหน้าสำเร็จแล้ว', 'success');
+  };
+  const handlePreviewNote = (action) => {
+    if (action === 'visibility' || action === 'privacy') router.push('/profile-visibility');
+    else if (action === 'photos') startExistingPhotoVerification();
+  };
 
   const getValidationError = (overrideValues = {}) => getProfileValidationError({
     age,
@@ -625,6 +757,25 @@ export default function ProfileScreen({
         compressedUri = await compressProfileImage(asset.uri);
         const uri = await uploadGalleryImage(compressedUri, ownerId);
         if (photoOwnerRef.current !== ownerId) return;
+        if (canBypassVerification(uri)) {
+          // A full gallery keeps all its photos; the old main photo moves in only with room.
+          const nextGallery = galleryAfterPromotion(avatarUri, gallery, uri, MAX_PROFILE_PHOTOS - 1);
+          const committed = await handleSave({
+            avatarUri: uri,
+            gallery: nextGallery,
+            isFaceVerified: true,
+            keepOpen: true,
+            successMessage: 'บันทึกรูปโปรไฟล์เรียบร้อยแล้ว',
+          });
+          if (committed) {
+            setAvatarUri(uri);
+            setGallery(nextGallery);
+            if (typeof refetchProfile === 'function') {
+              refetchProfile().catch(() => {});
+            }
+          }
+          return;
+        }
         setVerificationCandidate({ uri, ownerId });
         verificationPassedRef.current = false;
         setShowFaceVerificationModal(true);
@@ -660,8 +811,22 @@ export default function ProfileScreen({
       throw new Error('ยังบันทึกรูปใหม่ไม่สำเร็จ กรุณาลองอีกครั้ง');
     }
     setAvatarUri(committed.avatarUri);
+    if (typeof galleryAfterPromotion === 'function' && typeof setGallery === 'function') {
+      // Same swap the server already made when it published the photo: the
+      // old main photo stays in the gallery while there is room for it.
+      const nextGallery = galleryAfterPromotion(avatarUri, candidate.gallery || gallery, committed.avatarUri, MAX_PROFILE_PHOTOS - 1);
+      setGallery(nextGallery);
+      await saveProfile({
+        avatarUri: committed.avatarUri,
+        gallery: nextGallery,
+        isFaceVerified: true,
+      });
+    }
     verificationPassedRef.current = true;
-    onToast?.('ยืนยันใบหน้าเรียบร้อยแล้ว', 'success');
+    if (typeof refetchProfile === 'function') {
+      refetchProfile().catch(() => {});
+    }
+    onToast?.('ยืนยันใบหน้าและบันทึกรูปภาพเรียบร้อยแล้ว', 'success');
   };
 
   const handleSave = async (customOverrides = {}) => {
@@ -701,7 +866,7 @@ export default function ProfileScreen({
         interests: activities,
         favoriteTracks,
         avatarUri: activeAvatar,
-        gallery,
+        gallery: uniqueProfileGallery(activeAvatar, gallery),
         isDiscoverable: discoverable,
         notificationsEnabled: notifications,
         privacy,
@@ -742,7 +907,7 @@ export default function ProfileScreen({
       keyboardVerticalOffset={0}
       style={styles.container}
     >
-      {/* Sticky Tab Switcher */}
+      {/* Edit | Preview switch: a control on the navigation layer. */}
       {tabs && tabs.length > 1 ? (
         <View style={styles.stickyTabBarContainer}>
           <LiquidGlassSegmentedControl
@@ -760,271 +925,301 @@ export default function ProfileScreen({
           onToast={onToast}
         />
       ) : activeTab === 'preview' ? (
-        <View style={{ flex: 1, backgroundColor: colors.canvas }}>
-          <ProfilePreview
-            activityDetails={activityDetails}
-            activities={interests}
-            age={age}
-            availability={availability}
-            availabilitySlots={availabilitySlots}
-            avatarUri={avatarUri}
-            bio={bio}
-            colors={colors}
-            faculty={faculty}
-            favoriteTracks={favoriteTracks}
-            gallery={gallery}
-            gender={gender}
-            name={name}
-            onNavigateToEdit={() => handleTabChange('edit')}
-            skill={skill}
-            year={year}
-          />
-        </View>
+        <ProfilePreview
+          candidate={previewCandidate}
+          colors={colors}
+          notes={previewNotes}
+          onEdit={tabs?.includes('edit') ? () => handleTabChange('edit') : null}
+          onNoteAction={handlePreviewNote}
+          styles={styles}
+        />
       ) : (
         <ScreenScrollView
           ref={editorScrollRef}
-          contentContainerStyle={[styles.content, styles.contentWithStickySave]}
+          contentContainerStyle={[styles.editorContent, styles.contentWithStickySave]}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* --- Photo section header: one row, title + count on the left, link on the right --- */}
-          <View style={{ marginBottom: 12, marginTop: 4, gap: 4 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 8 }}>
-              <Text style={{ fontSize: 18, lineHeight: 26, fontWeight: '800', color: colors.ink }}>รูปภาพ</Text>
-              <View style={{ backgroundColor: colors.surfaceRaised, borderRadius: 12, paddingHorizontal: 8, height: 24, justifyContent: 'center' }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.inkMuted }}>
-                  {(avatarUri ? 1 : 0) + gallery.filter(Boolean).length}/{MAX_PROFILE_PHOTOS}
+          <EditorSummary
+            avatarRevision={safeProfile.avatarRevision}
+            avatarUri={avatarUri}
+            colors={colors}
+            identity={`profile-editor-summary:${safeProfile.id || 'me'}`}
+            isFaceVerified={mainPhotoVerified}
+            name={name}
+            nextStep={completion.nextStep}
+            onPreview={tabs?.includes('preview') ? () => handleTabChange('preview') : null}
+            percent={completion.percent}
+            styles={styles}
+          />
+
+          <View onLayout={rememberSectionOffset('photos')} style={styles.editorSection}>
+            <EditorSectionHeader
+              actionAccessibilityLabel="เปิดหน้ารูปภาพของฉันเพื่อจัดเรียงรูป"
+              actionLabel="จัดเรียง"
+              badge={`${photoCount}/${MAX_PROFILE_PHOTOS}`}
+              colors={colors}
+              icon="photo.on.rectangle"
+              onAction={() => router.push('/profile-photos')}
+              styles={styles}
+              subtitle="รูปหลักควรเห็นหน้าชัด รูปอื่นเล่าเรื่องกิจกรรมที่คุณชอบ"
+              title="รูปภาพ"
+            />
+            <View style={styles.groupCard}>
+              <View style={styles.photoGridPad}>
+                {/* Bento photo grid: main photo 2 x 2, the rest around it. */}
+                <BentoPhotoGrid
+                  photos={Array.from({ length: MAX_PROFILE_PHOTOS }, (_, index) => index === processingPhotoIndex && localPhotoPreview ? localPhotoPreview : index === 0 ? avatarUri : gallery[index - 1])}
+                  busyIndex={isProcessingImage ? processingPhotoIndex : null}
+                  busyUris={Object.keys(uploadingGallery)}
+                  slots={MAX_PROFILE_PHOTOS}
+                  disabled={isProcessingImage}
+                  identityPrefix={`profile-editor:${safeProfile.id || 'me'}`}
+                  avatarRevision={safeProfile.avatarRevision}
+                  onPressSlot={(index, uri) => {
+                    if (isProcessingImage) return;
+                    if (uri) openPhotoActionSheet(index);
+                    else if (index === 0) pickImage();
+                    else pickGalleryPhoto(index - 1);
+                  }}
+                  onRemove={handleDeletePhoto}
+                />
+              </View>
+              <View style={styles.rowDivider} />
+              {canVerifyMainPhoto ? (
+                <Pressable
+                  accessibilityHint="เปิดการยืนยันใบหน้ากับรูปหลักที่เผยแพร่อยู่"
+                  accessibilityLabel="ยืนยันใบหน้ากับรูปหลัก"
+                  accessibilityRole="button"
+                  disabled={isProcessingImage}
+                  onPress={startExistingPhotoVerification}
+                  style={({ pressed }) => [styles.photoStatusRow, pressed && styles.pressedRow]}
+                >
+                  <FeatureIcon color={colors.amber} name="person.crop.circle.badge.checkmark" size={20} />
+                  <View style={styles.rowCopy}>
+                    <Text style={styles.photoStatusTitle}>ยืนยันใบหน้ากับรูปหลัก</Text>
+                    <Text style={styles.rowHelper}>เพื่อนจะเห็นการ์ดของคุณในหน้าค้นหาหลังยืนยันผ่าน</Text>
+                  </View>
+                  <FeatureIcon color={colors.inkSoft} name="chevron.right" size={14} />
+                </Pressable>
+              ) : (
+                <View style={styles.photoStatusRow}>
+                  <FeatureIcon
+                    color={mainPhotoVerified ? colors.green : colors.inkSoft}
+                    name={mainPhotoVerified ? 'checkmark.seal.fill' : 'info.circle.fill'}
+                    size={20}
+                  />
+                  <View style={styles.rowCopy}>
+                    <Text style={styles.photoStatusTitle}>
+                      {mainPhotoVerified ? 'รูปหลักยืนยันใบหน้าแล้ว' : isAdminProfile ? 'บัญชีผู้ดูแลระบบ' : 'เพิ่มรูปหลักที่เห็นหน้าชัด'}
+                    </Text>
+                    <Text style={styles.rowHelper}>
+                      {isAdminProfile ? 'เปลี่ยนรูปหลักได้โดยไม่ต้องยืนยันใบหน้า' : 'เปลี่ยนรูปหลักเมื่อไร ต้องยืนยันใบหน้าอีกครั้งก่อนแสดงให้เพื่อนเห็น'}
+                    </Text>
+                  </View>
+                </View>
+              )}
+              {photoCount < 3 ? (
+                <View style={styles.photoTip}>
+                  <FeatureIcon color={colors.amber} name="sparkles" size={15} />
+                  <Text style={styles.photoTipText}>เพิ่มอีก {3 - photoCount} รูป ให้เพื่อนเห็นมุมต่าง ๆ ของคุณ</Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+
+          <View onLayout={rememberSectionOffset('basic')} style={styles.editorSection}>
+            <EditorSectionHeader
+              colors={colors}
+              icon="person.text.rectangle.fill"
+              styles={styles}
+              subtitle="ข้อมูลที่แสดงบนการ์ดจับคู่"
+              title="ข้อมูลพื้นฐาน"
+            />
+            <View style={styles.groupCard}>
+              <EditorTextRow
+                colors={colors}
+                icon="person.fill"
+                label="ชื่อที่แสดง"
+                maxLength={nameMaxLength}
+                onChangeText={setName}
+                placeholder="ชื่อที่อยากให้เพื่อนเรียก"
+                required
+                styles={styles}
+                value={name}
+              />
+              <View style={styles.rowDivider} />
+              {isFacultyLocked ? (
+                <EditorLockedRow colors={colors} helper={facultyHelper} icon="building.columns.fill" label="คณะ" styles={styles} value={faculty || 'ไม่พบข้อมูล'} />
+              ) : FACULTY_OPTIONS.length === 0 ? (
+                <EditorTextRow colors={colors} icon="building.columns.fill" label="คณะ / สำนักวิชา" maxLength={120} onChangeText={setFaculty} placeholder="ระบุคณะตามมหาวิทยาลัยของคุณ" required styles={styles} value={faculty} />
+              ) : (
+                <CustomDropdown colors={colors} grouped icon="building.columns.fill" label="คณะ" onSelect={setFaculty} options={FACULTY_OPTIONS} placeholder="เลือกคณะ" required styles={styles} value={faculty} />
+              )}
+              <View style={styles.rowDivider} />
+              {isYearLocked ? (
+                <EditorLockedRow colors={colors} helper={yearHelper} icon="graduationcap.fill" label="ชั้นปี" styles={styles} value={year || 'ไม่พบข้อมูล'} />
+              ) : (
+                <CustomDropdown colors={colors} grouped icon="graduationcap.fill" label="ชั้นปี" onSelect={setYear} options={YEAR_OPTIONS} placeholder="เลือกชั้นปี" required styles={styles} value={year} />
+              )}
+              <View style={styles.rowDivider} />
+              <CustomDropdown colors={colors} grouped icon="calendar" label="อายุ" onSelect={setAge} options={AGES} placeholder="เลือกอายุ" required styles={styles} value={age} />
+              <View style={styles.rowDivider} />
+              <CustomDropdown colors={colors} grouped icon="person.2.fill" label="เพศ" onSelect={setGender} options={GENDERS} placeholder="เลือกเพศ" required styles={styles} value={gender} />
+            </View>
+          </View>
+
+          <View onLayout={rememberSectionOffset('bio')} style={styles.editorSection}>
+            <EditorSectionHeader
+              colors={colors}
+              icon="quote.bubble.fill"
+              required={isFirstSetup}
+              styles={styles}
+              subtitle="ประโยคสั้น ๆ ที่ชวนให้เพื่อนอยากทักมาคุย"
+              title="แนะนำตัว"
+            />
+            <View style={[styles.groupCard, styles.bioCard]}>
+              <TextInput
+                accessibilityLabel={isFirstSetup ? 'คำแนะนำตัวสั้น ๆ จำเป็น' : 'คำแนะนำตัวสั้น ๆ'}
+                maxLength={bioMaxLength}
+                multiline
+                onChangeText={setBio}
+                placeholder="กิจกรรมที่ชอบ เรื่องที่คุยได้ทั้งวัน หรือเพื่อนแบบที่อยากเจอ…"
+                placeholderTextColor={colors.inkSoft}
+                style={styles.bioEditorInput}
+                textAlignVertical="top"
+                value={bio}
+              />
+              <View style={styles.bioFooter}>
+                <Text style={styles.rowHelper}>{bio.trim() ? 'เพื่อนเห็นข้อความนี้ใต้ชื่อของคุณ' : 'ยังไม่มีคำแนะนำตัว'}</Text>
+                <Text
+                  accessibilityLabel={`พิมพ์แล้ว ${bio.length} จาก ${bioMaxLength} ตัวอักษร`}
+                  style={[styles.bioCounter, bio.length >= bioMaxLength && { color: colors.danger }]}
+                >
+                  {bio.length}/{bioMaxLength}
                 </Text>
               </View>
-              <View style={{ flex: 1 }} />
-              <Pressable accessibilityLabel="เปิดหน้ารูปภาพของฉัน" accessibilityRole="button" hitSlop={6} onPress={() => router.push('/profile-photos')}
-                style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 8, opacity: pressed ? 0.7 : 1 })}>
-                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.accentText }}>จัดเรียงรูป</Text>
-                <FeatureIcon name="chevron.right" size={13} color={colors.accentText} />
-              </Pressable>
-            </View>
-            <Text style={{ fontSize: 13, color: colors.inkMuted, lineHeight: 18 }}>
-              รูปหลักควรเห็นหน้าชัด ส่วนรูปอื่นเล่าเรื่องกิจกรรมที่คุณชอบได้เลย
-            </Text>
-          </View>
-
-          {/* --- Bento photo grid: main photo 2 x 2, the rest around it --- */}
-          <View style={{ marginBottom: 14 }}>
-            <BentoPhotoGrid
-              photos={Array.from({ length: MAX_PROFILE_PHOTOS }, (_, index) => index === processingPhotoIndex && localPhotoPreview ? localPhotoPreview : index === 0 ? avatarUri : gallery[index - 1])}
-              busyIndex={isProcessingImage ? processingPhotoIndex : null}
-              busyUris={Object.keys(uploadingGallery)}
-              slots={MAX_PROFILE_PHOTOS}
-              disabled={isProcessingImage}
-              identityPrefix={`profile-editor:${safeProfile.id || 'me'}`}
-              avatarRevision={safeProfile.avatarRevision}
-              onPressSlot={(index, uri) => {
-                if (isProcessingImage) return;
-                if (uri) setSelectedPhotoIndex(index);
-                else if (index === 0) pickImage();
-                else pickGalleryPhoto(index - 1);
-              }}
-              onRemove={handleDeletePhoto}
-            />
-          </View>
-          {((avatarUri ? 1 : 0) + gallery.filter(Boolean).length) < 3 && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.amberSoft, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14, borderCurve: 'continuous', marginBottom: 16 }}>
-              <FeatureIcon name="sparkles" size={15} color={colors.amber} />
-              <Text style={{ fontSize: 12, lineHeight: 18, color: colors.ink, flex: 1, fontWeight: '600' }}>
-                เพิ่มอีก {3 - ((avatarUri ? 1 : 0) + gallery.filter(Boolean).length)} รูป ให้เพื่อนเห็นมุมต่าง ๆ ของคุณ
-              </Text>
-            </View>
-          )}
-
-
-
-          <Card style={styles.formCard}>
-          <SectionToggleHeader
-            colors={colors}
-            expanded={expandedSection === 'basic'}
-            icon="person.text.rectangle.fill"
-            onPress={() => setExpandedSection((current) => current === 'basic' ? null : 'basic')}
-            subtitle="ข้อมูลที่ใช้แสดงบนการ์ดจับคู่"
-            title="ข้อมูลพื้นฐาน"
-          />
-          {expandedSection === 'basic' && (
-          <View style={styles.basicInfoList}>
-            <AndroidInputField
-              icon="person.fill"
-              label="ชื่อที่แสดง"
-              onChangeText={setName}
-              placeholder="ระบุชื่อของคุณ"
-              required
-              value={name}
-            />
-            {isFacultyLocked ? (
-              <AndroidReadOnlyRow helper={facultyHelper} icon="building.columns.fill" label="คณะ" value={faculty || 'ไม่พบข้อมูล'} />
-            ) : FACULTY_OPTIONS.length === 0 ? (
-              <AndroidInputField icon="building.columns.fill" label="คณะ / สำนักวิชา" onChangeText={setFaculty} placeholder="ระบุคณะตามมหาวิทยาลัยของคุณ" required value={faculty} />
-            ) : (
-              <AndroidSelectionRow
-                icon="building.columns.fill"
-                label="คณะ"
-                onSelect={setFaculty}
-                options={FACULTY_OPTIONS}
-                placeholder="เลือกคณะ"
-                required
-                value={faculty}
-              />
-            )}
-            {isYearLocked ? (
-              <AndroidReadOnlyRow helper={yearHelper} icon="graduationcap.fill" label="ชั้นปี" value={year || 'ไม่พบข้อมูล'} />
-            ) : (
-              <AndroidSelectionRow
-                icon="graduationcap.fill"
-                label="ชั้นปี"
-                onSelect={setYear}
-                options={YEAR_OPTIONS}
-                placeholder="เลือกชั้นปี"
-                required
-                value={year}
-              />
-            )}
-            <AndroidSelectionRow
-              icon="calendar"
-              label="อายุ"
-              onSelect={setAge}
-              options={AGES}
-              placeholder="เลือกอายุ"
-              required
-              value={age}
-            />
-            <AndroidSelectionRow
-              icon="person.2.fill"
-              label="เพศ"
-              onSelect={setGender}
-              options={GENDERS}
-              placeholder="เลือกเพศ"
-              required
-              value={gender}
-            />
-            <View style={{ marginTop: spacing.xs }}>
-              <Field
-                colors={colors}
-                styles={styles}
-                label="คำแนะนำตัวสั้น ๆ"
-                required={isFirstSetup}
-                value={bio}
-                onChangeText={setBio}
-                multiline
-                inputStyle={styles.bioInput}
-                placeholder="เล่าให้เพื่อนรู้จักคุณมากขึ้น"
-              />
             </View>
           </View>
-          )}
-        </Card>
 
-        <Card style={styles.formCard}>
-          <SectionToggleHeader
-            colors={colors}
-            expanded={expandedSection === 'activities'}
-            icon="figure.run.circle.fill"
-            onPress={() => setExpandedSection((current) => current === 'activities' ? null : 'activities')}
-            subtitle="เลือกได้มากกว่าหนึ่งกิจกรรม"
-            title="กิจกรรมและไลฟ์สไตล์"
-            required
-          />
-          {expandedSection === 'activities' && (
-          <View style={styles.formSectionSpacing}>
-          <View style={styles.interestGrid}>
-            {ACTIVITY_CATEGORIES.filter((category) => category.id !== 'all').map((category) => (
-              <ProfileActivityChip
-                key={category.id}
-                category={category}
-                selected={interests.includes(category.id)}
-                onPress={() => toggleInterest(category.id)}
-              />
-            ))}
-          </View>
-
-
-            {ACTIVITY_CATEGORIES.map((option) => option.id).filter((id) => interests.includes(id)).map((activityId) => (
-              <ActivityDetailSection
-                activityId={activityId}
-                key={activityId}
-                onChange={updateActivityDetail}
-                colors={colors}
-                styles={styles}
-                values={activityDetails[activityId] || {}}
-              />
-            ))}
-
-          <Field colors={colors} styles={styles} label="ทักษะเพิ่มเติม (ไม่บังคับ)" value={skill} onChangeText={setSkill} placeholder="เช่น โค้ชวิ่ง ถ่ายรูป เล่นดนตรี" />
-          </View>
-          )}
-        </Card>
-
-        {canUseSpotify ? (
-          <View onLayout={({ nativeEvent }) => {
-            musicSectionYRef.current = nativeEvent.layout.y;
-            if (initialSection === 'music' && !musicShortcutHandled.current) {
-              musicShortcutHandled.current = true;
-              setTimeout(() => {
-                editorScrollRef.current?.scrollTo({ y: nativeEvent.layout.y, animated: true });
-              }, 100);
-            }
-          }}>
-          <LiquidGlassView
-            borderRadius={22}
-            borderWidth={StyleSheet.hairlineWidth}
-            contentStyle={{ width: '100%', alignItems: 'stretch' }}
-            glassEffectStyle="regular"
-            specular
-            style={[styles.formCard, styles.musicGlassCard]}
-          >
-            <SectionToggleHeader
+          <View onLayout={rememberSectionOffset('activities')} style={styles.editorSection}>
+            <EditorSectionHeader
+              badge={selectedActivityCount ? `${selectedActivityCount} รายการ` : null}
               colors={colors}
-              expanded={expandedSection === 'music'}
-              icon="music.note"
-              onPress={() => setExpandedSection((current) => current === 'music' ? null : 'music')}
-              subtitle={favoriteTracks.length > 0 ? `เลือกไว้ ${favoriteTracks.length}/${MAX_FAVORITE_TRACKS} เพลง · แสดงบนโปรไฟล์` : 'เชื่อมต่อ Spotify และเลือกเพลงโปรดแสดงบนโปรไฟล์'}
-              title="เพลงและดนตรีโปรด"
+              icon="figure.run.circle.fill"
+              required
+              styles={styles}
+              subtitle="เลือกได้มากกว่าหนึ่งอย่าง ระบบใช้หาเพื่อนสายเดียวกันให้คุณ"
+              title="กิจกรรมและไลฟ์สไตล์"
             />
-            {expandedSection === 'music' && (
-              <View style={styles.formSectionSpacing}>
+            <View style={styles.groupCard}>
+              <View style={styles.groupCardPadded}>
+                <View style={styles.interestGrid}>
+                  {ACTIVITY_CATEGORIES.filter((category) => category.id !== 'all').map((category) => (
+                    <ProfileActivityChip
+                      key={category.id}
+                      category={category}
+                      selected={interests.includes(category.id)}
+                      onPress={() => toggleInterest(category.id)}
+                    />
+                  ))}
+                </View>
+                {ACTIVITY_CATEGORIES.map((option) => option.id).filter((id) => interests.includes(id)).map((activityId) => (
+                  <ActivityDetailSection
+                    activityId={activityId}
+                    key={activityId}
+                    onChange={updateActivityDetail}
+                    colors={colors}
+                    styles={styles}
+                    values={activityDetails[activityId] || {}}
+                  />
+                ))}
+              </View>
+              <View style={styles.rowDivider} />
+              <EditorTextRow
+                colors={colors}
+                icon="sparkles"
+                label="ทักษะเพิ่มเติม (ไม่บังคับ)"
+                maxLength={120}
+                onChangeText={setSkill}
+                placeholder="เช่น โค้ชวิ่ง ถ่ายรูป เล่นดนตรี"
+                styles={styles}
+                value={skill}
+              />
+            </View>
+          </View>
+
+          {canUseSpotify ? (
+            <View onLayout={rememberSectionOffset('music')} style={styles.editorSection}>
+              <EditorSectionHeader
+                badge={`${favoriteTracks.length}/${MAX_FAVORITE_TRACKS}`}
+                colors={colors}
+                icon="music.note"
+                styles={styles}
+                subtitle="เชื่อมต่อ Spotify แล้วเลือกเพลงที่บอกความเป็นคุณ"
+                title="เพลงโปรด"
+              />
+              {/* Opaque content card: Liquid Glass stays on navigation and controls. */}
+              <View style={[styles.groupCard, styles.groupCardPadded]}>
                 <View style={styles.fieldContainer}>
                   <SpotifyConnectCard />
                 </View>
-                <View style={styles.fieldContainer}>
-                  <FormLabel label={`เพลงโปรด (${favoriteTracks.length}/${MAX_FAVORITE_TRACKS})`} styles={styles} />
-                  {favoriteTracks.map((track) => (
-                    <ProfileFavoriteTrackRow
-                      key={track.id}
-                      track={track}
-                      onRemove={(id) => setFavoriteTracks((current) => current.filter((item) => item.id !== id))}
-                    />
-                  ))}
-                  {favoriteTracks.length < MAX_FAVORITE_TRACKS ? (
-                    <TonalButton iconName="magnifyingglass" label="ค้นหาและเพิ่มเพลง" onPress={() => setShowSpotifySearch(true)} style={{ marginTop: 4 }} />
-                  ) : (
-                    <Text style={styles.favoriteTracksHint}>เพิ่มได้สูงสุด {MAX_FAVORITE_TRACKS} เพลง</Text>
-                  )}
-                </View>
+                {favoriteTracks.length ? favoriteTracks.map((track) => (
+                  <ProfileFavoriteTrackRow
+                    key={track.id}
+                    track={track}
+                    onRemove={(id) => setFavoriteTracks((current) => current.filter((item) => item.id !== id))}
+                  />
+                )) : (
+                  <Text style={styles.rowHelper}>ยังไม่ได้เลือกเพลง</Text>
+                )}
+                {favoriteTracks.length < MAX_FAVORITE_TRACKS ? (
+                  <TonalButton iconName="magnifyingglass" label="ค้นหาและเพิ่มเพลง" onPress={() => setShowSpotifySearch(true)} style={{ marginTop: spacing.sm }} />
+                ) : (
+                  <Text style={styles.favoriteTracksHint}>เพิ่มได้สูงสุด {MAX_FAVORITE_TRACKS} เพลง</Text>
+                )}
               </View>
-            )}
-          </LiquidGlassView>
-          </View>
-        ) : null}
+            </View>
+          ) : null}
+
+          {!isFirstSetup ? (
+            <Pressable
+              accessibilityHint="เลือกว่าจะซ่อนอายุ เพศ คณะ หรือกิจกรรมจากเพื่อน"
+              accessibilityLabel="การแสดงโปรไฟล์"
+              accessibilityRole="button"
+              onPress={() => router.push('/profile-visibility')}
+              style={({ pressed }) => [styles.groupCard, styles.groupRow, pressed && styles.pressedRow]}
+            >
+              <View style={styles.rowIcon}>
+                <FeatureIcon color={colors.accentText} name="eye.fill" size={17} />
+              </View>
+              <View style={styles.rowCopy}>
+                <Text style={styles.rowValue}>การแสดงโปรไฟล์</Text>
+                <Text style={styles.rowHelper}>
+                  {hiddenFields.length ? `ซ่อนจากเพื่อน: ${hiddenFields.join(' · ')}` : 'เลือกได้ว่าจะซ่อนอายุ เพศ คณะ หรือกิจกรรม'}
+                </Text>
+              </View>
+              <FeatureIcon color={colors.inkSoft} name="chevron.right" size={14} />
+            </Pressable>
+          ) : null}
         </ScreenScrollView>
       )}
       <FaceVerificationModal
-        avatarUri={verificationCandidate?.uri || avatarUri}
-        candidateAvatarUri={verificationCandidate?.uri}
+        avatarUri={verifyExistingPhoto ? safeProfile.avatarUri : (verificationCandidate?.uri || avatarUri)}
+        candidateAvatarUri={verifyExistingPhoto ? undefined : verificationCandidate?.uri}
         onClose={() => {
           setShowFaceVerificationModal(false);
           setVerificationCandidate(null);
-          if (!verificationPassedRef.current) {
+          if (verifyExistingPhoto) {
+            setVerifyExistingPhoto(false);
+            return;
+          }
+          if (!verificationPassedRef.current && !canBypassVerification(verificationCandidate?.uri || avatarUri)) {
             onToast?.('ยังไม่ได้เปลี่ยนรูปหลัก ต้องยืนยันรูปใหม่ให้ผ่านก่อน', 'info');
           }
         }}
-        onSuccess={handleFaceVerified}
+        onSuccess={verifyExistingPhoto ? handleExistingPhotoVerified : handleFaceVerified}
         visible={showFaceVerificationModal}
       />
       {showSpotifySearch ? (
@@ -1180,18 +1375,24 @@ export default function ProfileScreen({
           </Pressable>
         </Pressable>
       </Modal>
-      {activeTab === 'edit' && (
+      {activeTab === 'edit' || (activeTab === 'preview' && dirty) ? (
         <ScreenChrome elevated pointerEvents="box-none" style={[styles.stickySaveBarContainer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
-            <PrimaryButton
-              iconName="checkmark.circle.fill"
-              label={isFirstSetup ? 'สร้างโปรไฟล์' : 'บันทึกโปรไฟล์'}
-              loading={saving}
-              onPress={handleSave}
-              numberOfLines={0}
-              style={[styles.stickySaveButton, { borderRadius: Platform.OS === 'ios' ? 28 : 16 }]}
-            />
+          {dirty ? (
+            <View accessibilityLiveRegion="polite" style={styles.unsavedRow}>
+              <View style={styles.unsavedDot} />
+              <Text style={styles.unsavedText}>มีการแก้ไขที่ยังไม่ได้บันทึก</Text>
+            </View>
+          ) : null}
+          <PrimaryButton
+            iconName="checkmark.circle.fill"
+            label={isFirstSetup ? 'สร้างโปรไฟล์' : 'บันทึกโปรไฟล์'}
+            loading={saving}
+            onPress={() => handleSave()}
+            numberOfLines={0}
+            style={[styles.stickySaveButton, { borderRadius: Platform.OS === 'ios' ? 28 : 16 }]}
+          />
         </ScreenChrome>
-      )}
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -1220,6 +1421,137 @@ function SettingsListRow({ danger = false, icon, label, onPress, value, last = f
   );
 }
 
+function EditorSummary({ avatarRevision, avatarUri, colors, identity, isFaceVerified, name, nextStep, onPreview, percent, styles }) {
+  const complete = percent >= 100;
+  const displayName = name.trim() || 'ยังไม่ได้ตั้งชื่อ';
+  return (
+    <View style={[styles.groupCard, styles.summaryCard]}>
+      <View style={styles.summaryTop}>
+        <View style={styles.summaryAvatar}>
+          {avatarUri ? (
+            <ProfilePhotoThumbnail identity={identity} revision={avatarRevision} uri={avatarUri} />
+          ) : (
+            <FeatureIcon color={colors.inkMuted} name="person.fill" size={24} />
+          )}
+        </View>
+        <View accessible accessibilityLabel={`${displayName}${isFaceVerified ? ' ยืนยันใบหน้าแล้ว' : ''}`} style={styles.summaryCopy}>
+          <View style={styles.summaryNameRow}>
+            <Text numberOfLines={1} style={styles.summaryName}>{displayName}</Text>
+            {isFaceVerified ? <FeatureIcon color={colors.blue} name="checkmark.seal.fill" size={17} /> : null}
+          </View>
+          <Text style={styles.summaryMeta}>{complete ? 'โปรไฟล์ครบแล้ว พร้อมให้เพื่อนรู้จัก' : `โปรไฟล์สมบูรณ์ ${percent}%`}</Text>
+        </View>
+        {onPreview ? (
+          <Pressable
+            accessibilityLabel="ดูตัวอย่างโปรไฟล์ที่เพื่อนเห็น"
+            accessibilityRole="button"
+            hitSlop={4}
+            onPress={onPreview}
+            style={({ pressed }) => [styles.summaryPreviewButton, pressed && styles.pressedRow]}
+          >
+            <FeatureIcon color={colors.accentText} name="eye.fill" size={16} />
+            <Text style={styles.summaryPreviewText}>ดูตัวอย่าง</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <View
+        accessibilityLabel={`ความสมบูรณ์ของโปรไฟล์ ${percent} เปอร์เซ็นต์`}
+        accessibilityRole="progressbar"
+        accessibilityValue={{ min: 0, max: 100, now: percent }}
+        style={styles.summaryTrack}
+      >
+        <View style={[styles.summaryFill, { width: `${Math.max(percent, 4)}%`, backgroundColor: complete ? colors.green : colors.primary }]} />
+      </View>
+      {nextStep ? (
+        <View style={styles.summaryTip}>
+          <FeatureIcon color={colors.amber} name="sparkles" size={14} />
+          <Text style={styles.summaryTipText}>{nextStep}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function EditorSectionHeader({ actionAccessibilityLabel, actionLabel, badge, colors, icon, onAction, required = false, styles, subtitle, title }) {
+  return (
+    <View style={styles.sectionHeader}>
+      <View style={styles.sectionHeaderTop}>
+        <View style={styles.sectionIcon}>
+          <FeatureIcon color={colors.accentText} name={icon} size={16} />
+        </View>
+        <Text accessibilityRole="header" style={styles.editorSectionTitle}>
+          {title}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}
+        </Text>
+        {badge ? (
+          <View style={styles.sectionBadge}>
+            <Text style={styles.sectionBadgeText}>{badge}</Text>
+          </View>
+        ) : null}
+        <View style={styles.flexSpacer} />
+        {onAction ? (
+          <Pressable
+            accessibilityLabel={actionAccessibilityLabel || actionLabel}
+            accessibilityRole="button"
+            hitSlop={4}
+            onPress={onAction}
+            style={({ pressed }) => [styles.sectionAction, pressed && styles.pressedRow]}
+          >
+            <Text style={styles.sectionActionText}>{actionLabel}</Text>
+            <FeatureIcon color={colors.accentText} name="chevron.right" size={13} />
+          </Pressable>
+        ) : null}
+      </View>
+      {subtitle ? <Text style={styles.sectionSubtitle}>{subtitle}</Text> : null}
+    </View>
+  );
+}
+
+function EditorTextRow({ colors, icon, label, maxLength, onChangeText, placeholder, required = false, styles, value }) {
+  const inputRef = useRef(null);
+  return (
+    <Pressable accessible={false} onPress={() => inputRef.current?.focus()} style={styles.groupRow}>
+      <View style={styles.rowIcon}>
+        <FeatureIcon color={colors.accentText} name={icon} size={17} />
+      </View>
+      <View style={styles.rowCopy}>
+        <Text style={styles.rowLabel}>
+          {label}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}
+        </Text>
+        <TextInput
+          accessibilityLabel={required ? `${label} จำเป็น` : label}
+          maxLength={maxLength}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={colors.inkSoft}
+          ref={inputRef}
+          style={styles.rowInput}
+          value={value}
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+function EditorLockedRow({ colors, helper, icon, label, styles, value }) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${label} ${value || 'ไม่ระบุ'} แก้ไขไม่ได้${helper ? ` ${helper}` : ''}`}
+      style={styles.groupRow}
+    >
+      <View style={styles.rowIcon}>
+        <FeatureIcon color={colors.accentText} name={icon} size={17} />
+      </View>
+      <View style={styles.rowCopy}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        <Text style={value ? styles.rowValue : styles.rowPlaceholder}>{value || 'ไม่ระบุ'}</Text>
+        {helper ? <Text style={styles.rowHelper}>{helper}</Text> : null}
+      </View>
+      <FeatureIcon color={colors.inkSoft} name="lock.fill" size={14} />
+    </View>
+  );
+}
+
 function FormLabel({ label, required = false, styles }) {
   return (
     <Text style={styles.label}>
@@ -1228,17 +1560,20 @@ function FormLabel({ label, required = false, styles }) {
   );
 }
 
-function SectionToggleHeader({ colors, expanded, icon, onPress, required = false, title }) {
+function SectionToggleHeader({ colors, expanded, icon, onPress, required = false, subtitle, title }) {
   const styles = getStyles(colors);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded }} onPress={onPress} style={styles.sectionToggleHeader}>
+    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={subtitle} accessibilityState={{ expanded }} onPress={onPress} style={({ pressed }) => [styles.sectionToggleHeader, pressed && { opacity: 0.7 }]}>
       <View style={styles.sectionToggleIcon}>
-        <FeatureIcon color={colors.primary} name={icon} size={19} />
+        <FeatureIcon color={colors.primary} name={icon} size={18} />
       </View>
       <View style={styles.sectionToggleCopy}>
         <Text style={styles.sectionToggleTitle}>{title}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}</Text>
+        {subtitle ? <Text style={styles.sectionToggleSubtitle}>{subtitle}</Text> : null}
       </View>
-      <FeatureIcon color={colors.inkSoft} name={expanded ? 'chevron.up' : 'chevron.down'} size={19} />
+      <View style={styles.sectionToggleChevron}>
+        <FeatureIcon color={colors.inkSoft} name={expanded ? 'chevron.up' : 'chevron.down'} size={14} />
+      </View>
     </Pressable>
   );
 }
@@ -1321,7 +1656,7 @@ export function AndroidSelectionRow({ icon, label, onSelect, options, placeholde
   );
 }
 
-function CustomDropdown({ colors, styles, value, onSelect, options, placeholder, compact = false, disabled = false, fullRow = false, icon, label, required = false }) {
+function CustomDropdown({ colors, styles, value, onSelect, options, placeholder, compact = false, disabled = false, fullRow = false, grouped = false, icon, label, required = false }) {
   const [modalVisible, setModalVisible] = useState(false);
   const glass = useLiquidGlass();
   const glassTint = useSheetGlassTint();
@@ -1423,30 +1758,46 @@ function CustomDropdown({ colors, styles, value, onSelect, options, placeholder,
   return (
     <View>
       <Pressable
-        accessibilityLabel={label || placeholder}
+        accessibilityHint={grouped ? 'แตะเพื่อเลือก' : undefined}
+        accessibilityLabel={grouped ? `${label}${required ? ' จำเป็น' : ''} ${selectedLabel || 'ยังไม่ได้เลือก'}` : (label || placeholder)}
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={() => setModalVisible(true)}
-        style={[
+        style={grouped ? ({ pressed }) => [styles.groupRow, pressed && styles.pressedRow, disabled && styles.dropdownDisabled] : [
           styles.dropdownButton,
           compact && styles.compactDropdownButton,
           fullRow && styles.fullRowDropdownButton,
           disabled && styles.dropdownDisabled,
         ]}
       >
-        {fullRow && <FeatureIcon color={colors.primary} name={icon} size={18} style={styles.fullRowDropdownIcon} />}
-        {fullRow ? (
-          <View style={styles.fullRowDropdownCopy}>
-            <Text style={styles.fullRowDropdownLabel}>{label}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}</Text>
-            <Text style={value ? styles.fullRowDropdownValue : styles.fullRowDropdownPlaceholder}>
-              {displayValue}
-            </Text>
-          </View>
+        {grouped ? (
+          <>
+            <View style={styles.rowIcon}>
+              <FeatureIcon color={colors.accentText} name={icon} size={17} />
+            </View>
+            <View style={styles.rowCopy}>
+              <Text style={styles.rowLabel}>{label}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}</Text>
+              <Text numberOfLines={2} style={value ? styles.rowValue : styles.rowPlaceholder}>{displayValue}</Text>
+            </View>
+            {!disabled && <FeatureIcon color={colors.inkSoft} name="chevron.up.chevron.down" size={14} />}
+          </>
         ) : (
-          <Text style={value ? styles.dropdownButtonText : styles.dropdownButtonPlaceholder}>{displayValue}</Text>
+          <>
+            {fullRow && <FeatureIcon color={colors.primary} name={icon} size={18} style={styles.fullRowDropdownIcon} />}
+            {fullRow ? (
+              <View style={styles.fullRowDropdownCopy}>
+                <Text style={styles.fullRowDropdownLabel}>{label}{required ? <Text style={styles.requiredMark}> {REQUIRED_MARK}</Text> : null}</Text>
+                <Text style={value ? styles.fullRowDropdownValue : styles.fullRowDropdownPlaceholder}>
+                  {displayValue}
+                </Text>
+              </View>
+            ) : (
+              <Text style={value ? styles.dropdownButtonText : styles.dropdownButtonPlaceholder}>{displayValue}</Text>
+            )}
+            {!disabled && <FeatureIcon color={colors.inkSoft} name="chevron.down" size={15} />}
+          </>
         )}
-        {!disabled && <FeatureIcon color={colors.inkSoft} name="chevron.down" size={15} />}
       </Pressable>
       <Modal
         animationType="none"
@@ -1522,7 +1873,7 @@ function ToggleRow({ colors, styles, label, onChange, value, last = false }) {
   );
 }
 
-const getStyles = (colors) => StyleSheet.create({
+const getStyles = (colors, isDark = false) => StyleSheet.create({
     activityDetailSection: { backgroundColor: colors.surfaceRaised, borderRadius: 18, padding: 12, marginBottom: 16, width: '100%' },
     activityDetailHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
     activityDetailIcon: { marginRight: 8 },
@@ -1530,10 +1881,10 @@ const getStyles = (colors) => StyleSheet.create({
     activityDetailSubtitle: { color: colors.tertiary || colors.inkSoft, fontSize: 11, fontWeight: '600' },
     activityDetailField: { marginBottom: 12 },
     activityDetailFieldLabel: { color: colors.inkSoft, fontSize: 12, fontWeight: '800', marginBottom: 6 },
-    activityDetailTextInput: { backgroundColor: colors.canvas, borderColor: colors.line, borderRadius: 12, borderWidth: 1, color: colors.ink, minHeight: 44, paddingHorizontal: 12, fontSize: 15 },
+    activityDetailTextInput: { backgroundColor: colors.canvas, borderColor: colors.line, borderCurve: 'continuous', borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, color: colors.ink, minHeight: Platform.OS === 'android' ? 48 : 44, paddingHorizontal: 12, fontSize: 15 },
     optionPillRows: { gap: 8 },
     optionPillRow: { flexDirection: 'row', gap: 8 },
-    optionPill: { flex: 1, backgroundColor: colors.card, borderRadius: 20, paddingVertical: 8, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+    optionPill: { flex: 1, backgroundColor: colors.card, borderCurve: 'continuous', borderRadius: 22, minHeight: Platform.OS === 'android' ? 48 : 44, paddingVertical: 10, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
     optionPillSelected: { backgroundColor: colors.primary },
     optionPillText: { color: colors.ink, fontSize: 13, fontWeight: '600' },
     optionPillTextSelected: { color: colors.onPrimary },
@@ -1611,8 +1962,8 @@ const getStyles = (colors) => StyleSheet.create({
   multilineInput: { minHeight: 100, paddingVertical: spacing.md },
   bioInput: { minHeight: 100 },
   pickerContainer: { marginBottom: spacing.md },
-  basicInfoList: { gap: spacing.sm, marginTop: spacing.sm },
-  fullRowInputContainer: { alignItems: 'center', backgroundColor: colors.surfaceRaised, borderColor: colors.line, borderRadius: radius.md, borderWidth: 1, flexDirection: 'row', minHeight: 48, paddingHorizontal: spacing.md, paddingVertical: 4, width: '100%' },
+  basicInfoList: { gap: spacing.md, marginTop: spacing.md },
+  fullRowInputContainer: { alignItems: 'center', backgroundColor: colors.surfaceRaised, borderColor: colors.line, borderCurve: 'continuous', borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', minHeight: 56, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, width: '100%' },
   fullRowInputValue: { color: colors.ink, fontSize: type.body, fontWeight: '700', margin: 0, minHeight: 22, padding: 0 },
   androidSelectionRow: { width: '100%' },
   privacyList: { borderColor: colors.line, borderRadius: radius.md, borderWidth: 1, overflow: 'hidden' },
@@ -1671,8 +2022,9 @@ const getStyles = (colors) => StyleSheet.create({
   settingsIcon: { alignItems: 'center', height: 28, justifyContent: 'center', marginRight: spacing.md, width: 28 },
   settingsLabel: { flex: 1, fontSize: type.body, fontWeight: '700' },
   settingsValue: { fontSize: type.caption, marginRight: spacing.sm },
-  sectionToggleHeader: { alignItems: 'center', flexDirection: 'row', minHeight: 44 },
-  sectionToggleIcon: { alignItems: 'center', height: 28, justifyContent: 'center', marginRight: spacing.sm, width: 28 },
+  sectionToggleHeader: { alignItems: 'center', flexDirection: 'row', minHeight: 56, gap: spacing.sm },
+  sectionToggleIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: 12, borderCurve: 'continuous', height: 36, justifyContent: 'center', width: 36 },
+  sectionToggleChevron: { alignItems: 'center', backgroundColor: colors.surfaceRaised, borderRadius: 14, borderCurve: 'continuous', height: 28, justifyContent: 'center', width: 28 },
   sectionToggleCopy: { flex: 1 },
   sectionToggleTitle: { color: colors.ink, fontSize: 16, fontWeight: '800' },
   sectionToggleSubtitle: { color: colors.inkMuted, fontSize: type.caption2, marginTop: 1 },
@@ -1775,6 +2127,86 @@ const getStyles = (colors) => StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  // Redesigned editor: grouped opaque sections (iOS inset-grouped lists,
+  // Material 3 list surfaces on Android) under small section headers.
+  editorContent: { alignSelf: 'center', gap: 22, maxWidth: 680, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%' },
+  editorSection: { gap: 10 },
+  sectionHeader: { gap: 2, paddingHorizontal: 4 },
+  sectionHeaderTop: { alignItems: 'center', flexDirection: 'row', gap: 8, minHeight: 44 },
+  sectionIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderCurve: 'continuous', borderRadius: 10, height: 30, justifyContent: 'center', width: 30 },
+  editorSectionTitle: { color: colors.ink, flexShrink: 1, fontSize: 17, fontWeight: '800' },
+  sectionBadge: { backgroundColor: colors.surfaceRaised, borderRadius: radius.pill, justifyContent: 'center', minHeight: 24, paddingHorizontal: 9 },
+  sectionBadgeText: { color: colors.inkMuted, fontSize: 12, fontWeight: '700' },
+  sectionSubtitle: { color: colors.inkMuted, fontSize: 13, lineHeight: 19 },
+  sectionAction: { alignItems: 'center', flexDirection: 'row', gap: 4, justifyContent: 'center', minHeight: 48, minWidth: 48, paddingLeft: 8 },
+  sectionActionText: { color: colors.accentText, fontSize: 15, fontWeight: '700' },
+  flexSpacer: { flex: 1 },
+  groupCard: {
+    backgroundColor: colors.card,
+    borderColor: colors.line,
+    borderCurve: 'continuous',
+    borderRadius: Platform.OS === 'ios' ? 22 : 24,
+    borderWidth: isDark ? 0 : StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  groupCardPadded: { padding: spacing.lg },
+  groupRow: { alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 64, paddingHorizontal: spacing.lg, paddingVertical: 10 },
+  rowDivider: { backgroundColor: colors.line, height: StyleSheet.hairlineWidth, marginLeft: Platform.OS === 'ios' ? 62 : 0 },
+  rowIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderCurve: 'continuous', borderRadius: Platform.OS === 'ios' ? 10 : 18, height: 34, justifyContent: 'center', width: 34 },
+  rowCopy: { flex: 1, gap: 2, minWidth: 0 },
+  rowLabel: { color: colors.inkMuted, fontSize: 12, fontWeight: '600' },
+  rowValue: { color: colors.ink, fontSize: 16, fontWeight: '600', lineHeight: 23 },
+  rowPlaceholder: { color: colors.inkSoft, fontSize: 16, fontWeight: '500', lineHeight: 23 },
+  rowHelper: { color: colors.inkMuted, fontSize: 12, lineHeight: 18 },
+  rowInput: { color: colors.ink, fontSize: 16, fontWeight: '600', margin: 0, minHeight: 30, paddingHorizontal: 0, paddingVertical: 2 },
+  pressedRow: { opacity: 0.6 },
+  photoGridPad: { padding: 10 },
+  photoStatusRow: { alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 60, paddingHorizontal: spacing.lg, paddingVertical: 10 },
+  photoStatusTitle: { color: colors.ink, fontSize: 15, fontWeight: '700' },
+  photoTip: { alignItems: 'center', backgroundColor: colors.amberSoft, borderCurve: 'continuous', borderRadius: 14, flexDirection: 'row', gap: 8, marginBottom: 12, marginHorizontal: 12, paddingHorizontal: 12, paddingVertical: 10 },
+  photoTipText: { color: colors.ink, flex: 1, fontSize: 13, fontWeight: '600', lineHeight: 19 },
+  bioCard: { paddingBottom: 10, paddingHorizontal: spacing.lg, paddingTop: 12 },
+  bioEditorInput: { color: colors.ink, fontSize: 16, lineHeight: 24, minHeight: 120, padding: 0 },
+  bioFooter: { alignItems: 'center', borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: 8, justifyContent: 'space-between', marginTop: 8, paddingTop: 8 },
+  bioCounter: { color: colors.inkMuted, fontSize: 12, fontVariant: ['tabular-nums'], fontWeight: '600' },
+  summaryCard: { gap: 12, padding: spacing.lg },
+  summaryTop: { alignItems: 'center', flexDirection: 'row', gap: 12 },
+  summaryAvatar: { alignItems: 'center', backgroundColor: colors.surfaceRaised, borderCurve: 'continuous', borderRadius: 18, height: 56, justifyContent: 'center', overflow: 'hidden', width: 56 },
+  summaryCopy: { flex: 1, gap: 2, minWidth: 0 },
+  summaryNameRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
+  summaryName: { color: colors.ink, flexShrink: 1, fontSize: 18, fontWeight: '800' },
+  summaryMeta: { color: colors.inkMuted, fontSize: 13 },
+  summaryPreviewButton: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: radius.pill, flexDirection: 'row', gap: 6, justifyContent: 'center', minHeight: 48, paddingHorizontal: 14 },
+  summaryPreviewText: { color: colors.accentText, fontSize: 14, fontWeight: '700' },
+  summaryTrack: { backgroundColor: colors.surfaceRaised, borderRadius: radius.pill, height: 6, overflow: 'hidden' },
+  summaryFill: { borderRadius: radius.pill, height: 6 },
+  summaryTip: { alignItems: 'flex-start', flexDirection: 'row', gap: 6 },
+  summaryTipText: { color: colors.inkMuted, flex: 1, fontSize: 13, lineHeight: 19 },
+  previewNotice: {
+    alignSelf: 'stretch',
+    backgroundColor: colors.card,
+    borderColor: colors.line,
+    borderCurve: 'continuous',
+    borderRadius: 20,
+    borderWidth: isDark ? 0 : StyleSheet.hairlineWidth,
+    gap: 2,
+    marginBottom: 8,
+    marginHorizontal: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  previewNoticeHead: { alignItems: 'center', flexDirection: 'row', gap: 10, minHeight: 44 },
+  previewNoticeIcon: { alignItems: 'center', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
+  previewNoticeCopy: { flex: 1, minWidth: 0 },
+  previewNoticeTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
+  previewNoticeSubtitle: { color: colors.inkMuted, fontSize: 12, lineHeight: 18 },
+  previewEditButton: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: radius.pill, flexDirection: 'row', gap: 6, justifyContent: 'center', minHeight: Platform.OS === 'android' ? 48 : 44, minWidth: Platform.OS === 'android' ? 48 : 44, paddingHorizontal: 14 },
+  previewEditButtonText: { color: colors.accentText, fontSize: 14, fontWeight: '700' },
+  previewNote: { alignItems: 'center', borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: 8, minHeight: Platform.OS === 'android' ? 48 : 44, paddingVertical: 6 },
+  previewNoteText: { color: colors.ink, flex: 1, fontSize: 13, lineHeight: 19 },
+  unsavedRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 6, paddingBottom: 6 },
+  unsavedDot: { backgroundColor: colors.amber, borderRadius: 4, height: 8, width: 8 },
+  unsavedText: { color: colors.inkMuted, fontSize: 12, fontWeight: '600' },
 });
 
 function OptionPillRows({ onToggle, options, colors, styles, selected }) {
@@ -1788,11 +2220,14 @@ function OptionPillRows({ onToggle, options, colors, styles, selected }) {
             const isSelected = selected.includes(option);
             return (
               <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
                 key={option}
                 onPress={() => onToggle(option)}
-                style={[
+                style={({ pressed }) => [
                   styles.optionPill,
                   isSelected && styles.optionPillSelected,
+                  pressed && styles.pressedRow,
                 ]}
               >
                 <Text style={[styles.optionPillText, isSelected && styles.optionPillTextSelected]}>

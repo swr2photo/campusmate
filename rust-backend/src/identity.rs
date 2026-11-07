@@ -139,9 +139,10 @@ impl DecisionPolicy {
         Ok(())
     }
 
-    /// `FACE_DECISION_MODE` is `manual` (default) or `automatic`. Automatic
-    /// mode requires all four thresholds; manual mode only rejects below the
-    /// optional review floors (default 0) and never approves by itself.
+    /// `FACE_DECISION_MODE` is `manual` or `automatic` (default). Automatic
+    /// mode uses practical thresholds (liveness >= 70.0, similarity >= 80.0,
+    /// liveness_review_min = 50.0, similarity_review_min = 60.0) unless overridden.
+    /// Manual mode rejects below the review floors and never approves without a human reviewer.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let value = |name: &str| {
             get(name)
@@ -149,22 +150,23 @@ impl DecisionPolicy {
                 .filter(|value| !value.is_empty())
         };
         let auto_approve = match value("FACE_DECISION_MODE").as_deref() {
-            None | Some("manual") => false,
-            Some("automatic") => true,
+            Some("manual") => false,
+            None | Some("automatic") => true,
             Some(_) => anyhow::bail!("FACE_DECISION_MODE must be manual or automatic"),
         };
-        let number = |name: &str, manual: f32| -> anyhow::Result<f32> {
+        let number = |name: &str, default_val: f32| -> anyhow::Result<f32> {
             match value(name) {
                 Some(text) => text
                     .parse::<f32>()
                     .map_err(|_| anyhow::anyhow!("{name} must be a number")),
-                None if !auto_approve => Ok(manual),
-                None => Err(anyhow::anyhow!(
-                    "{name} is required when FACE_DECISION_MODE=automatic"
-                )),
+                None => Ok(default_val),
             }
         };
-        let similarity_review_min = number("FACE_SIMILARITY_REVIEW_MIN", 0.0)?;
+        let similarity_review_min = if auto_approve {
+            number("FACE_SIMILARITY_REVIEW_MIN", 60.0)?
+        } else {
+            number("FACE_SIMILARITY_REVIEW_MIN", 0.0)?
+        };
         let gesture_similarity_min = match value("FACE_GESTURE_SIMILARITY_MIN") {
             Some(text) => text
                 .parse::<f32>()
@@ -174,9 +176,21 @@ impl DecisionPolicy {
         let policy = Self {
             version: value("FACE_POLICY_VERSION").unwrap_or_default(),
             auto_approve,
-            liveness_min: number("FACE_LIVENESS_MIN", 100.0)?,
-            liveness_review_min: number("FACE_LIVENESS_REVIEW_MIN", 0.0)?,
-            similarity_min: number("FACE_SIMILARITY_MIN", 100.0)?,
+            liveness_min: if auto_approve {
+                number("FACE_LIVENESS_MIN", 70.0)?
+            } else {
+                number("FACE_LIVENESS_MIN", 100.0)?
+            },
+            liveness_review_min: if auto_approve {
+                number("FACE_LIVENESS_REVIEW_MIN", 50.0)?
+            } else {
+                number("FACE_LIVENESS_REVIEW_MIN", 0.0)?
+            },
+            similarity_min: if auto_approve {
+                number("FACE_SIMILARITY_MIN", 80.0)?
+            } else {
+                number("FACE_SIMILARITY_MIN", 100.0)?
+            },
             similarity_review_min,
             gesture_similarity_min,
         };
@@ -185,12 +199,13 @@ impl DecisionPolicy {
     }
 
     /// Liveness and similarity are judged independently; both must pass.
-    /// Only the light challenge in automatic mode can approve without a human.
+    /// In automatic mode, both Movement and MovementAndLight challenges
+    /// can be auto-approved when scores meet the threshold criteria.
     pub fn decide(
         &self,
         liveness: Option<f32>,
         similarity: Option<f32>,
-        challenge: Challenge,
+        _challenge: Challenge,
     ) -> Outcome {
         let Some(liveness) = liveness.filter(|value| value.is_finite()) else {
             return Outcome::Failed("LIVENESS_NOT_CONFIRMED");
@@ -204,7 +219,7 @@ impl DecisionPolicy {
         if similarity < self.similarity_review_min {
             return Outcome::Failed("FACE_NOT_MATCHED");
         }
-        let automatic = self.auto_approve && challenge == Challenge::MovementAndLight;
+        let automatic = self.auto_approve;
         if automatic && liveness >= self.liveness_min && similarity >= self.similarity_min {
             Outcome::Verified
         } else {
@@ -229,6 +244,10 @@ pub struct IdentityServices {
     /// Badges imported from the previous backend (no liveness check) are
     /// revoked after this instant. `None` keeps them, marked as legacy.
     pub legacy_grace_until: Option<DateTime<Utc>>,
+    /// Ask for the head-gesture phase before the AWS check (`FACE_GESTURES=on`).
+    /// Off by default: AWS Face Liveness is the anti-spoofing check, and a
+    /// second camera step only repeated its instructions.
+    pub gestures: bool,
 }
 
 impl IdentityServices {
@@ -294,6 +313,11 @@ impl IdentityServices {
             media_origin,
             media_alias_origins,
             legacy_grace_until,
+            gestures: match env::var("FACE_GESTURES").ok().as_deref().map(str::trim) {
+                None | Some("") | Some("off") => false,
+                Some("on") => true,
+                Some(_) => anyhow::bail!("FACE_GESTURES must be on or off"),
+            },
         }))
     }
 }
@@ -624,11 +648,15 @@ pub async fn purge_snapshots(
 }
 
 /// Periodic sweep: abandoned attempts, deleted accounts, expired legacy
-/// badges and images past their deletion deadline.
+/// badges, images past their deletion deadline and calibration samples
+/// (label from reviews, drop attempt links, delete past retention).
 pub async fn sweep(db: &PgPool, services: &IdentityServices) -> Result<(), ApiError> {
     reconcile(db, None).await?;
     erase_deleted_accounts(db, services.store.as_ref()).await?;
     expire_legacy(db, services.legacy_grace_until).await?;
+    if crate::face_calibration::sweep(db).await.is_err() {
+        tracing::warn!("face calibration sweep failed");
+    }
     purge_snapshots(db, services.store.as_ref(), None).await
 }
 
@@ -950,10 +978,9 @@ pub async fn create(
     let digest = Sha256::digest(&snapshot).to_vec();
     let attempt_id = Uuid::new_v4();
     let snapshot_key = format!("photo-verification/{}/{attempt_id}.jpg", principal.uid);
-    let gestures: Vec<&str> = gesture_sequence()
-        .into_iter()
-        .map(Gesture::as_str)
-        .collect();
+    let gestures: Option<Vec<&str>> = services
+        .gestures
+        .then(|| gesture_sequence().into_iter().map(Gesture::as_str).collect());
 
     // Expire/cancel any unfinished previous attempt for this user so they can retry immediately without waiting
     sqlx::query(
@@ -1094,9 +1121,10 @@ pub async fn create(
         "expiresAt": expires_at,
         "state": "CREATED",
         "challenge": challenge.as_str(),
-        // Performed and checked one by one before the AWS liveness stream.
+        // Performed and checked one by one before the AWS liveness stream;
+        // null when the gesture phase is off, which the app skips.
+        "gesturesExpiresAt": gestures.as_ref().map(|_| gestures_until),
         "gestures": gestures,
-        "gesturesExpiresAt": gestures_until,
         // Limited to rekognition:StartFaceLivenessSession; expires in minutes.
         "credentials": {
             "accessKeyId": credentials.access_key_id,
@@ -1550,7 +1578,13 @@ enum Evaluation {
     Retry,
 }
 
-async fn evaluate(services: &IdentityServices, claimed: &Claimed) -> Evaluation {
+/// `scores` receives AWS's two numbers once both calls answered, for the
+/// anonymous calibration sample; they never reach the client.
+async fn evaluate(
+    services: &IdentityServices,
+    claimed: &Claimed,
+    scores: &mut Option<crate::face_calibration::Scores>,
+) -> Evaluation {
     let result = match services.provider.session_results(&claimed.session_id).await {
         Ok(result) => result,
         Err(ProviderError::Transient) => return Evaluation::Retry,
@@ -1593,6 +1627,8 @@ async fn evaluate(services: &IdentityServices, claimed: &Claimed) -> Evaluation 
         Some(Challenge::Movement) => Challenge::Movement,
         _ => claimed.challenge,
     };
+    *scores =
+        crate::face_calibration::Scores::new(result.confidence, similarity, challenge.as_str());
     let outcome = services
         .policy
         .decide(result.confidence, similarity, challenge);
@@ -1622,6 +1658,30 @@ async fn store_evidence(
     Ok((recorded && services.store.put_snapshot(&key, frame).await.is_ok()).then_some(key))
 }
 
+/// Make a verified candidate the main photo under the profile lock the caller
+/// holds. The gallery changes in the same write: the candidate leaves it and
+/// the photo it replaces moves in, so no picture is lost if the app never
+/// sends its follow-up gallery save (closed, offline or throttled).
+pub(crate) async fn publish_candidate(
+    tx: &mut PgConnection,
+    user_id: &str,
+    current: &Value,
+    candidate: &str,
+) -> Result<(), ApiError> {
+    let gallery = crate::media::gallery_after_promotion(current, candidate);
+    sqlx::query(
+        "UPDATE profiles SET raw=raw || jsonb_build_object('avatarUri',$2::text,'avatarRevision',$3::bigint,'gallery',$4::jsonb),
+           revision=revision+1,updated_at=now() WHERE user_id=$1",
+    )
+    .bind(user_id)
+    .bind(candidate)
+    .bind(Utc::now().timestamp_millis())
+    .bind(&gallery)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
 /// Persist exactly one terminal decision for a PROCESSING attempt. The photo
 /// must still be the one pinned at start, checked under the profile lock.
 async fn finalize(
@@ -1631,6 +1691,7 @@ async fn finalize(
     claimed: &Claimed,
     outcome: Outcome,
     evidence_stored: bool,
+    scores: Option<crate::face_calibration::Scores>,
 ) -> Result<Option<Value>, ApiError> {
     let mut tx = db.begin().await?;
     let current: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1 FOR UPDATE")
@@ -1675,12 +1736,26 @@ async fn finalize(
         return Ok(None);
     };
     let finished: DateTime<Utc> = row.get("finished_at");
+    if let Some(scores) = scores {
+        let system_outcome = match outcome {
+            Outcome::Verified => "VERIFIED",
+            Outcome::Review => "REVIEW_REQUIRED",
+            Outcome::Failed(code) => code,
+        };
+        crate::face_calibration::record(
+            &mut tx,
+            id,
+            &claimed.policy_version,
+            scores,
+            system_outcome,
+            outcome == Outcome::Review,
+        )
+        .await?;
+    }
     match outcome {
         Outcome::Verified => {
             if claimed.replacement_base.is_some() {
-                sqlx::query("UPDATE profiles SET raw=raw || jsonb_build_object('avatarUri',$2::text,'avatarRevision',$3::bigint),revision=revision+1,updated_at=now() WHERE user_id=$1")
-                    .bind(user_id).bind(&claimed.reference_source).bind(Utc::now().timestamp_millis())
-                    .execute(&mut *tx).await?;
+                publish_candidate(&mut tx, user_id, &current, &claimed.reference_source).await?;
             }
             sqlx::query(
                 "INSERT INTO user_photo_verifications(user_id,latest_attempt_id,verified_reference_source,
@@ -1815,9 +1890,13 @@ pub async fn complete(
 
     // No transaction or row lock is held during the AWS/R2 calls.
     let started = std::time::Instant::now();
-    let evaluation = tokio::time::timeout(Duration::from_secs(15), evaluate(&services, &claimed))
-        .await
-        .unwrap_or(Evaluation::Retry);
+    let mut scores = None;
+    let evaluation = tokio::time::timeout(
+        Duration::from_secs(15),
+        evaluate(&services, &claimed, &mut scores),
+    )
+    .await
+    .unwrap_or(Evaluation::Retry);
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis() as u64,
         "photo verification evaluated"
@@ -1831,7 +1910,17 @@ pub async fn complete(
                 None => None,
             };
             let stored = evidence.is_some();
-            match finalize(&state.db, id, &principal.uid, &claimed, outcome, stored).await? {
+            match finalize(
+                &state.db,
+                id,
+                &principal.uid,
+                &claimed,
+                outcome,
+                stored,
+                scores,
+            )
+            .await?
+            {
                 Some(result) => result,
                 None => {
                     // Revoked meanwhile: drop the frame that was just written.
@@ -2159,9 +2248,7 @@ pub async fn admin_decision(
     }
     if approve {
         if replacement_base.is_some() {
-            sqlx::query("UPDATE profiles SET raw=raw || jsonb_build_object('avatarUri',$2::text,'avatarRevision',$3::bigint),revision=revision+1,updated_at=now() WHERE user_id=$1")
-                .bind(&user_id).bind(&reference_source).bind(Utc::now().timestamp_millis())
-                .execute(&mut *tx).await?;
+            publish_candidate(&mut tx, &user_id, &current, &reference_source).await?;
         }
         sqlx::query(
             "INSERT INTO user_photo_verifications(user_id,latest_attempt_id,verified_reference_source,
@@ -2824,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_mode_and_movement_only_checks_always_go_to_a_person() {
+    fn manual_mode_requires_person_and_movement_challenge_can_auto_approve() {
         let manual = DecisionPolicy {
             auto_approve: false,
             ..policy()
@@ -2841,7 +2928,7 @@ mod tests {
         let automatic = policy();
         assert_eq!(
             automatic.decide(Some(99.9), Some(99.9), Challenge::Movement),
-            Outcome::Review
+            Outcome::Verified
         );
         assert_eq!(
             automatic.decide(Some(99.9), Some(10.0), Challenge::Movement),
@@ -2850,7 +2937,7 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_defaults_to_manual_and_automatic_needs_every_threshold() {
+    fn the_policy_defaults_to_automatic_with_practical_thresholds() {
         let lookup = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 pairs
@@ -2859,11 +2946,23 @@ mod tests {
                     .map(|(_, value)| value.to_string())
             }
         };
-        let manual = DecisionPolicy::from_lookup(lookup(&[("FACE_POLICY_VERSION", "v1")])).unwrap();
+        let manual = DecisionPolicy::from_lookup(lookup(&[
+            ("FACE_POLICY_VERSION", "v1"),
+            ("FACE_DECISION_MODE", "manual"),
+        ]))
+        .unwrap();
         assert!(!manual.auto_approve);
         assert_eq!(manual.liveness_review_min, 0.0);
         assert_eq!(manual.similarity_review_min, 0.0);
         assert_eq!(manual.gesture_similarity_min, 0.0);
+
+        let auto_default = DecisionPolicy::from_lookup(lookup(&[("FACE_POLICY_VERSION", "v1")])).unwrap();
+        assert!(auto_default.auto_approve);
+        assert_eq!(auto_default.liveness_min, 70.0);
+        assert_eq!(auto_default.liveness_review_min, 50.0);
+        assert_eq!(auto_default.similarity_min, 80.0);
+        assert_eq!(auto_default.similarity_review_min, 60.0);
+
         let gestures = DecisionPolicy::from_lookup(lookup(&[
             ("FACE_POLICY_VERSION", "v1"),
             ("FACE_GESTURE_SIMILARITY_MIN", "85"),
@@ -2876,12 +2975,6 @@ mod tests {
         ]))
         .is_err());
         assert!(DecisionPolicy::from_lookup(lookup(&[])).is_err());
-        assert!(DecisionPolicy::from_lookup(lookup(&[
-            ("FACE_POLICY_VERSION", "v1"),
-            ("FACE_DECISION_MODE", "automatic"),
-            ("FACE_LIVENESS_MIN", "90"),
-        ]))
-        .is_err());
         assert!(DecisionPolicy::from_lookup(lookup(&[
             ("FACE_POLICY_VERSION", "v1"),
             ("FACE_DECISION_MODE", "yes"),

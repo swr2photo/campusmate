@@ -34,7 +34,7 @@ import { useEducationCatalog } from '../hooks/useEducationCatalog';
 import { useResponsiveSize } from '../hooks/useResponsiveSize';
 import { compressProfileImage, MAX_PROFILE_IMAGE_SIZE_MB, validateImageSize } from '../utils/compressImage';
 import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
-import { isCommittedProfilePhoto } from '../utils/profilePhoto';
+import { canBypassPhotoVerification, isCommittedProfilePhoto, isPrivilegedProfile } from '../utils/profilePhoto';
 import { showAlert } from '../utils/appAlert';
 import {
   ACADEMIC_YEARS,
@@ -243,6 +243,12 @@ export default function ProfileSetupScreen({ onComplete }) {
       const compressed = await compressProfileImage(asset.uri);
       const uri = await uploadGalleryImage(compressed, ownerId);
       if (photoOwnerRef.current !== ownerId) return;
+      if (canBypassPhotoVerification(profile, user, uri)) {
+        setAvatarUri(uri);
+        setFaceVerification(true);
+        showToast('เพิ่มรูปโปรไฟล์เรียบร้อยแล้ว', 'success');
+        return;
+      }
       setVerificationCandidate({ uri, ownerId });
       verificationPassedRef.current = false;
       setShowFaceVerificationModal(true);
@@ -342,6 +348,7 @@ export default function ProfileSetupScreen({ onComplete }) {
         interests: activities,
         avatarUri,
         gallery: gallery.filter(Boolean),
+        isFaceVerified: faceVerification || canBypassPhotoVerification(profile, user, avatarUri),
         favoriteTracks,
         isDiscoverable: initialProfile.isDiscoverable ?? true,
         notificationsEnabled: initialProfile.notificationsEnabled ?? true,
@@ -432,7 +439,7 @@ export default function ProfileSetupScreen({ onComplete }) {
         onPressSlot={(index) => (index === 0 ? pickAvatar() : pickGalleryPhoto(index))}
         onRemove={(index) => setGallery((current) => current.filter((_, position) => position !== index - 1))}
       />
-      {avatarUri && faceVerification ? (
+      {avatarUri && (faceVerification || canBypassPhotoVerification(profile, user, avatarUri)) ? (
         <View style={styles.verifiedPill}>
           <FeatureIcon color={colors.green} name="checkmark.seal.fill" size={15} />
           <Text style={styles.verifiedText}>ยืนยันใบหน้าแล้ว</Text>

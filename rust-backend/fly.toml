@@ -43,8 +43,8 @@ primary_region = "sin"
   # Same campusmate-avatars objects (SHA-256 of a real avatar matched on both, 2026-10-13).
   PROFILE_MEDIA_ALIAS_ORIGINS = "https://pub-73287d4af57d4e788f89d95e71d2ea70.r2.dev"
   FACE_CONSENT_VERSION = "face-consent-2026-10"
-  FACE_POLICY_VERSION = "staging-manual-2026-10"
-  FACE_DECISION_MODE = "manual"
+  FACE_POLICY_VERSION = "calibrated-2026-11"
+  FACE_DECISION_MODE = "automatic"
   FIREBASE_IDENTITY_ENABLED = "true"
   FIREBASE_PROJECT_ID = "campusmate-7f1ab"
   # getcampusmate.app hosts the email action pages (verify email, reset

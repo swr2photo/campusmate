@@ -1,6 +1,6 @@
-# Isolated Rust staging: schema-check-20261012 Neon branch; no real-user import.
-# Photo verification is on for staging only (manual review, no real users).
-# Production stays off until docs/face-verification/production-release-gates.md passes.
+# Production config for campusmate-backend-502731779521 (api.getcampusmate.app).
+# Deploy with: fly deploy -a campusmate-backend-502731779521
+# Secrets (including DATABASE_URL) come from Fly secrets, not this file.
 app = "campusmate-backend-502731779521"
 primary_region = "sin"
 
@@ -54,6 +54,13 @@ primary_region = "sin"
   MAIL_WORKER_WAKE_URL = "http://campusmate-mail-staging-502731779521.internal:8081/wake"
   # Public OAuth client IDs (web, iOS, Android); ID tokens must name one as audience.
   GOOGLE_OAUTH_CLIENT_IDS = "865275661439-fvhsudae20viohqniq13iufb7b97p7h4.apps.googleusercontent.com,865275661439-88thtqomehff31taquhc4srga14fbvav.apps.googleusercontent.com,865275661439-1md7lkrhld462jgfn7s1dnmbjrnl2ve4.apps.googleusercontent.com"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
 
 [checks.livez]
   port = 8080

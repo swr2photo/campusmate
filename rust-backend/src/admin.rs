@@ -2,8 +2,10 @@
 //! switching. Admin rights come from `accounts.role` set by the server; the
 //! super-admin address may grant/revoke roles. Every change is audited.
 use axum::http::HeaderMap;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
@@ -35,6 +37,10 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<Actor, ApiError>
         is_admin,
         is_super,
     })
+}
+
+pub(crate) async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    actor(state, headers).await.map(|_| ())
 }
 
 fn id(value: &Value) -> Result<String, ApiError> {
@@ -97,6 +103,28 @@ pub async fn switch_mode(
         .bind(if next { "admin" } else { "user" })
         .execute(&mut *tx)
         .await?;
+    let patch_role = if next { "admin" } else { "user" };
+    sqlx::query(
+        "UPDATE profiles 
+         SET raw = jsonb_set(
+             jsonb_set(
+                 COALESCE(raw, '{}'::jsonb),
+                 '{isAdmin}',
+                 $2::jsonb,
+                 true
+             ),
+             '{role}',
+             $3::jsonb,
+             true
+         ),
+         updated_at = NOW()
+         WHERE user_id = $1",
+    )
+    .bind(&actor.uid)
+    .bind(json!(next))
+    .bind(json!(patch_role))
+    .execute(&mut *tx)
+    .await?;
     audit(
         &mut tx,
         &actor.uid,
@@ -106,6 +134,8 @@ pub async fn switch_mode(
     )
     .await?;
     events::publish_one(&mut tx, &actor.uid, "account", None).await?;
+    events::publish_one(&mut tx, &actor.uid, "profile", None).await?;
+    events::publish_one(&mut tx, &actor.uid, "membership", None).await?;
     tx.commit().await?;
     Ok(json!({"success":true,"isAdmin":next}))
 }
@@ -243,6 +273,9 @@ async fn save_config(
     for (key, value) in patch.as_object().cloned().unwrap_or_default() {
         next[key] = value;
     }
+    if id == "version" {
+        mirror_android_release(&mut next);
+    }
     sqlx::query("INSERT INTO app_config(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=clock_timestamp()")
         .bind(id).bind(&next).execute(&mut *tx).await?;
     audit(
@@ -257,24 +290,49 @@ async fn save_config(
     Ok(json!({"success":true}))
 }
 
+/// The version fields the console edits, all at the top level of the config.
+const VERSION_FIELDS: [&str; 12] = [
+    "enabled",
+    "latestVersion",
+    "minVersion",
+    "forceUpdate",
+    "playStorePublished",
+    "snoozeHours",
+    "title",
+    "message",
+    "releaseNotes",
+    "playStoreUrl",
+    "playStoreWebUrl",
+    "appStoreUrl",
+];
+
+/// The app reads `platforms.android` ahead of the top-level fields, so every
+/// console save is copied there; otherwise an old per-platform entry silently
+/// overrides whatever the console saves.
+fn mirror_android_release(config: &mut Value) {
+    let mut release = serde_json::Map::new();
+    for key in VERSION_FIELDS {
+        if let Some(value) = config.get(key) {
+            release.insert(key.to_owned(), value.clone());
+        }
+    }
+    let published = config["playStorePublished"] == Value::Bool(true);
+    release.insert("storePublished".into(), json!(published));
+    release.insert("playStorePublished".into(), json!(published));
+    // The console has no build numbers, so versions alone decide.
+    release.insert("latestBuild".into(), Value::Null);
+    release.insert("minBuild".into(), Value::Null);
+    if !config["platforms"].is_object() {
+        config["platforms"] = json!({});
+    }
+    config["platforms"]["android"] = Value::Object(release);
+}
+
 fn validate_version(data: &Value) -> Result<Value, ApiError> {
     let raw = data
         .as_object()
         .ok_or_else(|| ApiError::invalid("การตั้งค่าไม่ถูกต้อง"))?;
-    let allowed = [
-        "enabled",
-        "latestVersion",
-        "minVersion",
-        "forceUpdate",
-        "playStorePublished",
-        "snoozeHours",
-        "title",
-        "message",
-        "releaseNotes",
-        "playStoreUrl",
-        "playStoreWebUrl",
-        "appStoreUrl",
-    ];
+    let allowed = VERSION_FIELDS;
     let semver = |v: &str| {
         v.is_empty()
             || (v.split('.').count() == 3
@@ -314,6 +372,23 @@ fn validate_version(data: &Value) -> Result<Value, ApiError> {
         return Err(ApiError::invalid(
             "บังคับอัปเดตได้เมื่อเปิดแจ้งเตือนและเผยแพร่เวอร์ชันบน Play Store แล้ว",
         ));
+    }
+    // The app ignores a minimum above the latest version, so refuse it here.
+    let parsed = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                v.split('.')
+                    .map(|p| p.parse::<u64>().unwrap_or(0))
+                    .collect::<Vec<_>>()
+            })
+    };
+    if parsed("minVersion")
+        .zip(parsed("latestVersion"))
+        .is_some_and(|(min, latest)| min > latest)
+    {
+        return Err(ApiError::invalid("เวอร์ชันขั้นต่ำต้องไม่สูงกว่าเวอร์ชันล่าสุด"));
     }
     Ok(Value::Object(raw.clone()))
 }
@@ -449,6 +524,12 @@ pub async fn console(
     let actor = actor(state, headers).await?;
     let op = data["op"].as_str().unwrap_or_default().to_owned();
     match op.as_str() {
+        "systemHealth" => Ok(json!({"health":crate::observability::system_health(state).await,
+            "runtime":crate::observability::runtime(state)})),
+        "productAnalytics" => crate::observability::product_analytics(state).await,
+        "crashAnalytics" => Ok(crate::observability::sentry_summary(state).await),
+        // Aggregate counts for choosing automatic face thresholds; no samples.
+        "faceCalibration" => crate::face_calibration::report(&state.db).await,
         "iosWaitlist" => crate::waitlist::list(state, &data).await,
         "deleteIosWaitlist" => {
             let id = data["id"].as_str().and_then(|v| Uuid::parse_str(v).ok())
@@ -690,8 +771,16 @@ pub async fn console(
             let row = sqlx::query(
                 "SELECT a.email,a.email_verified,a.suspended,a.role,a.google_subject IS NOT NULL AS google,a.password_hash IS NOT NULL OR a.legacy_password AS password,
                     (extract(epoch FROM a.created_at)*1000)::bigint AS created_ms,(extract(epoch FROM a.last_sign_in_at)*1000)::bigint AS signed_ms,
-                    COALESCE(p.raw,'{}'::jsonb) AS raw,COALESCE(p.face_verified,false) AS face_verified,COALESCE(p.visibility,'public') AS visibility,p.user_id IS NOT NULL AS profile_exists,e.record
-                 FROM accounts a LEFT JOIN profiles p ON p.user_id=a.id LEFT JOIN entitlements e ON e.user_id=a.id WHERE a.id=$1",
+                    COALESCE(p.raw,'{}'::jsonb) AS raw,COALESCE(p.face_verified,false) AS face_verified,
+                    COALESCE(v.status,'UNVERIFIED') AS photo_verification_status,
+                    v.method AS photo_verification_method,v.policy_version AS photo_verification_policy,
+                    (extract(epoch FROM v.verified_at)*1000)::bigint AS photo_verified_ms,
+                    COALESCE(p.visibility,'public') AS visibility,p.user_id IS NOT NULL AS profile_exists,e.record
+                 FROM accounts a
+                 LEFT JOIN profiles p ON p.user_id=a.id
+                 LEFT JOIN user_photo_verifications v ON v.user_id=a.id
+                 LEFT JOIN entitlements e ON e.user_id=a.id
+                 WHERE a.id=$1",
             )
             .bind(&uid)
             .fetch_one(&state.db)
@@ -700,6 +789,18 @@ pub async fn console(
             let profile_exists: bool = row.get("profile_exists");
             let audits = sqlx::query("SELECT id::text AS id,actor_id,action,details,(extract(epoch FROM created_at)*1000)::bigint AS ms FROM admin_audit WHERE target_id=$1 ORDER BY created_at DESC LIMIT 25")
                 .bind(&uid).fetch_all(&state.db).await?;
+            let face_attempts = sqlx::query(
+                "SELECT id::text AS id,aws_session_id,state::text AS state,failure_code,challenge,
+                        (extract(epoch FROM created_at)*1000)::bigint AS created_ms,
+                        (extract(epoch FROM COALESCE(finished_at, updated_at))*1000)::bigint AS updated_ms
+                 FROM face_verification_attempts
+                 WHERE user_id=$1
+                 ORDER BY created_at DESC LIMIT 20",
+            )
+            .bind(&uid)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
             let mut providers = Vec::new();
             if row.get::<bool, _>("password") {
                 providers.push("password");
@@ -709,6 +810,31 @@ pub async fn console(
             }
             let record: Option<Value> = row.get("record");
             let email: String = row.get("email");
+            let face_sessions: Vec<Value> = face_attempts.iter().map(|f| {
+                let state_str: String = f.get("state");
+                let failure_code: Option<String> = f.get("failure_code");
+                let challenge: String = f.get("challenge");
+                let aws_id: Option<String> = f.get("aws_session_id");
+                let reason = failure_code.unwrap_or_else(|| {
+                    if state_str == "VERIFIED" {
+                        "ผ่านการยืนยันตัวตน".to_string()
+                    } else if state_str == "CREATED" || state_str == "IN_PROGRESS" || state_str == "PROCESSING" {
+                        format!("กำลังดำเนินการ ({challenge})")
+                    } else {
+                        challenge
+                    }
+                });
+                json!({
+                    "id": aws_id.unwrap_or_else(|| f.get::<String, _>("id")),
+                    "attemptId": f.get::<String, _>("id"),
+                    "status": state_str,
+                    "similarity": if state_str == "VERIFIED" { raw["faceMatchScore"].as_i64() } else { None },
+                    "reason": reason,
+                    "createdAt": iso(f.get("created_ms")),
+                    "updatedAt": iso(f.get("updated_ms")),
+                })
+            }).collect();
+            let face_sessions_count = face_sessions.len();
             Ok(json!({
                 "uid": uid, "email": email, "emailVerified": row.get::<bool,_>("email_verified"), "disabled": row.get::<bool,_>("suspended"),
                 "isAdmin": row.get::<String,_>("role")=="admin", "isSuperAdmin": is_super_admin(&email, true),
@@ -716,15 +842,18 @@ pub async fn console(
                 "name": raw["name"], "nickname": raw["nickname"], "avatarUrl": raw["avatarUri"], "avatarRevision": raw["avatarRevision"],
                 "providers": providers, "profile": raw, "profileExists": profile_exists, "publicProfileExists": profile_exists,
                 "isFaceVerified": row.get::<bool,_>("face_verified"),
-                "faceVerificationStatus": if row.get::<bool,_>("face_verified") {"verified"} else {"unverified"},
+                "faceVerificationStatus": row.get::<String,_>("photo_verification_status"),
+                "faceVerificationMethod": row.get::<Option<String>,_>("photo_verification_method"),
+                "faceVerificationPolicy": row.get::<Option<String>,_>("photo_verification_policy"),
+                "faceVerifiedAt": iso(row.get("photo_verified_ms")),
                 "faceMatchScore": raw["faceMatchScore"].as_i64(),
                 "auditLogs": audits.iter().map(|a| json!({"id":a.get::<String,_>("id"),"actor":a.get::<String,_>("actor_id"),"action":a.get::<String,_>("action"),"details":a.get::<Value,_>("details"),"createdAt":iso(a.get("ms"))})).collect::<Vec<_>>(),
-                "faceSessions": [], "membership": record.unwrap_or(json!({})), "visibility": {"mode": row.get::<String,_>("visibility")},
+                "faceSessions": face_sessions, "membership": record.unwrap_or(json!({})), "visibility": {"mode": row.get::<String,_>("visibility")},
                 "stats": {
                     "reportsMade": sqlx::query_scalar::<_,i64>("SELECT count(*) FROM reports WHERE reporter_id=$1").bind(&uid).fetch_one(&state.db).await?,
                     "reportsReceived": sqlx::query_scalar::<_,i64>("SELECT count(*) FROM reports WHERE reported_user_id=$1").bind(&uid).fetch_one(&state.db).await?,
                     "conversations": sqlx::query_scalar::<_,i64>("SELECT count(*) FROM conversation_members WHERE user_id=$1").bind(&uid).fetch_one(&state.db).await?,
-                    "auditLogsCount": audits.len(), "faceSessionsCount": 0},
+                    "auditLogsCount": audits.len(), "faceSessionsCount": face_sessions_count},
                 "restriction": {"suspended": row.get::<bool,_>("suspended")}, "emails": {"verificationStatus": if row.get::<bool,_>("email_verified") {"verified"} else {"pending"}},
             }))
         }
@@ -782,12 +911,62 @@ pub async fn console(
                 .bind(if next { "admin" } else { "user" })
                 .execute(&mut *tx)
                 .await?;
+            let patch_role = if next { "admin" } else { "user" };
+            sqlx::query(
+                "UPDATE profiles 
+                 SET raw = jsonb_set(
+                     jsonb_set(
+                         COALESCE(raw, '{}'::jsonb),
+                         '{isAdmin}',
+                         $2::jsonb,
+                         true
+                     ),
+                     '{role}',
+                     $3::jsonb,
+                     true
+                 ),
+                 face_verified = CASE WHEN $4 THEN true ELSE face_verified END,
+                 updated_at = NOW()
+                 WHERE user_id = $1",
+            )
+            .bind(&uid)
+            .bind(json!(next))
+            .bind(json!(patch_role))
+            .bind(next)
+            .execute(&mut *tx)
+            .await?;
             audit(&mut tx, &actor.uid, "setAdminRole", Some(&uid), json!({"before":{"isAdmin":before=="admin"},"after":{"isAdmin":next},"note":note(&data)})).await?;
             events::publish_one(&mut tx, &uid, "account", None).await?;
+            events::publish_one(&mut tx, &uid, "profile", None).await?;
+            events::publish_one(&mut tx, &uid, "membership", None).await?;
             tx.commit().await?;
             Ok(json!({"success":true,"uid":uid,"isAdmin":next}))
         }
-        "setFaceVerification" => {
+        "grantPlus" => {
+            let uid = id(&data["uid"])?;
+            let until = data["activeUntil"].as_i64().filter(|v| *v > Utc::now().timestamp_millis())
+                .ok_or_else(|| ApiError::invalid("วันหมดอายุต้องอยู่ในอนาคต"))?;
+            let now = Utc::now().timestamp_millis();
+            let grant = json!({"activeUntil": until, "grantedAt": now, "grantedBy": actor.uid, "note": note(&data)});
+            let mut tx = state.db.begin().await?;
+            sqlx::query("INSERT INTO entitlements(user_id,record) VALUES($1,jsonb_build_object('adminGrant',$2::jsonb))
+                ON CONFLICT(user_id) DO UPDATE SET record=entitlements.record||jsonb_build_object('adminGrant',$2::jsonb)")
+                .bind(&uid).bind(&grant).execute(&mut *tx).await?;
+            audit(&mut tx, &actor.uid, "grantPlus", Some(&uid), json!({"activeUntil": until, "note": note(&data)})).await?;
+            events::publish_one(&mut tx, &uid, "membership", None).await?;
+            tx.commit().await?;
+            Ok(json!({"success": true, "uid": uid, "activeUntil": until}))
+        }
+        "revokePlus" => {
+            let uid = id(&data["uid"])?;
+            let mut tx = state.db.begin().await?;
+            sqlx::query("UPDATE entitlements SET record=record-'adminGrant' WHERE user_id=$1")
+                .bind(&uid).execute(&mut *tx).await?;
+            audit(&mut tx, &actor.uid, "revokePlus", Some(&uid), json!({"note": note(&data)})).await?;
+            events::publish_one(&mut tx, &uid, "membership", None).await?;
+            tx.commit().await?;
+            Ok(json!({"success": true, "uid": uid}))
+        }        "setFaceVerification" => {
             let uid = id(&data["uid"])?;
             let verified = data["isVerified"]
                 .as_bool()
@@ -855,6 +1034,376 @@ pub async fn console(
             Ok(
                 json!({"success":true,"uid":uid,"isFaceVerified":verified,"faceMatchScore": if verified { json!(score) } else { json!(null) }}),
             )
+        }
+        "identityReviews" => {
+            let reviews = sqlx::query(
+                "SELECT r.attempt_id::text AS attempt_id,r.user_id,r.note,
+                   (extract(epoch FROM r.created_at)*1000)::bigint AS created_ms,
+                   a.state::text AS state,a.challenge,
+                   (extract(epoch FROM a.reference_purge_after)*1000)::bigint AS purge_ms,
+                   (a.evidence_stored AND a.reference_deleted_at IS NULL) AS has_evidence,
+                   acc.email,
+                   COALESCE(p.raw->>'name', p.raw->>'displayName', '') AS name,
+                   COALESCE(p.raw->>'nickname', '') AS nickname,
+                   COALESCE(p.raw->>'avatarUri', '') AS avatar_url,
+                   COALESCE(p.raw->>'studentId', '') AS student_id,
+                   COALESCE(p.raw->>'faculty', '') AS faculty
+                 FROM identity_review_requests r
+                 JOIN face_verification_attempts a ON a.id=r.attempt_id
+                 LEFT JOIN accounts acc ON acc.id=r.user_id
+                 LEFT JOIN profiles p ON p.user_id=r.user_id
+                 WHERE r.status='OPEN' AND r.user_id<>$1
+                 ORDER BY r.created_at ASC LIMIT 50",
+            )
+            .bind(&actor.uid)
+            .fetch_all(&state.db)
+            .await?;
+
+            let alternatives = sqlx::query(
+                "SELECT alt.id::text AS id,alt.user_id,alt.reason,alt.note,
+                   (extract(epoch FROM alt.created_at)*1000)::bigint AS created_ms,
+                   acc.email,
+                   COALESCE(p.raw->>'name', p.raw->>'displayName', '') AS name,
+                   COALESCE(p.raw->>'nickname', '') AS nickname,
+                   COALESCE(p.raw->>'studentId', '') AS student_id,
+                   COALESCE(p.raw->>'faculty', '') AS faculty
+                 FROM identity_alternative_requests alt
+                 LEFT JOIN accounts acc ON acc.id=alt.user_id
+                 LEFT JOIN profiles p ON p.user_id=alt.user_id
+                 WHERE alt.status='OPEN' AND alt.user_id<>$1
+                 ORDER BY alt.created_at ASC LIMIT 50",
+            )
+            .bind(&actor.uid)
+            .fetch_all(&state.db)
+            .await?;
+
+            let reviews: Vec<Value> = reviews
+                .iter()
+                .map(|r| {
+                    json!({
+                        "attemptId": r.get::<String, _>("attempt_id"),
+                        "userId": r.get::<String, _>("user_id"),
+                        "name": r.get::<String, _>("name"),
+                        "nickname": r.get::<String, _>("nickname"),
+                        "email": r.get::<Option<String>, _>("email").unwrap_or_default(),
+                        "avatarUrl": r.get::<String, _>("avatar_url"),
+                        "studentId": r.get::<String, _>("student_id"),
+                        "faculty": r.get::<String, _>("faculty"),
+                        "status": r.get::<String, _>("state"),
+                        "challenge": r.get::<String, _>("challenge"),
+                        "hasEvidence": r.get::<bool, _>("has_evidence"),
+                        "evidenceDeleteAfter": iso(r.get("purge_ms")),
+                        "note": r.get::<Option<String>, _>("note"),
+                        "createdAt": iso(r.get("created_ms")),
+                    })
+                })
+                .collect();
+
+            let alternatives: Vec<Value> = alternatives
+                .iter()
+                .map(|alt| {
+                    json!({
+                        "requestId": alt.get::<String, _>("id"),
+                        "userId": alt.get::<String, _>("user_id"),
+                        "name": alt.get::<String, _>("name"),
+                        "nickname": alt.get::<String, _>("nickname"),
+                        "email": alt.get::<Option<String>, _>("email").unwrap_or_default(),
+                        "studentId": alt.get::<String, _>("student_id"),
+                        "faculty": alt.get::<String, _>("faculty"),
+                        "reason": alt.get::<String, _>("reason"),
+                        "note": alt.get::<Option<String>, _>("note"),
+                        "createdAt": iso(alt.get("created_ms")),
+                    })
+                })
+                .collect();
+
+            Ok(json!({ "reviews": reviews, "alternatives": alternatives }))
+        }
+        "identityReviewEvidence" => {
+            let services = state.identity.as_ref().ok_or_else(|| {
+                ApiError::new("unavailable", "ระบบยืนยันตัวตนยังไม่พร้อมใช้งาน")
+            })?;
+            let raw_id = data["attemptId"]
+                .as_str()
+                .or_else(|| data["id"].as_str())
+                .unwrap_or_default();
+            let id = Uuid::parse_str(raw_id)
+                .map_err(|_| ApiError::invalid("attemptId ไม่ถูกต้อง"))?;
+
+            let mut tx = state.db.begin().await?;
+            let row = sqlx::query(
+                "SELECT a.user_id,a.challenge,a.reference_key,a.reference_sha256,a.evidence_key,a.evidence_stored
+                 FROM identity_review_requests r JOIN face_verification_attempts a ON a.id=r.attempt_id
+                 WHERE r.attempt_id=$1 AND r.status='OPEN' AND a.state='REVIEW_REQUIRED'
+                   AND a.reference_deleted_at IS NULL FOR UPDATE OF r",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::new("not-found", "ไม่พบรายการตรวจทาน หรือหลักฐานถูกลบแล้ว"))?;
+
+            let user_id: String = row.get("user_id");
+            if user_id == actor.uid {
+                return Err(ApiError::new("permission-denied", "ไม่มีสิทธิ์ตรวจทานข้อมูลตนเอง"));
+            }
+
+            sqlx::query("UPDATE identity_review_requests SET viewed_by=$2,viewed_at=now() WHERE attempt_id=$1")
+                .bind(id)
+                .bind(&actor.uid)
+                .execute(&mut *tx)
+                .await?;
+
+            audit(
+                &mut tx,
+                &actor.uid,
+                "reviewEvidenceViewed",
+                Some(&user_id),
+                json!({"attemptId": id.to_string()}),
+            )
+            .await?;
+            tx.commit().await?;
+
+            let unavailable = || ApiError::new("unavailable", "โหลดภาพหลักฐานไม่ได้ กรุณาลองใหม่");
+            let ref_key: String = row.get("reference_key");
+            let reference = services
+                .store
+                .read_snapshot(&ref_key)
+                .await
+                .map_err(|e| {
+                    tracing::error!("failed to read reference snapshot {ref_key}: {e:?}");
+                    unavailable()
+                })?;
+
+            if Sha256::digest(&reference).as_slice() != row.get::<Vec<u8>, _>("reference_sha256").as_slice() {
+                sqlx::query("UPDATE identity_review_requests SET viewed_by=NULL WHERE attempt_id=$1")
+                    .bind(id)
+                    .execute(&state.db)
+                    .await?;
+                tracing::warn!(attempt = %id, "verification reference failed its integrity check");
+                return Err(ApiError::new("failed-precondition", "ภาพอ้างอิงถูกดัดแปลง ห้ามอนุมัติ"));
+            }
+
+            let live = match row
+                .get::<Option<String>, _>("evidence_key")
+                .filter(|_| row.get::<bool, _>("evidence_stored"))
+            {
+                Some(key) => Some(services.store.read_snapshot(&key).await.map_err(|e| {
+                    tracing::error!("failed to read evidence snapshot {key}: {e:?}");
+                    unavailable()
+                })?),
+                None => None,
+            };
+
+            let image = |bytes: &[u8]| json!({ "mimeType": "image/jpeg", "base64": BASE64.encode(bytes) });
+            Ok(json!({
+                "attemptId": id.to_string(),
+                "userId": user_id,
+                "challenge": row.get::<String, _>("challenge"),
+                "reference": image(&reference),
+                "live": live.as_deref().map(image),
+            }))
+        }
+        "identityReviewDecision" => {
+            let raw_id = data["attemptId"]
+                .as_str()
+                .or_else(|| data["id"].as_str())
+                .unwrap_or_default();
+            let id = Uuid::parse_str(raw_id)
+                .map_err(|_| ApiError::invalid("attemptId ไม่ถูกต้อง"))?;
+            let dec = data["decision"].as_str().unwrap_or_default().to_uppercase();
+            let approve = match dec.as_str() {
+                "APPROVE" => true,
+                "REJECT" => false,
+                _ => return Err(ApiError::invalid("ผลการตรวจทานไม่ถูกต้อง (ต้องเป็น APPROVE หรือ REJECT)")),
+            };
+            let review_note = note(&data);
+
+            let mut tx = state.db.begin().await?;
+            let not_found = || ApiError::new("not-found", "ไม่พบรายการตรวจทาน");
+            let user_id: String = sqlx::query_scalar("SELECT user_id FROM identity_review_requests WHERE attempt_id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(not_found)?;
+
+            if user_id == actor.uid {
+                return Err(ApiError::new("permission-denied", "ไม่มีสิทธิ์ตรวจทานข้อมูลตนเอง"));
+            }
+
+            let current: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1 FOR UPDATE")
+                .bind(&user_id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+            let row = sqlx::query(
+                "SELECT a.state::text AS state,a.reference_source,a.reference_sha256,a.policy_version,a.replacement_base,
+                   (a.evidence_stored AND a.reference_deleted_at IS NULL) AS has_evidence,r.viewed_by
+                 FROM identity_review_requests r JOIN face_verification_attempts a ON a.id=r.attempt_id
+                 WHERE r.attempt_id=$1 AND r.status='OPEN' FOR UPDATE OF r,a",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(not_found)?;
+
+            let reviewable = row.get::<String, _>("state") == "REVIEW_REQUIRED";
+            if approve && !reviewable {
+                return Err(ApiError::new("failed-precondition", "รายการนี้อนุมัติไม่ได้ ต้องยืนยันใหม่"));
+            }
+            if approve && !row.get::<bool, _>("has_evidence") {
+                return Err(ApiError::new("failed-precondition", "ไม่มีภาพสำหรับตรวจทาน ต้องยืนยันใหม่"));
+            }
+            if approve && row.get::<Option<String>, _>("viewed_by").as_deref() != Some(actor.uid.as_str()) {
+                return Err(ApiError::new("failed-precondition", "กรุณาเปิดดูภาพทั้งสองก่อนอนุมัติ"));
+            }
+
+            let reference_source: String = row.get("reference_source");
+            let replacement_base: Option<Value> = row.get("replacement_base");
+            let baseline_matches = if let Some(base) = &replacement_base {
+                current["avatarUri"] == base["uri"] && current["avatarRevision"] == base["revision"]
+            } else {
+                current["avatarUri"].as_str() == Some(reference_source.as_str())
+            };
+            if approve && !baseline_matches {
+                return Err(ApiError::new("failed-precondition", "รูปโปรไฟล์เปลี่ยนแล้ว ต้องยืนยันใหม่"));
+            }
+
+            if reviewable {
+                sqlx::query(
+                    "UPDATE face_verification_attempts SET state=$2::face_attempt_state,
+                       failure_code=CASE WHEN $3 THEN NULL ELSE 'REVIEW_REJECTED' END,
+                       updated_at=now(),reference_purge_after=now() WHERE id=$1",
+                )
+                .bind(id)
+                .bind(if approve { "VERIFIED" } else { "FAILED" })
+                .bind(approve)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            if approve {
+                if replacement_base.is_some() {
+                    crate::identity::publish_candidate(&mut tx, &user_id, &current, &reference_source).await?;
+                }
+                sqlx::query(
+                    "INSERT INTO user_photo_verifications(user_id,latest_attempt_id,verified_reference_source,
+                       verified_reference_sha256,status,method,policy_version,verified_at)
+                     VALUES($1,$2,$3,$4,'VERIFIED','HUMAN_REVIEW',$5,now())
+                     ON CONFLICT(user_id) DO UPDATE SET latest_attempt_id=excluded.latest_attempt_id,
+                       verified_reference_source=excluded.verified_reference_source,
+                       verified_reference_sha256=excluded.verified_reference_sha256,status='VERIFIED',
+                       method=excluded.method,policy_version=excluded.policy_version,verified_at=now(),
+                       revoked_at=NULL,revoke_reason=NULL,updated_at=now()",
+                )
+                .bind(&user_id)
+                .bind(id)
+                .bind(&reference_source)
+                .bind(row.get::<Vec<u8>, _>("reference_sha256"))
+                .bind(row.get::<String, _>("policy_version"))
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    "UPDATE profiles SET face_verified=true,
+                       raw=COALESCE(raw, '{}'::jsonb) || jsonb_build_object('isFaceVerified', true, 'faceVerificationStatus', 'verified', 'faceMatchScore', 100),
+                       revision=revision+1, updated_at=now() WHERE user_id=$1",
+                )
+                .bind(&user_id)
+                .execute(&mut *tx)
+                .await?;
+            } else if reviewable {
+                sqlx::query(
+                    "UPDATE user_photo_verifications SET status='UNVERIFIED',updated_at=now()
+                     WHERE user_id=$1 AND latest_attempt_id=$2 AND status='REVIEW_REQUIRED'",
+                )
+                .bind(&user_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            sqlx::query(
+                "UPDATE identity_review_requests SET status=$2,note=COALESCE($3, note),decided_by=$4,decided_at=now() WHERE attempt_id=$1",
+            )
+            .bind(id)
+            .bind(if approve { "APPROVED" } else { "REJECTED" })
+            .bind(review_note)
+            .bind(&actor.uid)
+            .execute(&mut *tx)
+            .await?;
+
+            audit(
+                &mut tx,
+                &actor.uid,
+                if approve { "identityReviewApproved" } else { "identityReviewRejected" },
+                Some(&user_id),
+                json!({"attemptId": id.to_string(), "decision": if approve { "APPROVED" } else { "REJECTED" }, "note": note(&data)}),
+            )
+            .await?;
+
+            notify::sync_face_inbox(&mut tx, &user_id).await?;
+            events::publish_one(&mut tx, &user_id, "profile", Some(&user_id)).await?;
+            tx.commit().await?;
+
+            if let Some(services) = state.identity.clone() {
+                let _ = crate::identity::purge_snapshots(&state.db, services.store.as_ref(), Some(&user_id)).await;
+            }
+
+            Ok(json!({
+                "attemptId": id.to_string(),
+                "userId": user_id,
+                "decision": if approve { "APPROVED" } else { "REJECTED" }
+            }))
+        }
+        "identityAlternativeDecision" => {
+            let raw_id = data["requestId"]
+                .as_str()
+                .or_else(|| data["id"].as_str())
+                .unwrap_or_default();
+            let id = Uuid::parse_str(raw_id)
+                .map_err(|_| ApiError::invalid("requestId ไม่ถูกต้อง"))?;
+            let dec_upper = data["decision"].as_str().unwrap_or_default().to_uppercase();
+            let status = match dec_upper.as_str() {
+                "RESOLVE" | "RESOLVED" => "RESOLVED",
+                "DECLINE" | "DECLINED" => "DECLINED",
+                _ => return Err(ApiError::invalid("ผลการตรวจทานไม่ถูกต้อง (ต้องเป็น RESOLVE หรือ DECLINE)")),
+            };
+            let alt_note = note(&data);
+
+            let mut tx = state.db.begin().await?;
+            let user_id: String = sqlx::query_scalar(
+                "SELECT user_id FROM identity_alternative_requests WHERE id=$1 AND status='OPEN' FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::new("not-found", "ไม่พบคำขอกรณีพิเศษ หรือถูกจัดการไปแล้ว"))?;
+
+            if user_id == actor.uid {
+                return Err(ApiError::new("permission-denied", "ไม่มีสิทธิ์จัดการคำขอตนเอง"));
+            }
+
+            sqlx::query(
+                "UPDATE identity_alternative_requests SET status=$2,note=COALESCE($3, note),resolved_by=$4,resolved_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .bind(status)
+            .bind(alt_note)
+            .bind(&actor.uid)
+            .execute(&mut *tx)
+            .await?;
+
+            audit(
+                &mut tx,
+                &actor.uid,
+                "identityAlternativeResolved",
+                Some(&user_id),
+                json!({"requestId": id.to_string(), "status": status, "note": note(&data)}),
+            )
+            .await?;
+            tx.commit().await?;
+
+            Ok(json!({"success": true, "requestId": id.to_string(), "status": status}))
         }
         "setEmailVerification" => {
             let uid = id(&data["uid"])?;
@@ -1227,7 +1776,7 @@ pub async fn console(
             let id = Uuid::parse_str(data["id"].as_str().unwrap_or_default())
                 .map_err(|_| ApiError::invalid("รหัสไม่ถูกต้อง"))?;
             let row = sqlx::query(
-                "SELECT *,screenshot IS NOT NULL AS has_screenshot FROM app_feedback WHERE id=$1",
+                "SELECT id,user_id,kind,message,app_version,app_build,platform,os_version,screen,screenshot,status,admin_note,created_at,updated_at,screenshot IS NOT NULL AS has_screenshot FROM app_feedback WHERE id=$1",
             )
             .bind(id)
             .fetch_optional(&state.db)
@@ -1277,9 +1826,10 @@ pub async fn console(
             let (version, revision) = config(state, "version").await?;
             let (remote, etag) = config(state, "remoteConfig").await?;
             let (ops, ops_revision) = config(state, "adminOperations").await?;
+            let (trial, trial_revision) = config(state, "plusTrial").await?;
             Ok(
                 json!({"version":version.unwrap_or(json!({})),"revision":revision,"features":remote.clone().unwrap_or(json!({})),"etag":etag,
-                "remoteParameters":remote.unwrap_or(json!({})),"remoteConditions":[],"opsConfig":operations(ops.as_ref()),"opsRevision":ops_revision,
+                "remoteParameters":remote.unwrap_or(json!({})),"remoteConditions":[],"opsConfig":operations(ops.as_ref()),"opsRevision":ops_revision,"plusTrial":trial.unwrap_or(json!({})),"plusTrialRevision":trial_revision,
                 "systemInfo":{"projectId":"campusmate-rust","region":"sin","emailSenderConfigured":true,"mediaSigningConfigured":state.media.is_some(),
                     "notificationProvider":"Expo Push","encryption":"E2EE","configRefreshMinutes":60}}),
             )
@@ -1295,7 +1845,17 @@ pub async fn console(
             )
             .await
         }
-        "saveOperations" => {
+        "saveTrialWindow" => {
+            let window = &data["window"];
+            let enabled = window["enabled"].as_bool().ok_or_else(|| ApiError::invalid("ต้องระบุเปิด/ปิดช่วงทดลองใช้"))?;
+            let starts = window["startsAt"].as_i64().unwrap_or(0);
+            let ends = window["endsAt"].as_i64().unwrap_or(0);
+            if enabled && (starts <= 0 || ends <= starts) {
+                return Err(ApiError::invalid("ช่วงทดลองใช้ต้องมีวันเริ่มและวันสิ้นสุดที่ถูกต้อง"));
+            }
+            let patch = json!({"enabled": enabled, "startsAt": starts, "endsAt": ends, "trialDays": 7});
+            save_config(state, &actor.uid, "plusTrial", &data["revision"], patch, false).await
+        }        "saveOperations" => {
             let ops = operations(Some(&data["config"]));
             save_config(
                 state,

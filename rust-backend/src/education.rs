@@ -71,7 +71,7 @@ pub fn constrain(
         return Ok(());
     }
     if !paid && filters.universities.iter().any(|id| id != &own) {
-        return Err(ApiError::plus_required("advancedFilters"));
+        return Err(ApiError::plus_required("campusPassport"));
     }
     if filters.universities == ["all"] {
         filters.universities.clear();

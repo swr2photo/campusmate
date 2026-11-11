@@ -31,6 +31,8 @@ fn empty_filters() -> Value {
 struct Ranked {
     id: String,
     score: u8,
+    #[serde(default)]
+    boosted: bool,
     tie: u64,
     revision: i64,
 }
@@ -58,6 +60,7 @@ async fn begin(state: &AppState) -> Result<Transaction<'_, Postgres>, ApiError> 
 // All privacy decisions use authoritative SQL rows in one snapshot, never a listener cache.
 const CANDIDATES: &str = r#"SELECT * FROM (SELECT p.user_id,p.raw,p.revision,p.face_verified,p.discoverable,p.is_new,p.visibility,a.email AS institution_email,
  (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,
+ (p.raw->>'boostUntil' IS NOT NULL AND (p.raw->>'boostUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) AS is_boosted,
  e.record AS entitlement,
  EXISTS(SELECT 1 FROM blocks b WHERE (b.actor_id=$1 AND b.target_id=p.user_id) OR (b.actor_id=p.user_id AND b.target_id=$1)) AS blocked,
  EXISTS(SELECT 1 FROM decisions d WHERE d.actor_id=p.user_id AND d.target_id=$1 AND d.kind='like' AND d.status IN ('pending','accepted')) AS liked,
@@ -74,6 +77,7 @@ const CANDIDATES: &str = r#"SELECT * FROM (SELECT p.user_id,p.raw,p.revision,p.f
 fn raw_with_timestamp(row: &sqlx::postgres::PgRow) -> Value {
     let mut raw = row.get::<Value, _>("raw");
     raw["updatedAt"] = json!(row.get::<i64, _>("updated_ms"));
+    raw["isBoosted"] = json!(row.get::<bool, _>("is_boosted"));
     raw
 }
 
@@ -125,7 +129,8 @@ pub async fn discover(
     crate::education::constrain(
         &mut validated,
         &actor.email,
-        policy::has_plan_feature(entitlement.as_ref(), "advancedFilters", now),
+        policy::has_plan_feature(entitlement.as_ref(), "campusPassport", now)
+            || policy::has_plan_feature(entitlement.as_ref(), "advancedFilters", now),
         staff,
     )?;
     let scope = scope(&validated, &date, viewer_row.get("revision"));
@@ -148,20 +153,29 @@ pub async fn discover(
             return Err(ApiError::invalid("หน้ารายการไม่ถูกต้อง"));
         }
         (id, ranked, offset)
-    } else if let Some(row) = sqlx::query(
-        "SELECT id, ranked FROM discovery_snapshots WHERE user_id=$1 AND scope=$2 AND expires_at>now() ORDER BY expires_at DESC LIMIT 1",
-    )
-    .bind(&actor.uid)
-    .bind(&scope)
-    .fetch_optional(&mut *tx)
-    .await?
-    {
-        // Reuse the ranking for this filter set. A fresh score of every profile
-        // on each open is what made Find Friends stall and reshuffle the card.
+    } else if let Some((id, ranked)) = {
+        if let Some(row) = sqlx::query(
+            "SELECT id, ranked FROM discovery_snapshots WHERE user_id=$1 AND scope=$2 AND expires_at>now() ORDER BY expires_at DESC LIMIT 1",
+        )
+        .bind(&actor.uid)
+        .bind(&scope)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            let id: Uuid = row.get("id");
+            let ranked: Vec<Ranked> = serde_json::from_value(row.get("ranked"))
+                .map_err(|_| ApiError::internal())?;
+            if ranked.is_empty() {
+                None
+            } else {
+                Some((id, ranked))
+            }
+        } else {
+            None
+        }
+    } {
+        // Reuse the non-empty ranking for this filter set.
         drop(ranking_capacity);
-        let id: Uuid = row.get("id");
-        let ranked: Vec<Ranked> = serde_json::from_value(row.get("ranked"))
-            .map_err(|_| ApiError::internal())?;
         (id, ranked, 0)
     } else {
         let rows = sqlx::query(CANDIDATES)
@@ -214,12 +228,14 @@ pub async fn discover(
                     tie: score::tie_break(&rank_uid, &id, &rank_date),
                     id,
                     score: result.score,
+                    boosted: row.get::<bool, _>("is_boosted"),
                     revision: row.get("revision"),
                 });
             }
             ranked.sort_by(|a, b| {
-                b.score
-                    .cmp(&a.score)
+                b.boosted
+                    .cmp(&a.boosted)
+                    .then(b.score.cmp(&a.score))
                     .then(b.tie.cmp(&a.tie))
                     .then(a.id.cmp(&b.id))
             });
@@ -228,8 +244,10 @@ pub async fn discover(
         .await
         .map_err(|_| ApiError::internal())?;
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO discovery_snapshots(id,user_id,scope,ranked,expires_at) VALUES($1,$2,$3,$4,now()+interval '15 minutes')")
-            .bind(id).bind(&actor.uid).bind(&scope).bind(json!(ranked)).execute(&mut *tx).await?;
+        if !ranked.is_empty() {
+            sqlx::query("INSERT INTO discovery_snapshots(id,user_id,scope,ranked,expires_at) VALUES($1,$2,$3,$4,now()+interval '15 minutes')")
+                .bind(id).bind(&actor.uid).bind(&scope).bind(json!(ranked)).execute(&mut *tx).await?;
+        }
         (id, ranked, 0)
     };
     let mut profiles = Vec::new();
@@ -286,6 +304,15 @@ pub async fn discover(
             profile["isFaceVerified"] = json!(row.get::<bool, _>("face_verified"));
             profile["compatibility"] = json!(result.score);
             profile["matchReasons"] = json!(result.reasons);
+            let institution_email = row.get::<String, _>("institution_email");
+            let uni_id = crate::education::id(&institution_email);
+            if !uni_id.is_empty() {
+                profile["universityId"] = json!(uni_id);
+            }
+            if let Some(c) = crate::campus::resolve(&institution_email, raw.get("campusId").and_then(Value::as_str)) {
+                profile["campusId"] = json!(c.id);
+                profile["campusName"] = json!(c.name);
+            }
             // "ซ่อนระยะห่างของฉัน" hides only the displayed value.
             if projection::privacy_flag(&raw, "showDistance") != Some(false) {
                 profile["distance"] = json!(distance);
@@ -331,32 +358,25 @@ impl VisibleRequest {
         Self { user_ids }
     }
 }
-pub async fn visible(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<VisibleRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let actor = authenticate(&state, &headers).await?;
-    if request.user_ids.len() > 50
-        || request
-            .user_ids
-            .iter()
-            .any(|s| s.is_empty() || s.len() > 128)
-    {
+pub async fn resolve_visible_profiles(
+    state: &AppState,
+    actor_uid: &str,
+    user_ids: Vec<String>,
+) -> Result<Vec<Value>, ApiError> {
+    if user_ids.len() > 50 || user_ids.iter().any(|s| s.is_empty() || s.len() > 128) {
         return Err(ApiError::invalid("รายการผู้ใช้ไม่ถูกต้อง"));
     }
-    crate::throttle(&state.db, "visible", &actor.uid, 60).await?;
-    let mut tx = begin(&state).await?;
+    let mut tx = begin(state).await?;
     let now = Utc::now().timestamp_millis();
     let rows = sqlx::query(CANDIDATES)
-        .bind(&actor.uid)
-        .bind(request.user_ids)
+        .bind(actor_uid)
+        .bind(user_ids)
         .bind(false)
         .fetch_all(&mut *tx)
         .await?;
     let profiles: Vec<Value> = rows
         .iter()
-        .filter(|row| authorized(row, &actor.uid, now))
+        .filter(|row| authorized(row, actor_uid, now))
         .map(|row| {
             let mut value =
                 projection::discovery_profile(row.get("user_id"), &raw_with_timestamp(row));
@@ -365,5 +385,16 @@ pub async fn visible(
         })
         .collect();
     tx.commit().await?;
+    Ok(profiles)
+}
+
+pub async fn visible(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<VisibleRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = authenticate(&state, &headers).await?;
+    crate::throttle(&state.db, "visible", &actor.uid, 60).await?;
+    let profiles = resolve_visible_profiles(&state, &actor.uid, request.user_ids).await?;
     Ok(Json(json!({"profiles":profiles})))
 }

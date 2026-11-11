@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod distance;
 pub mod error;
 pub mod events;
+pub mod face_calibration;
 pub mod feedback;
 pub mod filters;
 pub mod education;
@@ -19,6 +20,9 @@ pub mod firebase_identity;
 pub mod google_identity;
 pub mod identity;
 pub mod identity_provider;
+pub mod key_backup;
+pub mod interests;
+pub mod klipy;
 pub mod matching;
 pub mod media;
 pub mod membership;
@@ -27,6 +31,7 @@ pub mod migrate_import;
 pub mod model;
 pub mod music;
 pub mod notify;
+pub mod observability;
 pub mod parties;
 pub mod policy;
 pub mod profiles;
@@ -70,6 +75,11 @@ pub struct AppState {
     pub events: Option<Arc<events::Hub>>,
     /// Profile/chat media storage; `None` keeps media routes unavailable.
     pub media: Option<Arc<media::MediaServices>>,
+    pub monitor: Arc<observability::Monitor>,
+    /// Seals PIN key-backup shares; `None` keeps backups at v2 (PIN only).
+    pub key_backup: Option<Arc<key_backup::KeyBackupSecret>>,
+    /// Seals Authenticator TOTP secrets at rest.
+    pub mfa_secret: Arc<mfa::MfaSecret>,
 }
 
 pub async fn new_state(db: PgPool, secret: Vec<u8>) -> anyhow::Result<AppState> {
@@ -77,6 +87,7 @@ pub async fn new_state(db: PgPool, secret: Vec<u8>) -> anyhow::Result<AppState> 
         secret.len() >= 32,
         "cursor secret must contain at least 32 random bytes"
     );
+    let mfa_secret = Arc::new(mfa::MfaSecret::new(&secret)?);
     let dummy = tokio::task::spawn_blocking(|| {
         auth::hash_password("unused-dummy-auth-password-not-an-account")
     })
@@ -93,6 +104,9 @@ pub async fn new_state(db: PgPool, secret: Vec<u8>) -> anyhow::Result<AppState> 
         google_identity: None,
         events: None,
         media: None,
+        monitor: Arc::new(observability::Monitor::default()),
+        key_backup: None,
+        mfa_secret,
     })
 }
 
@@ -182,6 +196,7 @@ fn admin_cors() -> tower_http::cors::CorsLayer {
 }
 
 pub fn router(state: AppState) -> Router {
+    let monitor_state = state.clone();
     let education_route = Router::new().route("/v1/education", get(education::directory));
     let waitlist = Router::new()
         .route("/v1/ios-waitlist", post(waitlist::register))
@@ -213,10 +228,21 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/mfa/status", get(mfa::status))
         .route("/v1/mfa/enroll", post(mfa::enroll))
+        .route("/v1/mfa/passkeys/add", post(mfa::add_passkey))
+        .route("/v1/mfa/passkeys/remove", post(mfa::remove_passkey))
+        .route("/v1/mfa/passkeys/rename", post(mfa::rename_passkey))
+        .route("/v1/mfa/totp/setup", post(mfa::totp_setup))
+        .route("/v1/mfa/totp/confirm", post(mfa::totp_confirm))
+        .route("/v1/mfa/totp/disable", post(mfa::totp_disable))
+        .route("/v1/mfa/approvals/pending", get(mfa::pending_approvals))
+        .route("/v1/mfa/approvals/{id}/respond", post(mfa::respond_approval))
         .route("/v1/mfa/disable", post(mfa::disable))
         .route("/v1/mfa/page", get(mfa::page))
         .route("/v1/mfa/ceremony/start", post(mfa::begin))
         .route("/v1/mfa/ceremony/finish", post(mfa::finish))
+        .route("/v1/mfa/ceremony/totp", post(mfa::totp_verify))
+        .route("/v1/mfa/ceremony/app-request", post(mfa::app_approval_request))
+        .route("/v1/mfa/ceremony/app-status", post(mfa::app_approval_status))
         .route("/v1/mfa/ceremony/recover", post(mfa::recover))
         .route("/v1/mfa/ceremony/email-code", post(mfa::email_code))
         .route("/v1/mfa/ceremony/email-recover", post(mfa::email_recover))
@@ -224,6 +250,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/mfa/exchange", post(mfa::exchange))
         .route("/healthz", get(health))
         .route("/livez", get(live))
+        .route("/admin/system-health", get(observability::health_route))
+        .route("/v1/admin/system-health", get(observability::health_route))
+        .route("/v1/admin/metrics", get(observability::prometheus_route))
         .route("/auth/verify-email", get(auth_pages::verify))
         .route("/auth/reset-password", get(auth_pages::reset))
         .route("/auth/assets/action.js", get(auth_pages::script))
@@ -329,6 +358,7 @@ pub fn router(state: AppState) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(20),
         ))
+        .layer(axum::middleware::from_fn_with_state(monitor_state, observability::observe))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

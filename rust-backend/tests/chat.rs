@@ -317,6 +317,59 @@ async fn own_device_publication_is_bounded_immutable_and_never_accepts_private_k
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn new_device_queues_silent_peer_recovery_once_and_skips_blocked_rooms(pool: PgPool) {
+    let (app, alice, bob, _) = setup(&pool).await;
+    initialize(&app, &alice, &bob).await;
+    for _ in 0..2 {
+        let (status, body) = call(
+            &app,
+            "PUT",
+            "/v1/me/encryption-devices/new-phone",
+            Some(&alice),
+            json!({"publicKey":STANDARD.encode([9;32])}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT user_id,payload FROM push_outbox WHERE payload#>>'{data,type}'='peer_key_request'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "bob");
+    assert_eq!(rows[0].1["data"]["targetUserId"], "alice");
+    assert_eq!(rows[0].1["data"]["newDeviceId"], "new-phone");
+    let inbox: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM notifications WHERE type='peer_key_request'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(inbox, 0);
+    sqlx::query("INSERT INTO blocks(actor_id,target_id) VALUES('bob','alice')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/v1/me/encryption-devices/blocked-phone",
+        Some(&alice),
+        json!({"publicKey":STANDARD.encode([10;32])}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM push_outbox WHERE payload#>>'{data,type}'='peer_key_request'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn sends_are_idempotent_sender_and_time_are_authoritative_and_plaintext_is_rejected(
     pool: PgPool,
 ) {

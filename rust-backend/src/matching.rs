@@ -49,7 +49,8 @@ struct Decision {
 }
 impl Decision {
     fn is_like(&self) -> bool {
-        self.kind == "like" && ["pending", "accepted"].contains(&self.status.as_str())
+        ["like", "super_like"].contains(&self.kind.as_str())
+            && ["pending", "accepted"].contains(&self.status.as_str())
     }
 }
 struct Pair {
@@ -335,7 +336,7 @@ pub async fn record(
 ) -> Result<Json<Value>, ApiError> {
     let actor = authenticate(&state, &headers).await?;
     valid_target(&actor.uid, &input.target_user_id)?;
-    if !["like", "skip"].contains(&input.kind.as_str())
+    if !["like", "super_like", "skip"].contains(&input.kind.as_str())
         || input.like_message.chars().count() > 1000
         || (input.kind == "skip" && !input.like_message.is_empty())
     {
@@ -346,6 +347,14 @@ pub async fn record(
     let mut tx = state.db.begin().await?;
     receipt_lock(&mut tx, &actor.uid, input.action_id).await?;
     active_actor(&mut tx, &actor, &headers).await?;
+    if input.kind == "super_like" {
+        let entitlement = sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1")
+            .bind(&actor.uid).fetch_optional(&mut *tx).await?;
+        let is_admin = actor.role == "admin" || crate::admin::is_super_admin(&actor.email, actor.email_verified);
+        if !is_admin && !policy::has_plan_feature(entitlement.as_ref(), "superLike", Utc::now().timestamp_millis()) {
+            return Err(ApiError::plus_required("superLike"));
+        }
+    }
     if let Some(result) = receipt(&mut tx, &actor.uid, input.action_id, &request).await? {
         tx.commit().await?;
         return Ok(Json(result));
@@ -365,8 +374,9 @@ pub async fn record(
         .await?;
         json!({"status":"accepted","conversationId":current.conversation_id})
     } else {
+        let is_any_like = ["like", "super_like"].contains(&input.kind.as_str());
         let accepted =
-            input.kind == "like" && current.incoming.as_ref().is_some_and(Decision::is_like);
+            is_any_like && current.incoming.as_ref().is_some_and(Decision::is_like);
         let decision = Decision {
             kind: input.kind.clone(),
             status: if accepted { "accepted" } else { "pending" }.to_owned(),
@@ -377,13 +387,18 @@ pub async fn record(
         let was_pending_like = current
             .outgoing
             .as_ref()
-            .is_some_and(|d| d.kind == "like" && d.status == "pending");
-        if input.kind == "like" && !accepted && !was_pending_like {
+            .is_some_and(|d| ["like", "super_like"].contains(&d.kind.as_str()) && d.status == "pending");
+        if is_any_like && !accepted && !was_pending_like {
+            let notice = if input.kind == "super_like" {
+                crate::notify::private_super_like()
+            } else {
+                crate::notify::private_like()
+            };
             crate::notify::enqueue(
                 &mut tx,
                 &input.target_user_id,
                 &format!("like:{}:{}", actor.uid, input.action_id),
-                &crate::notify::private_like(),
+                &notice,
             )
             .await?;
         }
@@ -571,13 +586,25 @@ pub async fn restored_profiles(
     connection: &mut PgConnection,
     actor: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let (viewer_email, viewer_verified, viewer_role): (String, bool, String) = sqlx::query_as("SELECT email,email_verified,role FROM accounts WHERE id=$1")
+        .bind(actor).fetch_one(&mut *connection).await?;
+    let viewer_school = crate::education::id(&viewer_email);
+    let viewer_staff = viewer_role == "admin" || crate::admin::is_super_admin(&viewer_email, viewer_verified);
     let history = sqlx::query("SELECT target_id,(extract(epoch FROM max(undone_at))*1000)::bigint AS priority FROM matching_history h WHERE actor_id=$1 AND undo_reason='rewind' AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.actor_id=h.actor_id AND d.target_id=h.target_id) GROUP BY target_id ORDER BY max(undone_at) DESC,target_id LIMIT 30")
         .bind(actor).fetch_all(&mut *connection).await?;
     let mut profiles = Vec::new();
     for entry in history {
-        let current = pair(connection, actor, entry.get("target_id")).await?;
+        let target: String = entry.get("target_id");
+        let target_email: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE id=$1")
+            .bind(&target).fetch_optional(&mut *connection).await?;
+        let target_school = crate::education::id(&target_email.unwrap_or_default());
+        if target_school != viewer_school && !(viewer_school == "__unresolved__" && viewer_staff) {
+            continue;
+        }
+        let current = pair(connection, actor, &target).await?;
         if current.visible && !current.matched && current.outgoing.is_none() {
             let mut profile = current.profile;
+            profile["universityId"] = json!(target_school);
             profile["rewindPriority"] = json!(entry.get::<i64, _>("priority"));
             profiles.push(profile);
         }

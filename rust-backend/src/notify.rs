@@ -101,6 +101,13 @@ pub fn private_like() -> Notice {
     notice
 }
 
+pub fn private_super_like() -> Notice {
+    let mut notice = Notice::new("มีคนส่ง Super Like ถึงคุณ! ⭐", "เปิด CampusMate เพื่อดูคนที่ส่งความรู้สึกพิเศษให้คุณ", "social");
+    notice.data.insert("type".into(), json!("super_like"));
+    notice.data.insert("url".into(), json!("/likes"));
+    notice
+}
+
 pub fn matched(other: &Value, conversation_id: &str) -> Notice {
     let name = profile_name(other);
     let avatar = profile_avatar(other);
@@ -338,6 +345,15 @@ pub fn expo_message(token: &str, platform: &str, mode: &str, payload: &Value, no
         if let Some(text) = stringify(value).filter(|s| !s.is_empty()) {
             wire.insert(key.clone(), json!(text));
         }
+    }
+    if data.get("type").and_then(Value::as_str) == Some("peer_key_request") {
+        return json!({
+            "to": token,
+            "priority": if platform == "android" { "high" } else { "normal" },
+            "contentAvailable": true,
+            "ttl": 3600,
+            "data": wire,
+        });
     }
     if messaging_style {
         for (key, source) in [
@@ -648,6 +664,36 @@ pub async fn list_notifications(
     Ok(
         json!({"notifications":items,"hasMore":has_more,"unreadCount":unread,"face":face.as_ref().map(row_json)}),
     )
+}
+
+pub async fn delete_notification(
+    state: &AppState,
+    headers: &HeaderMap,
+    data: Value,
+) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let id = data["id"]
+        .as_str()
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .ok_or_else(|| ApiError::invalid("การแจ้งเตือนไม่ถูกต้อง"))?;
+    let mut tx = state.db.begin().await?;
+    let deleted = sqlx::query("DELETE FROM notifications WHERE user_id=$1 AND id=$2")
+        .bind(&user.uid)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if deleted > 0 {
+        events::publish_one(&mut tx, &user.uid, "notifications", None).await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"ok":true}))
 }
 
 pub async fn mark_read(
@@ -1009,6 +1055,21 @@ pub async fn check_receipts(pool: &PgPool, sender: &PushSender) -> Result<(), sq
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_recovery_push_is_silent_and_apns_safe() {
+        let payload = json!({"title":"must not leak", "badge":8,
+            "data":{"type":"peer_key_request","conversationId":"room","targetUserId":"alice","newDeviceId":"new"}});
+        for (platform, priority) in [("ios", "normal"), ("android", "high"), ("", "normal")] {
+            let message = expo_message("token", platform, "", &payload, 0);
+            assert_eq!(message["priority"], priority);
+            assert_eq!(message["contentAvailable"], true);
+            assert!(message.get("title").is_none());
+            assert!(message.get("body").is_none());
+            assert!(message.get("sound").is_none());
+            assert!(message.get("badge").is_none());
+            assert_eq!(message["data"]["newDeviceId"], "new");
+        }
+    }
     use axum::{http::StatusCode, routing::post, Json, Router};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},

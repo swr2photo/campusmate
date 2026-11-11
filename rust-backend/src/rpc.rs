@@ -40,11 +40,24 @@ pub async fn call(
     }
     let data = object(body.get("data").cloned().unwrap_or(Value::Null));
     tracing::info!(rpc_name = %name, "RPC call dispatch");
+    let audit_user = crate::auth::authenticate_session(&state, &headers)
+        .await
+        .ok()
+        .map(|principal| principal.uid);
     // Maintenance and incident protection refuse before any work is done.
     crate::service_status::gate(&state, &headers, &name).await?;
     let started = std::time::Instant::now();
     let outcome = dispatch(&state, &headers, &name, data).await;
     crate::service_status::record(outcome.as_ref().err(), started.elapsed());
+    crate::activity::audit_rpc(
+        &state.db,
+        audit_user.as_deref(),
+        &name,
+        outcome.is_ok(),
+        outcome.as_ref().err().map(|error| error.code),
+        started.elapsed().as_millis() as u64,
+    )
+    .await;
     let result = outcome.inspect_err(|err| {
         tracing::error!(rpc_name = %name, error_code = %err.code, error_msg = %err.message, "RPC call failed");
     })?;
@@ -66,6 +79,7 @@ pub async fn dispatch(
         "saveAppPreferences" => crate::settings::save(state, headers, data).await?,
         "presenceHeartbeat" => crate::settings::heartbeat(state, headers, data).await?,
         "getChatPresence" => crate::settings::presence(state, headers, data).await?,
+        "getProfilePresence" => crate::settings::profile_presence(state, headers, data).await?,
         // Matching and discovery (legacy secure callables).
         "recordDiscoveryAction" => matching::record(s(), h(), Json(input(data)?)).await?.0,
         "respondToIncomingLike" => matching::respond(s(), h(), Json(input(data)?)).await?.0,
@@ -100,6 +114,7 @@ pub async fn dispatch(
         "getVisibleProfiles" => social::visible_profiles(state, headers, data).await?,
         "setProfileVisibility" => social::set_visibility(state, headers, data).await?,
         "getVisibilityState" => social::visibility_state(state, headers, data).await?,
+        "activateProfileBoost" => social::activate_boost(state, headers, data).await?,
         "getIncomingLikeSummary" => social::incoming_likes(state, headers, data).await?,
         "getMyDecisionState" => social::decision_state(state, headers, data).await?,
         "getConversationEncryptionProfiles" => {
@@ -121,6 +136,7 @@ pub async fn dispatch(
         "getMyProfile" => social::my_profile(state, headers, data).await?,
         "saveMyProfile" => social::save_profile(state, headers, data).await?,
         "listBlockedUsers" => social::blocked(state, headers, data).await?,
+        "listBlockedProfiles" => social::blocked_profiles(state, headers, data).await?,
         "blockUser" => social::block(state, headers, data).await?,
         "unblockUser" => social::unblock(state, headers, data).await?,
         "submitReport" => social::report(state, headers, data).await?,
@@ -160,6 +176,9 @@ pub async fn dispatch(
         "verifyAccountDeletionOtp" => account::verify_deletion_otp(state, headers, data).await?,
         "deleteUserData" => account::delete_account(state, headers).await?,
         "verifyPassword" => account::verify_password(state, headers, data).await?,
+        "setKeyBackup" => account::set_key_backup(state, headers, data).await?,
+        "getKeyBackupStatus" => account::get_key_backup_status(state, headers).await?,
+        "recoverKeyBackup" => account::recover_key_backup(state, headers, data).await?,
 
         // Direct chat.
         "listConversations" => rooms::list(state, headers, data).await?,
@@ -177,6 +196,7 @@ pub async fn dispatch(
         "chatViewState" => rooms::view_state(state, headers, data).await?,
         "chatSaveRendition" => rooms::save_rendition(state, headers, data).await?,
         "chatToggleMeetup" => rooms::toggle_meetup(state, headers, data).await?,
+        "chatRestoreStreak" | "restoreChatStreak" => rooms::restore_streak(state, headers, data).await?,
         "chatSaveEncryption" => {
             let id = data["conversationId"]
                 .as_str()
@@ -221,6 +241,7 @@ pub async fn dispatch(
         "markAllNotificationInboxRead" => notify::mark_all_read(state, headers, data).await?,
         "listNotifications" => notify::list_notifications(state, headers, data).await?,
         "markNotificationRead" => notify::mark_read(state, headers, data).await?,
+        "deleteNotification" => notify::delete_notification(state, headers, data).await?,
 
         // Parties and group chat.
         "searchCampusPlaces" => parties::search_places(state, headers, data).await?,
@@ -253,6 +274,9 @@ pub async fn dispatch(
         "searchSpotifyTracks" => crate::music::search(state, headers, data).await?,
         "browseMusicTracks" => crate::music::browse(state, headers, data).await?,
         "getMusicLyrics" => crate::music::lyrics(state, headers, data).await?,
+        "searchInterestCards" => crate::interests::search(state, headers, data).await?,
+        "klipyTrending" => crate::klipy::trending(state, headers, data).await?,
+        "klipySearch" => crate::klipy::search(state, headers, data).await?,
         "adminConsole" => crate::admin::console(state, headers, data).await?,
         "switchAdminMode" => crate::admin::switch_mode(state, headers, data).await?,
         "uploadPlacePhoto" => crate::admin::upload_place_photo(state, headers, data).await?,

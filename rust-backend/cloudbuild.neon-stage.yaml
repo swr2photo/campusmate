@@ -71,6 +71,6 @@ availableSecrets:
     - versionName: projects/campusmate-7f1ab/secrets/CAMPUSMATE_NEON_SCHEMA_CHECK_MAIL/versions/1
       env: NEON_MAIL_DATABASE_URL
 options:
-  machineType: E2_HIGHCPU_8
   logging: CLOUD_LOGGING_ONLY
+  # machineType: E2_HIGHCPU_8
 timeout: 1800s

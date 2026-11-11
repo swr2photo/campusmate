@@ -79,11 +79,16 @@ pub(crate) fn pending_mfa(user: Principal, challenge: Value) -> TokenResponse {
 }
 
 pub(crate) fn principal(row: &PgRow) -> Result<Principal, ApiError> {
+    let email: String = row.try_get("email")?;
+    let verified: bool = row.try_get("email_verified")?;
+    let raw_role: String = row.try_get("role")?;
+    let is_super = crate::admin::is_super_admin(&email, verified);
+    let role = if is_super || raw_role == "admin" { "admin".to_string() } else { raw_role };
     Ok(Principal {
         uid: row.try_get("user_id")?,
-        email: row.try_get("email")?,
-        email_verified: row.try_get("email_verified")?,
-        role: row.try_get("role")?,
+        email,
+        email_verified: verified,
+        role,
     })
 }
 

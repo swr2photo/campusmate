@@ -164,5 +164,123 @@
       "wu.ac.th",
       "mail.wu.ac.th"
     ]
+  },
+  {
+    "id": "skru",
+    "name": "มหาวิทยาลัยราชภัฏสงขลา",
+    "domains": [
+      "skru.ac.th"
+    ]
+  },
+  {
+    "id": "tsu",
+    "name": "มหาวิทยาลัยทักษิณ",
+    "domains": [
+      "tsu.ac.th",
+      "std.tsu.ac.th"
+    ]
+  },
+  {
+    "id": "pkru",
+    "name": "มหาวิทยาลัยราชภัฏภูเก็ต",
+    "domains": [
+      "pkru.ac.th"
+    ]
+  },
+  {
+    "id": "ruts",
+    "name": "มหาวิทยาลัยเทคโนโลยีราชมงคลศรีวิชัย",
+    "domains": [
+      "rmutsv.ac.th"
+    ]
+  },
+  {
+    "id": "sru",
+    "name": "มหาวิทยาลัยราชภัฏสุราษฎร์ธานี",
+    "domains": [
+      "sru.ac.th"
+    ]
+  },
+  {
+    "id": "nstru",
+    "name": "มหาวิทยาลัยราชภัฏนครศรีธรรมราช",
+    "domains": [
+      "nstru.ac.th"
+    ]
+  },
+  {
+    "id": "ru",
+    "name": "มหาวิทยาลัยรามคำแหง",
+    "domains": [
+      "ru.ac.th",
+      "rumail.ru.ac.th"
+    ]
+  },
+  {
+    "id": "rmutt",
+    "name": "มหาวิทยาลัยเทคโนโลยีราชมงคลธัญบุรี",
+    "domains": [
+      "rmutt.ac.th",
+      "mail.rmutt.ac.th"
+    ]
+  },
+  {
+    "id": "spu",
+    "name": "มหาวิทยาลัยศรีปทุม",
+    "domains": [
+      "spu.ac.th",
+      "spumail.net"
+    ]
+  },
+  {
+    "id": "rsu",
+    "name": "มหาวิทยาลัยรังสิต",
+    "domains": [
+      "rsu.ac.th"
+    ]
+  },
+  {
+    "id": "dpu",
+    "name": "มหาวิทยาลัยธุรกิจบัณฑิตย์",
+    "domains": [
+      "dpu.ac.th"
+    ]
+  },
+  {
+    "id": "utcc",
+    "name": "มหาวิทยาลัยหอการค้าไทย",
+    "domains": [
+      "utcc.ac.th",
+      "live4.utcc.ac.th"
+    ]
+  },
+  {
+    "id": "mju",
+    "name": "มหาวิทยาลัยแม่โจ้",
+    "domains": [
+      "mju.ac.th"
+    ]
+  },
+  {
+    "id": "cmru",
+    "name": "มหาวิทยาลัยราชภัฏเชียงใหม่",
+    "domains": [
+      "cmru.ac.th",
+      "g.cmru.ac.th"
+    ]
+  },
+  {
+    "id": "udru",
+    "name": "มหาวิทยาลัยราชภัฏอุดรธานี",
+    "domains": [
+      "udru.ac.th"
+    ]
+  },
+  {
+    "id": "rmuti",
+    "name": "มหาวิทยาลัยเทคโนโลยีราชมงคลอีสาน",
+    "domains": [
+      "rmuti.ac.th"
+    ]
   }
 ]

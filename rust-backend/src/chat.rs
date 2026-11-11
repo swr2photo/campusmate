@@ -9,7 +9,7 @@ use axum::{
     Json,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -187,6 +187,27 @@ pub async fn publish_device(
         .bind(&actor.uid)
         .bind(&device_id)
         .bind(&input.public_key)
+        .execute(&mut *tx)
+        .await?;
+        // New devices need existing peers to re-wrap old room keys. Queue in
+        // this transaction, without inbox rows or plaintext/private key data.
+        sqlx::query(
+            "INSERT INTO push_outbox(user_id,dedupe_key,payload)
+             SELECT CASE WHEN c.member_a=$1 THEN c.member_b ELSE c.member_a END,
+                    'peer-key:' || encode(sha256(convert_to(jsonb_build_array(c.id,$1::text,$2::text)::text,'UTF8')),'hex'),
+                    jsonb_build_object('data',jsonb_build_object('type','peer_key_request',
+                      'conversationId',c.id,'targetUserId',$1::text,'newDeviceId',$2::text))
+             FROM conversations c
+             WHERE (c.member_a=$1 OR c.member_b=$1) AND c.encryption IS NOT NULL
+               AND NOT COALESCE((c.encryption->'keyEnvelopes'->$1) ? $2,false)
+               AND NOT EXISTS(SELECT 1 FROM blocks b WHERE
+                 (b.actor_id=c.member_a AND b.target_id=c.member_b) OR
+                 (b.actor_id=c.member_b AND b.target_id=c.member_a))
+             ORDER BY c.updated_at DESC LIMIT 30
+             ON CONFLICT(user_id,dedupe_key) DO NOTHING",
+        )
+        .bind(&actor.uid)
+        .bind(&device_id)
         .execute(&mut *tx)
         .await?;
     }
@@ -523,6 +544,9 @@ pub(crate) async fn store_message(
         }
         return Ok((wire_message(&row), true));
     }
+    // Call logs and meetup notices are written by the app, not typed by a
+    // person, so they must not feed the chat streak.
+    let feeds_streak = meta.get("isSystem").and_then(Value::as_bool) != Some(true);
     let encryption = room
         .encryption
         .as_ref()
@@ -558,7 +582,104 @@ pub(crate) async fn store_message(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    if feeds_streak {
+        update_chat_streak(&mut *tx, id, sender, &room.a, &room.b).await?;
+    }
     Ok((wire_message(&row), false))
+}
+
+pub(crate) async fn update_chat_streak(
+    tx: &mut PgConnection,
+    conversation_id: &str,
+    sender: &str,
+    member_a: &str,
+    member_b: &str,
+) -> Result<(), ApiError> {
+    let (a, b) = if member_a < member_b {
+        (member_a, member_b)
+    } else {
+        (member_b, member_a)
+    };
+
+    sqlx::query(
+        "INSERT INTO chat_streaks (
+            conversation_id, member_a, member_b,
+            streak_count, longest_streak,
+            member_a_last_msg_date, member_b_last_msg_date,
+            restores_used_this_month, restores_month_key
+        ) VALUES (
+            $1, $2, $3,
+            0, 0,
+            CASE WHEN $4 = $2 THEN (now() AT TIME ZONE 'Asia/Bangkok')::date ELSE NULL END,
+            CASE WHEN $4 = $3 THEN (now() AT TIME ZONE 'Asia/Bangkok')::date ELSE NULL END,
+            0, to_char(now() AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM')
+        )
+        ON CONFLICT (conversation_id) DO UPDATE SET
+            member_a_last_msg_date = CASE WHEN $4 = chat_streaks.member_a THEN (now() AT TIME ZONE 'Asia/Bangkok')::date ELSE chat_streaks.member_a_last_msg_date END,
+            member_b_last_msg_date = CASE WHEN $4 = chat_streaks.member_b THEN (now() AT TIME ZONE 'Asia/Bangkok')::date ELSE chat_streaks.member_b_last_msg_date END,
+            updated_at = now()",
+    )
+    .bind(conversation_id)
+    .bind(a)
+    .bind(b)
+    .bind(sender)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT streak_count, longest_streak,
+                member_a_last_msg_date, member_b_last_msg_date,
+                last_completed_date,
+                (now() AT TIME ZONE 'Asia/Bangkok')::date AS today_date
+         FROM chat_streaks
+         WHERE conversation_id = $1
+         FOR UPDATE",
+    )
+    .bind(conversation_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(r) = row {
+        let streak_count: i32 = r.get("streak_count");
+        let longest_streak: i32 = r.get("longest_streak");
+        let a_date: Option<NaiveDate> = r.get("member_a_last_msg_date");
+        let b_date: Option<NaiveDate> = r.get("member_b_last_msg_date");
+        let last_completed: Option<NaiveDate> = r.get("last_completed_date");
+        let today: NaiveDate = r.get("today_date");
+
+        if a_date == Some(today) && b_date == Some(today) && last_completed != Some(today) {
+            let yesterday = today - chrono::Duration::days(1);
+            let (new_streak, broken_count, broken_at_now) = if last_completed == Some(yesterday) {
+                (streak_count + 1, None, false)
+            } else if last_completed.is_some() && streak_count > 0 {
+                (1, Some(streak_count), true)
+            } else {
+                (1, None, false)
+            };
+            let new_longest = longest_streak.max(new_streak);
+
+            sqlx::query(
+                "UPDATE chat_streaks SET
+                    streak_count = $2,
+                    longest_streak = $3,
+                    last_completed_date = $4,
+                    broken_streak_count = CASE WHEN $5::int IS NOT NULL THEN $5 ELSE broken_streak_count END,
+                    broken_at = CASE WHEN $6::boolean THEN now() ELSE broken_at END,
+                    updated_at = now()
+                 WHERE conversation_id = $1",
+            )
+            .bind(conversation_id)
+            .bind(new_streak)
+            .bind(new_longest)
+            .bind(today)
+            .bind(broken_count)
+            .bind(broken_at_now)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Deserialize)]

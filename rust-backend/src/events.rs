@@ -42,6 +42,7 @@ const TOPICS: &[&str] = &[
     "config",
     "preferences",
     "presence",
+    "mfa",
 ];
 
 #[derive(Clone, Debug)]

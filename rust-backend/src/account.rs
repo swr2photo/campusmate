@@ -638,3 +638,550 @@ pub async fn verify_password(
     }
     Ok(serde_json::json!({"verified":true}))
 }
+
+/// Wrong PINs allowed before the first lockout.
+const KEY_BACKUP_MAX_ATTEMPTS: i32 = 5;
+/// First lockout; each further failure doubles it, up to 64x (16 hours).
+const KEY_BACKUP_LOCK_MINUTES: i32 = 15;
+
+fn key_backup_share(data: &serde_json::Value) -> Result<Option<[u8; crate::key_backup::SHARE_LEN]>, ApiError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    match data.get("serverShare") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .and_then(|text| STANDARD.decode(text).ok())
+            .and_then(|bytes| <[u8; crate::key_backup::SHARE_LEN]>::try_from(bytes.as_slice()).ok())
+            .map(Some)
+            .ok_or_else(|| ApiError::invalid("ข้อมูลสำรองกุญแจไม่ถูกต้อง")),
+    }
+}
+
+fn key_backup_locked(minutes: i64) -> ApiError {
+    let mut error = ApiError::new(
+        "resource-exhausted",
+        format!(
+            "กรอกรหัส PIN ผิดหลายครั้ง ลองใหม่ได้ในอีก {} นาที",
+            minutes.max(1)
+        ),
+    );
+    error.details = Some(serde_json::json!({ "reason": "KEY_BACKUP_LOCKED", "retryAfterMinutes": minutes.max(1) }));
+    error
+}
+
+fn key_backup_secret_missing() -> ApiError {
+    ApiError::unavailable("ระบบกู้คืนกุญแจยังไม่พร้อม กรุณาลองใหม่ภายหลัง")
+}
+
+/// Stores or replaces the caller's client-encrypted E2EE key bundle. The
+/// server never sees the PIN or the bundle key: it keeps an Argon2id hash of
+/// the app's PIN proof (keyed with `KEY_BACKUP_SECRET` when configured) and,
+/// for v3 bundles, the random server share sealed under that secret.
+pub async fn set_key_backup(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    data: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    crate::throttle(&state.db, "set-key-backup", &user.uid, 5).await?;
+
+    let pin_hash = data["pinHash"].as_str().unwrap_or_default().trim().to_owned();
+    let bundle = data["encryptedBundle"].as_str().unwrap_or_default().trim().to_owned();
+
+    if pin_hash.is_empty() || pin_hash.len() > 256 || bundle.is_empty() || bundle.len() > 16384 {
+        return Err(ApiError::invalid("ข้อมูลสำรองกุญแจไม่ถูกต้อง"));
+    }
+    let share = key_backup_share(&data)?;
+    let secret = state.key_backup.clone();
+    // A v3 bundle cannot be opened without its share: refuse rather than
+    // store a backup that could never be recovered.
+    if share.is_some() && secret.is_none() {
+        return Err(key_backup_secret_missing());
+    }
+    let sealed = match (&secret, &share) {
+        (Some(secret), Some(share)) => Some(secret.seal(&user.uid, share)?),
+        _ => None,
+    };
+    let verifier = match &secret {
+        Some(secret) => secret.verifier_input(&user.uid, &pin_hash),
+        None => pin_hash,
+    };
+    let argon_hash = auth::make_password_hash(state, verifier).await?;
+
+    sqlx::query(
+        "INSERT INTO e2ee_key_backups(user_id, pin_hash, encrypted_key_bundle, failed_attempts, locked_until,
+            verifier_keyed, sealed_server_share, updated_at)
+         VALUES($1, $2, $3, 0, NULL, $4, $5, now())
+         ON CONFLICT(user_id) DO UPDATE SET
+            pin_hash = EXCLUDED.pin_hash,
+            encrypted_key_bundle = EXCLUDED.encrypted_key_bundle,
+            verifier_keyed = EXCLUDED.verifier_keyed,
+            sealed_server_share = EXCLUDED.sealed_server_share,
+            failed_attempts = 0,
+            locked_until = NULL,
+            updated_at = now()",
+    )
+    .bind(&user.uid)
+    .bind(argon_hash)
+    .bind(bundle)
+    .bind(secret.is_some())
+    .bind(sealed)
+    .execute(&state.db)
+    .await?;
+
+    Ok(serde_json::json!({
+        "success": true,
+        "backedUpAt": chrono::Utc::now().timestamp_millis()
+    }))
+}
+
+/// Checks if caller has an active key backup and whether attempts are locked.
+/// `serverShare` tells the app it may create a v3 backup.
+pub async fn get_key_backup_status(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<serde_json::Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let server_share = state.key_backup.is_some();
+
+    let row = sqlx::query(
+        "SELECT failed_attempts,
+                (extract(epoch FROM locked_until)*1000)::bigint AS locked_until_ms,
+                (extract(epoch FROM updated_at)*1000)::bigint AS updated_at_ms,
+                COALESCE(locked_until > now(), false) AS is_locked
+         FROM e2ee_key_backups WHERE user_id=$1",
+    )
+    .bind(&user.uid)
+    .fetch_optional(&state.db)
+    .await?;
+
+    match row {
+        Some(r) => {
+            let failed: i32 = r.try_get("failed_attempts").unwrap_or(0);
+            let is_locked: bool = r.try_get("is_locked").unwrap_or(false);
+            let locked_until: Option<i64> = r.try_get("locked_until_ms").ok().flatten();
+            let updated_at: Option<i64> = r.try_get("updated_at_ms").ok().flatten();
+            Ok(serde_json::json!({
+                "hasBackup": true,
+                "isLocked": is_locked,
+                "remainingAttempts": (KEY_BACKUP_MAX_ATTEMPTS - failed).max(0),
+                "lockedUntil": if is_locked { locked_until.map(serde_json::Value::from) } else { None },
+                "updatedAt": updated_at,
+                "serverShare": server_share
+            }))
+        }
+        None => Ok(serde_json::json!({
+            "hasBackup": false,
+            "isLocked": false,
+            "remainingAttempts": KEY_BACKUP_MAX_ATTEMPTS,
+            "lockedUntil": serde_json::Value::Null,
+            "updatedAt": serde_json::Value::Null,
+            "serverShare": server_share
+        })),
+    }
+}
+
+/// Returns the encrypted bundle (and its server share) for a correct PIN.
+///
+/// Every guess is charged before it is checked, in one row-locked UPDATE, so
+/// parallel requests cannot run more guesses than the counter allows; the
+/// lock for the attempt that reaches the limit is set by that same UPDATE
+/// and lifted only if the PIN is right. Lockouts double while failures
+/// continue: a million-PIN search takes decades instead of minutes.
+pub async fn recover_key_backup(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    data: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let user = auth::authenticate_session(state, headers).await?;
+    crate::throttle(&state.db, "recover-key-backup", &user.uid, 10).await?;
+
+    let pin_hash = data["pinHash"].as_str().unwrap_or_default().trim().to_owned();
+    if pin_hash.is_empty() || pin_hash.len() > 256 {
+        return Err(ApiError::invalid("กรุณาระบุรหัส PIN"));
+    }
+    let secret = state.key_backup.clone();
+
+    let charged = sqlx::query(
+        "UPDATE e2ee_key_backups SET
+            failed_attempts = failed_attempts + 1,
+            locked_until = CASE WHEN failed_attempts + 1 >= $2
+                THEN now() + make_interval(mins => $3 * power(2, LEAST(failed_attempts + 1 - $2, 6))::int)
+                ELSE locked_until END,
+            updated_at = now()
+         WHERE user_id = $1
+           AND (locked_until IS NULL OR locked_until <= now())
+           AND (NOT verifier_keyed OR $4)
+         RETURNING pin_hash, encrypted_key_bundle, failed_attempts, verifier_keyed, sealed_server_share,
+            CEIL(EXTRACT(epoch FROM locked_until - now()) / 60)::bigint AS lock_minutes",
+    )
+    .bind(&user.uid)
+    .bind(KEY_BACKUP_MAX_ATTEMPTS)
+    .bind(KEY_BACKUP_LOCK_MINUTES)
+    .bind(secret.is_some())
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(row) = charged else {
+        // Nothing was charged: say why without touching the counter.
+        let state_row = sqlx::query(
+            "SELECT verifier_keyed,
+                    CEIL(EXTRACT(epoch FROM locked_until - now()) / 60)::bigint AS lock_minutes,
+                    COALESCE(locked_until > now(), false) AS is_locked
+             FROM e2ee_key_backups WHERE user_id=$1",
+        )
+        .bind(&user.uid)
+        .fetch_optional(&state.db)
+        .await?;
+        return Err(match state_row {
+            None => ApiError::new("not-found", "ไม่พบข้อมูลสำรองกุญแจสำหรับบัญชีนี้"),
+            Some(r) if r.get::<bool, _>("is_locked") => {
+                key_backup_locked(r.get::<Option<i64>, _>("lock_minutes").unwrap_or(1))
+            }
+            Some(_) => key_backup_secret_missing(),
+        });
+    };
+
+    let attempts: i32 = row.get("failed_attempts");
+    let keyed: bool = row.get("verifier_keyed");
+    let stored: String = row.get("pin_hash");
+    let verifier = match (&secret, keyed) {
+        (Some(secret), true) => secret.verifier_input(&user.uid, &pin_hash),
+        _ => pin_hash.clone(),
+    };
+    let checked = auth::check_password(state, verifier, stored).await;
+    let valid = match checked {
+        Ok(valid) => valid,
+        Err(error) => {
+            // Busy or internal: no PIN was tested, so give the attempt back.
+            // The pre-set lock only exists because of this attempt.
+            sqlx::query(
+                "UPDATE e2ee_key_backups SET failed_attempts=GREATEST(failed_attempts-1,0),
+                    locked_until=NULL, updated_at=now() WHERE user_id=$1",
+            )
+            .bind(&user.uid)
+            .execute(&state.db)
+            .await?;
+            return Err(error);
+        }
+    };
+
+    if !valid {
+        if attempts >= KEY_BACKUP_MAX_ATTEMPTS {
+            return Err(key_backup_locked(
+                row.get::<Option<i64>, _>("lock_minutes").unwrap_or(KEY_BACKUP_LOCK_MINUTES as i64),
+            ));
+        }
+        let remaining = KEY_BACKUP_MAX_ATTEMPTS - attempts;
+        return Err(ApiError::new(
+            "permission-denied",
+            format!("รหัส PIN ไม่ถูกต้อง (เหลือโอกาสลองอีก {remaining} ครั้ง)"),
+        ));
+    }
+
+    let share = match row.get::<Option<Vec<u8>>, _>("sealed_server_share") {
+        None => None,
+        Some(sealed) => {
+            let secret = secret.as_ref().ok_or_else(key_backup_secret_missing)?;
+            let Some(share) = secret.open(&user.uid, &sealed) else {
+                tracing::error!("key backup share could not be unsealed");
+                return Err(ApiError::internal());
+            };
+            Some(STANDARD.encode(share))
+        }
+    };
+
+    // Correct PIN: clear the counter and the pre-set lock. A v2 verifier is
+    // re-keyed now that the PIN proof is known to be right.
+    let rekeyed = match (&secret, keyed) {
+        (Some(secret), false) => auth::make_password_hash(state, secret.verifier_input(&user.uid, &pin_hash))
+            .await
+            .ok(),
+        _ => None,
+    };
+    sqlx::query(
+        "UPDATE e2ee_key_backups
+         SET failed_attempts=0, locked_until=NULL, updated_at=now(),
+             pin_hash=COALESCE($2, pin_hash), verifier_keyed=verifier_keyed OR $2 IS NOT NULL
+         WHERE user_id=$1",
+    )
+    .bind(&user.uid)
+    .bind(rekeyed)
+    .execute(&state.db)
+    .await?;
+
+    let bundle: String = row.get("encrypted_key_bundle");
+    Ok(serde_json::json!({
+        "encryptedBundle": bundle,
+        "serverShare": share
+    }))
+}
+
+#[cfg(test)]
+mod key_backup_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use sqlx::PgPool;
+
+    fn headers(token: &str) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        headers
+    }
+
+    async fn state(pool: PgPool) -> AppState {
+        crate::new_state(pool, vec![73; 32]).await.unwrap()
+    }
+
+    async fn signed_in(state: &AppState, email: &str) -> (String, String) {
+        let response = auth::signup(
+            State(state.clone()),
+            Json(auth::Credentials {
+                email: email.into(),
+                password: "long enough unique test password".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let body = serde_json::to_value(&response).unwrap();
+        (body["accessToken"].as_str().unwrap().to_owned(), body["user"]["uid"].as_str().unwrap().to_owned())
+    }
+
+    async fn set_backup(state: &AppState, token: &str, pin_hash: &str, bundle: &str) -> Result<Value, ApiError> {
+        set_key_backup(state, &headers(token), json!({ "pinHash": pin_hash, "encryptedBundle": bundle })).await
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn set_then_recover_returns_bundle_and_rejects_wrong_pin(pool: PgPool) {
+        let state = state(pool).await;
+        let (token, _) = signed_in(&state, "6912345701@psu.ac.th").await;
+        let bundle = json!({ "v": 2, "ciphertext": "AAAA" }).to_string();
+
+        let saved = set_backup(&state, &token, "auth-proof-correct", &bundle).await.unwrap();
+        assert_eq!(saved["success"], json!(true));
+
+        let status = get_key_backup_status(&state, &headers(&token)).await.unwrap();
+        assert_eq!(status["hasBackup"], json!(true));
+        assert_eq!(status["remainingAttempts"], json!(5));
+
+        let recovered = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap();
+        assert_eq!(recovered["encryptedBundle"], json!(bundle));
+
+        let wrong = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-wrong" }))
+            .await
+            .unwrap_err();
+        assert_eq!(wrong.code, "permission-denied");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn five_wrong_pins_lock_recovery_even_with_correct_pin(pool: PgPool) {
+        let state = state(pool).await;
+        let (token, _) = signed_in(&state, "6912345702@psu.ac.th").await;
+        set_backup(&state, &token, "auth-proof-correct", &json!({ "v": 2 }).to_string()).await.unwrap();
+
+        for _ in 0..4 {
+            let error = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-wrong" }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "permission-denied");
+        }
+        let fifth = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-wrong" }))
+            .await
+            .unwrap_err();
+        assert_eq!(fifth.code, "resource-exhausted");
+
+        let locked = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap_err();
+        assert_eq!(locked.code, "resource-exhausted");
+
+        let status = get_key_backup_status(&state, &headers(&token)).await.unwrap();
+        assert_eq!(status["isLocked"], json!(true));
+        assert_eq!(status["remainingAttempts"], json!(0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recover_without_backup_returns_not_found(pool: PgPool) {
+        let state = state(pool).await;
+        let (token, _) = signed_in(&state, "6912345703@psu.ac.th").await;
+
+        let error = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "not-found");
+
+        let status = get_key_backup_status(&state, &headers(&token)).await.unwrap();
+        assert_eq!(status["hasBackup"], json!(false));
+    }
+
+    fn with_secret(mut state: AppState, byte: u8) -> AppState {
+        state.key_backup = Some(std::sync::Arc::new(
+            crate::key_backup::KeyBackupSecret::new(&[byte; 32]).unwrap(),
+        ));
+        state
+    }
+
+    async fn attempts(state: &AppState, uid: &str) -> i32 {
+        sqlx::query_scalar("SELECT failed_attempts FROM e2ee_key_backups WHERE user_id=$1")
+            .bind(uid)
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn parallel_wrong_pins_cannot_outrun_the_attempt_limit(pool: PgPool) {
+        let state = state(pool).await;
+        let (token, uid) = signed_in(&state, "6912345704@psu.ac.th").await;
+        set_backup(&state, &token, "auth-proof-correct", "{\"v\":2}").await.unwrap();
+        // The old read-then-write counter let every one of these be checked.
+        let guesses = (0..9).map(|_| {
+            let state = state.clone();
+            let token = token.clone();
+            async move {
+                recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-wrong" }))
+                    .await
+                    .unwrap_err()
+                    .code
+            }
+        });
+        let codes = futures_util::future::join_all(guesses).await;
+        let checked = codes.iter().filter(|code| **code == "permission-denied").count();
+        assert!(checked <= 4, "{codes:?}");
+        assert!(attempts(&state, &uid).await <= KEY_BACKUP_MAX_ATTEMPTS, "{codes:?}");
+        // Whatever ran, the correct PIN is now behind the lock or still allowed
+        // only if fewer than five guesses were really tested.
+        let status = get_key_backup_status(&state, &headers(&token)).await.unwrap();
+        assert_eq!(
+            status["isLocked"],
+            json!(attempts(&state, &uid).await >= KEY_BACKUP_MAX_ATTEMPTS)
+        );
+    }
+
+    async fn lock_minutes(state: &AppState, uid: &str) -> f64 {
+        sqlx::query_scalar(
+            "SELECT EXTRACT(epoch FROM locked_until - now())::float8 / 60 FROM e2ee_key_backups WHERE user_id=$1",
+        )
+        .bind(uid)
+        .fetch_one(&state.db)
+        .await
+        .unwrap()
+    }
+
+    async fn expire_lock(state: &AppState, uid: &str) {
+        sqlx::query("UPDATE e2ee_key_backups SET locked_until=now()-interval '1 second' WHERE user_id=$1")
+            .bind(uid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn lockouts_double_while_wrong_pins_continue(pool: PgPool) {
+        let state = state(pool).await;
+        let (token, uid) = signed_in(&state, "6912345705@psu.ac.th").await;
+        set_backup(&state, &token, "auth-proof-correct", "{\"v\":2}").await.unwrap();
+        for _ in 0..5 {
+            let _ = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "wrong" })).await;
+        }
+        assert!((14.0..=15.0).contains(&lock_minutes(&state, &uid).await));
+        expire_lock(&state, &uid).await;
+        let error = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "wrong" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.details.unwrap()["reason"], "KEY_BACKUP_LOCKED");
+        assert!((29.0..=30.0).contains(&lock_minutes(&state, &uid).await));
+        // A locked request is refused without being counted.
+        let before = attempts(&state, &uid).await;
+        let _ = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" })).await;
+        assert_eq!(attempts(&state, &uid).await, before);
+        expire_lock(&state, &uid).await;
+        // The right PIN after a lockout clears everything.
+        recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap();
+        assert_eq!(attempts(&state, &uid).await, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_database_copy_alone_cannot_test_pins_or_open_v3_backups(pool: PgPool) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let state = with_secret(state(pool).await, 7);
+        let (token, uid) = signed_in(&state, "6912345706@psu.ac.th").await;
+        let share = STANDARD.encode([5_u8; 32]);
+        let status = get_key_backup_status(&state, &headers(&token)).await.unwrap();
+        assert_eq!(status["serverShare"], true);
+        set_key_backup(&state, &headers(&token), json!({
+            "pinHash": "auth-proof-correct", "encryptedBundle": "{\"v\":3}", "serverShare": share,
+        }))
+        .await
+        .unwrap();
+        let row = sqlx::query("SELECT pin_hash, sealed_server_share, verifier_keyed FROM e2ee_key_backups WHERE user_id=$1")
+            .bind(&uid)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        // The stored verifier does not accept the PIN proof itself, and the
+        // stored share is sealed, not the share.
+        let stored: String = row.get("pin_hash");
+        assert!(!auth::check_password(&state, "auth-proof-correct".into(), stored).await.unwrap());
+        let sealed: Vec<u8> = row.get("sealed_server_share");
+        assert!(!sealed.windows(32).any(|window| window == [5_u8; 32]));
+        assert!(row.get::<bool, _>("verifier_keyed"));
+
+        let recovered = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap();
+        assert_eq!(recovered["serverShare"], json!(share));
+        assert_eq!(recovered["encryptedBundle"], "{\"v\":3}");
+
+        // A server without the secret cannot check a keyed verifier and does
+        // not burn an attempt trying.
+        let mut bare = state.clone();
+        bare.key_backup = None;
+        let error = recover_key_backup(&bare, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(attempts(&state, &uid).await, 0);
+        let error = set_key_backup(&bare, &headers(&token), json!({
+            "pinHash": "auth-proof-correct", "encryptedBundle": "{\"v\":3}", "serverShare": share,
+        }))
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        // A different secret opens nothing.
+        let wrong_secret = with_secret(state.clone(), 8);
+        assert!(recover_key_backup(&wrong_secret, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn v2_verifiers_are_rekeyed_after_a_correct_pin(pool: PgPool) {
+        let bare = state(pool).await;
+        let (token, uid) = signed_in(&bare, "6912345707@psu.ac.th").await;
+        set_backup(&bare, &token, "auth-proof-correct", "{\"v\":2}").await.unwrap();
+        let state = with_secret(bare.clone(), 7);
+        let recovered = recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap();
+        assert_eq!(recovered["serverShare"], serde_json::Value::Null);
+        let keyed: bool = sqlx::query_scalar("SELECT verifier_keyed FROM e2ee_key_backups WHERE user_id=$1")
+            .bind(&uid)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert!(keyed);
+        recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-correct" }))
+            .await
+            .unwrap();
+        assert!(recover_key_backup(&state, &headers(&token), json!({ "pinHash": "auth-proof-wrong" }))
+            .await
+            .is_err());
+    }
+}

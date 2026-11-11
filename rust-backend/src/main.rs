@@ -101,6 +101,13 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    // PIN key backups gain a sealed server share only with KEY_BACKUP_SECRET;
+    // a malformed value stops startup rather than silently downgrading.
+    state.key_backup = campusmate_backend::key_backup::KeyBackupSecret::from_env()?
+        .map(std::sync::Arc::new);
+    if let Some(mfa_secret) = campusmate_backend::mfa::MfaSecret::from_env()? {
+        state.mfa_secret = std::sync::Arc::new(mfa_secret);
+    }
     // Photo verification stays off (routes answer 503) unless fully configured.
     state.identity = campusmate_backend::identity::IdentityServices::from_env()
         .await?
@@ -142,9 +149,11 @@ async fn main() -> anyhow::Result<()> {
                 "DELETE FROM rate_limits WHERE window_start < now()-interval '1 hour'",
                 "DELETE FROM sessions WHERE refresh_expires_at < now()-interval '7 days'",
                 "DELETE FROM auth_challenges WHERE expires_at < now()-interval '1 day'",
+                "DELETE FROM mfa_challenges WHERE expires_at < now()-interval '1 day'",
                 "DELETE FROM account_otps WHERE expires_at < now()-interval '1 day'",
                 "DELETE FROM notifications WHERE expires_at <= now()",
                 "DELETE FROM revenuecat_events WHERE processed_at < now()-interval '90 days'",
+                "DELETE FROM app_action_audit WHERE created_at < now()-interval '90 days'",
             ] {
                 let _ = sqlx::query(sql).execute(&pool).await;
             }

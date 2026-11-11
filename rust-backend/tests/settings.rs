@@ -66,6 +66,76 @@ async fn ok(app: &Router, token: &str, name: &str, data: Value) -> Value {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn profile_save_preserves_server_verification_metadata_but_rejects_client_flags(pool: PgPool) {
+    let alice = seed(&pool, "profile-metadata").await;
+    sqlx::query("UPDATE profiles SET raw=raw || $1 WHERE user_id='profile-metadata'")
+        .bind(json!({"isFaceVerified":true,"faceVerificationStatus":"verified","faceMatchScore":99}))
+        .execute(&pool).await.unwrap();
+    let app = router(new_state(pool.clone(), vec![95; 32]).await.unwrap());
+    ok(&app, &alice, "saveMyProfile", json!({"patch":{"name":"Updated","interests":["reading"]}})).await;
+    let other_device = session(&pool, "profile-metadata").await;
+    let loaded = ok(&app, &other_device, "getMyProfile", json!({})).await;
+    assert_eq!(loaded["profile"]["name"], "Updated");
+    assert_eq!(loaded["profile"]["interests"], json!(["reading"]));
+    assert_eq!(loaded["profile"]["isFaceVerified"], true);
+    for (field, value) in [("isFaceVerified", json!(true)), ("faceMatchScore", json!(100)),
+        ("faceVerificationStatus", Value::Null), ("role", json!("admin")), ("unknown", Value::Null)] {
+        let (status, _) = rpc(&app, &alice, "saveMyProfile", json!({"patch":{field:value}})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let raw: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id='profile-metadata'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(raw["isFaceVerified"], true);
+    assert_eq!(raw["faceMatchScore"], 99);
+    assert_eq!(raw["faceVerificationStatus"], "verified");
+}
+
+async fn profile_raw(pool: &PgPool, id: &str) -> Value {
+    sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1")
+        .bind(id).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn swapping_the_main_photo_keeps_the_old_one_in_the_gallery(pool: PgPool) {
+    // Imported (legacy) URLs: none of these were issued by this server.
+    let (a, b, c) = (
+        "https://legacy.example/a.jpg?token=1",
+        "https://legacy.example/b.jpg",
+        "https://legacy.example/c.jpg",
+    );
+    let admin = seed(&pool, "photo-admin").await;
+    let user = seed(&pool, "photo-user").await;
+    sqlx::query("UPDATE accounts SET role='admin' WHERE id='photo-admin'")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE profiles SET raw=raw || $1")
+        .bind(json!({"avatarUri":a,"gallery":[b,c]}))
+        .execute(&pool).await.unwrap();
+    let app = router(new_state(pool.clone(), vec![97; 32]).await.unwrap());
+
+    // An admin swap used to drop the old main photo: the gallery was
+    // de-duplicated against the photo being replaced.
+    ok(&app, &admin, "saveMyProfile", json!({"patch":{"avatarUri":b,"gallery":[a,c]}})).await;
+    let saved = profile_raw(&pool, "photo-admin").await;
+    assert_eq!(saved["avatarUri"], b);
+    assert_eq!(saved["gallery"], json!([a, c]));
+
+    // Imported photos can be reordered, and the main photo the save keeps
+    // never repeats in the gallery.
+    let (status, body) = rpc(&app, &user, "saveMyProfile", json!({"patch":{"gallery":[c, b, a]}})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = profile_raw(&pool, "photo-user").await;
+    assert_eq!(saved["avatarUri"], a);
+    assert_eq!(saved["gallery"], json!([c, b]));
+    // Without verification a non-admin still cannot swap the main photo.
+    let (status, _) = rpc(&app, &user, "saveMyProfile", json!({"patch":{"avatarUri":b,"gallery":[a,c]}})).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    // A photo that was never on the profile is still refused.
+    let (status, _) = rpc(&app, &user, "saveMyProfile",
+        json!({"patch":{"gallery":[c, "https://legacy.example/someone-else.jpg"]}})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn preferences_persist_privately_validate_and_sync_legacy_push(pool: PgPool) {
     let alice = seed(&pool, "alice").await;
     let bob = seed(&pool, "bob").await;

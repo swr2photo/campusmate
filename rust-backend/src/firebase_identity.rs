@@ -420,9 +420,23 @@ impl FirebaseIdentity {
         .await?
         .ok_or_else(denied)?;
         let _: String = row.try_get("id")?;
-        // Copy no biography/contact data or client badge. A new primary photo
-        // revokes the proof made for the old one.
-        let changed = crate::identity::sync_primary_photo(&mut tx, &claims.sub, &avatar).await?;
+        // Firebase profile data is only a migration fallback. Once the Rust
+        // profile has a primary photo, it is authoritative; otherwise a stale
+        // Firestore avatar can overwrite a newer R2 photo during token refresh.
+        let current_avatar: Option<String> = sqlx::query_scalar(
+            "SELECT NULLIF(raw->>'avatarUri','')
+             FROM profiles
+             WHERE user_id=$1
+             FOR UPDATE",
+        )
+        .bind(&claims.sub)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let changed = if current_avatar.is_none() && !avatar.is_empty() {
+            crate::identity::sync_primary_photo(&mut tx, &claims.sub, &avatar).await?
+        } else {
+            false
+        };
         tx.commit().await?;
         if changed {
             if let Some(services) = state.identity.clone() {

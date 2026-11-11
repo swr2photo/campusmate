@@ -75,6 +75,27 @@ fn s3(endpoint: &str, key: String, secret: String) -> aws_sdk_s3::Client {
 }
 
 impl MediaServices {
+    /// Read-only checks with a shared outer timeout. Do not upload a probe image.
+    pub async fn health_checks(&self) -> Vec<Value> {
+        async fn probe(client: &aws_sdk_s3::Client, bucket: &str, id: &str, name: &str) -> Value {
+            let started = std::time::Instant::now();
+            let result = tokio::time::timeout(Duration::from_secs(3), client.head_bucket().bucket(bucket).send()).await;
+            let (status, detail) = match result {
+                Ok(Ok(_)) => ("healthy", "HeadBucket สำเร็จ · ยังไม่ได้ทดสอบอัปโหลดหรือ CDN"),
+                Ok(Err(_)) => ("unknown", "ตรวจ bucket ไม่สำเร็จ อาจไม่มีสิทธิ์ HeadBucket; ไม่ได้แปลว่าอัปโหลดล้มเหลว"),
+                Err(_) => ("down", "HeadBucket เกินเวลา 3 วินาที"),
+            };
+            json!({"id":id,"name":name,"status":status,"latencyMs":started.elapsed().as_millis() as u64,"detail":detail})
+        }
+        let profile = probe(&self.profile, &self.profile_bucket, "r2-profile", "R2 รูปโปรไฟล์");
+        let chat = async { match &self.chat {
+            Some(chat) => probe(&chat.client, &chat.bucket, "r2-chat", "R2 สื่อแชต").await,
+            None => json!({"id":"r2-chat","name":"R2 สื่อแชต","status":"unconfigured","latencyMs":null,"detail":"ยังไม่ได้ตั้งค่า chat store"}),
+        }};
+        let (profile,chat) = tokio::join!(profile,chat);
+        vec![profile,chat]
+    }
+
     pub async fn from_env() -> anyhow::Result<Option<Self>> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let (Some(endpoint), Some(key), Some(secret), Some(bucket), Some(origin)) = (
@@ -434,12 +455,16 @@ pub fn owned_profile_url(state: &AppState, url: &str, uid: &str) -> bool {
     let Some(services) = state.media.as_ref() else {
         return false;
     };
-    let Some(path) = url
-        .strip_prefix(&services.profile_origin)
-        .and_then(|rest| rest.strip_prefix('/'))
-    else {
-        return false;
-    };
+    let path = std::iter::once(services.profile_origin.as_str())
+        .chain(
+            std::env::var("PROFILE_MEDIA_ALIAS_ORIGINS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|origin| !origin.is_empty()),
+        )
+        .find_map(|origin| url.strip_prefix(origin).and_then(|rest| rest.strip_prefix('/')));
+    let Some(path) = path else { return false; };
     let path = path.split_once('?').map_or(path, |(p, _)| p);
     path == format!("users/{uid}/avatar.jpg")
         || path
@@ -447,6 +472,48 @@ pub fn owned_profile_url(state: &AppState, url: &str, uid: &str) -> bool {
             .is_some_and(|file| {
                 file.len() == 40 && file.ends_with(".jpg") && Uuid::parse_str(&file[..36]).is_ok()
             })
+}
+
+/// Compare two already-persisted profile URLs without treating cache tokens as
+/// a new photo. This is only used against the caller's current profile values;
+/// newly introduced URLs still must pass `owned_profile_url`.
+pub fn same_profile_url(left: &str, right: &str) -> bool {
+    fn canonical(value: &str) -> &str {
+        value
+            .find(['?', '#'])
+            .map_or(value, |index| &value[..index])
+    }
+
+    canonical(left) == canonical(right)
+}
+
+/// Gallery photos a profile may hold next to its main photo.
+pub const MAX_GALLERY_PHOTOS: usize = 8;
+
+/// The gallery once `candidate` becomes the main photo of `profile`. The
+/// candidate leaves the gallery and the photo it replaces takes the freed
+/// slot, so promoting a gallery photo is a swap that loses neither picture.
+/// A brand-new main photo keeps the old one at the front only when there is
+/// room: an unrelated gallery photo is never pushed out.
+pub fn gallery_after_promotion(profile: &Value, candidate: &str) -> Value {
+    let is = |value: &Value, url: &str| value.as_str().is_some_and(|v| same_profile_url(v, url));
+    let mut gallery: Vec<Value> = profile["gallery"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let slot = gallery.iter().position(|value| is(value, candidate));
+    gallery.retain(|value| !is(value, candidate));
+    let previous = profile["avatarUri"]
+        .as_str()
+        .filter(|uri| !uri.is_empty() && !same_profile_url(uri, candidate));
+    if let Some(previous) = previous {
+        let kept = gallery.iter().any(|value| is(value, previous));
+        if !kept && gallery.len() < MAX_GALLERY_PHOTOS {
+            let at = slot.unwrap_or(0).min(gallery.len());
+            gallery.insert(at, Value::String(previous.to_owned()));
+        }
+    }
+    Value::Array(gallery)
 }
 
 fn object_key(room: &str) -> String {
@@ -550,6 +617,57 @@ pub fn image_request(headers: &HeaderMap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_url_comparison_ignores_cache_tokens() {
+        assert!(same_profile_url(
+            "https://images.example/profile_gallery/u/photo.jpg?v=1",
+            "https://images.example/profile_gallery/u/photo.jpg?v=2"
+        ));
+        assert!(same_profile_url(
+            "https://images.example/profile_gallery/u/photo.jpg#preview",
+            "https://images.example/profile_gallery/u/photo.jpg"
+        ));
+        assert!(!same_profile_url(
+            "https://images.example/profile_gallery/u/one.jpg",
+            "https://images.example/profile_gallery/u/two.jpg"
+        ));
+    }
+
+    #[test]
+    fn promoting_a_gallery_photo_swaps_it_with_the_main_photo() {
+        let profile = json!({"avatarUri":"https://m/a.jpg?v=1","gallery":["https://m/b.jpg","https://m/c.jpg","https://m/d.jpg"]});
+        // The old main photo takes the promoted photo's slot.
+        assert_eq!(
+            gallery_after_promotion(&profile, "https://m/c.jpg"),
+            json!(["https://m/b.jpg", "https://m/a.jpg?v=1", "https://m/d.jpg"])
+        );
+        // A new upload keeps the old main photo first.
+        assert_eq!(
+            gallery_after_promotion(&profile, "https://m/new.jpg"),
+            json!(["https://m/a.jpg?v=1", "https://m/b.jpg", "https://m/c.jpg", "https://m/d.jpg"])
+        );
+        // Re-verifying the current main photo changes nothing.
+        assert_eq!(
+            gallery_after_promotion(&profile, "https://m/a.jpg?v=2"),
+            profile["gallery"]
+        );
+    }
+
+    #[test]
+    fn a_full_gallery_never_drops_an_unrelated_photo() {
+        let full: Vec<String> = (0..MAX_GALLERY_PHOTOS).map(|i| format!("https://m/{i}.jpg")).collect();
+        let profile = json!({"avatarUri":"https://m/a.jpg","gallery":full});
+        // Swap: same count, nothing lost.
+        let swapped = gallery_after_promotion(&profile, "https://m/3.jpg");
+        assert_eq!(swapped.as_array().unwrap().len(), MAX_GALLERY_PHOTOS);
+        assert_eq!(swapped[3], "https://m/a.jpg");
+        // New photo with no room: the gallery stays exactly as it was.
+        assert_eq!(gallery_after_promotion(&profile, "https://m/new.jpg"), profile["gallery"]);
+        // No main photo yet: the candidate just leaves the gallery.
+        let first = json!({"gallery":["https://m/x.jpg","https://m/y.jpg"]});
+        assert_eq!(gallery_after_promotion(&first, "https://m/x.jpg"), json!(["https://m/y.jpg"]));
+    }
 
     #[test]
     fn moderation_policy_matches_legacy_thresholds() {

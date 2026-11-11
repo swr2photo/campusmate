@@ -1093,7 +1093,8 @@ pub async fn encryption_profiles(
 
 const PARTY_COLUMNS: &str = "p.id,p.host_id,p.host,p.location,p.schedule,p.max_people,p.status,p.legacy,p.chat_activation_required,
     (extract(epoch FROM p.starts_at)*1000)::bigint AS starts_ms,(extract(epoch FROM p.created_at)*1000)::bigint AS created_ms,
-    (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,(extract(epoch FROM p.cancelled_at)*1000)::bigint AS cancelled_ms";
+    (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,(extract(epoch FROM p.cancelled_at)*1000)::bigint AS cancelled_ms,
+    EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=p.host_id AND (e.record->>'activeUntil') ~ '^[0-9]+$' AND (e.record->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) AS is_vip";
 
 async fn parties_json(
     connection: &mut PgConnection,
@@ -1109,11 +1110,13 @@ async fn parties_json(
         if schedule["startsAt"].is_null() {
             schedule["startsAt"] = json!(row.get::<i64,_>("starts_ms"));
         }
+        let is_vip = row.get::<bool, _>("is_vip");
         json!({
             "id": id, "hostId": row.get::<String,_>("host_id"), "host": row.get::<Value,_>("host"),
             "location": row.get::<Value,_>("location"), "schedule": schedule,
             "maxPeople": row.get::<i32,_>("max_people"), "status": row.get::<String,_>("status"),
             "legacy": row.get::<bool,_>("legacy"), "chatActivationRequired": row.get::<bool,_>("chat_activation_required"),
+            "isVip": is_vip, "isPinned": is_vip,
             "memberIds": list.iter().map(|m| m.get::<String,_>("user_id")).collect::<Vec<_>>(),
             "members": list.iter().map(|m| json!({"id":m.get::<String,_>("user_id"),"name":m.get::<String,_>("name"),"avatarUri":m.get::<String,_>("avatar_uri")})).collect::<Vec<_>>(),
             "memberCount": list.len(),
@@ -1130,7 +1133,7 @@ pub async fn list(state: &AppState, headers: &HeaderMap, data: Value) -> Result<
     let limit = data["limit"].as_i64().unwrap_or(30).clamp(1, 200);
     let mut connection = state.db.acquire().await?;
     let rows = match data["scope"].as_str().unwrap_or("open") {
-        "open" => sqlx::query(&format!("SELECT {PARTY_COLUMNS} FROM parties p WHERE p.status='open' AND p.starts_at>=now() ORDER BY p.starts_at LIMIT $1"))
+        "open" => sqlx::query(&format!("SELECT {PARTY_COLUMNS} FROM parties p WHERE p.status='open' AND p.starts_at>=now() ORDER BY (CASE WHEN EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=p.host_id AND (e.record->>'activeUntil') ~ '^[0-9]+$' AND (e.record->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) THEN 0 ELSE 1 END), p.starts_at LIMIT $1"))
             .bind(limit + 1).fetch_all(&mut *connection).await?,
         "mine" => sqlx::query(&format!("SELECT {PARTY_COLUMNS} FROM parties p JOIN party_members m ON m.party_id=p.id AND m.user_id=$1 WHERE p.starts_at>=now()-interval '1 day' ORDER BY p.starts_at LIMIT $2"))
             .bind(&user.uid).bind(limit + 1).fetch_all(&mut *connection).await?,

@@ -35,8 +35,8 @@ GRANT SELECT(id,kind,user_id,created_at,delivered_at,finished_at,attempts,last_e
 GRANT EXECUTE ON FUNCTION public.scrub_auth_outbox() TO campusmate_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.user_app_settings,public.user_presence TO campusmate_api;
 REVOKE ALL ON public.user_app_settings,public.user_presence FROM campusmate_mail;
-GRANT SELECT,INSERT,UPDATE,DELETE ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes TO campusmate_api;
-REVOKE ALL ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes FROM campusmate_mail;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes,public.mfa_totp,public.mfa_login_approvals TO campusmate_api;
+REVOKE ALL ON public.user_mfa,public.mfa_credentials,public.mfa_families,public.mfa_challenges,public.mfa_recovery_codes,public.mfa_totp,public.mfa_login_approvals FROM campusmate_mail;
 -- In-app feedback: users file reports, admins triage them. Never deleted by
 -- the API; account deletion cascades.
 GRANT SELECT,INSERT ON public.app_feedback TO campusmate_api;
@@ -74,6 +74,13 @@ GRANT UPDATE(note,status,resolved_by,resolved_at)
 GRANT INSERT(user_id,attempt_id,event_type,actor_type,actor_id,policy_version)
     ON public.identity_verification_audit_events TO campusmate_api;
 GRANT USAGE ON TYPE public.face_attempt_state TO campusmate_api;
+-- Anonymous calibration scores: the API records them, labels them when a
+-- reviewer decides (dropping the attempt link) and deletes them when due.
+REVOKE ALL ON public.face_calibration_samples FROM PUBLIC,campusmate_api,campusmate_mail;
+GRANT SELECT,DELETE ON public.face_calibration_samples TO campusmate_api;
+GRANT INSERT(attempt_id,policy_version,challenge,liveness,similarity,system_outcome)
+    ON public.face_calibration_samples TO campusmate_api;
+GRANT UPDATE(attempt_id,label,labeled_at) ON public.face_calibration_samples TO campusmate_api;
 
 -- Platform tables added with the full migration (chat state, notifications,
 -- parties, calls, media accounting, membership, administration).
@@ -82,8 +89,15 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.conversation_members,public.message_
     public.push_outbox,public.reports,public.spots,public.app_config,public.parties,
     public.party_members,public.party_requests,public.group_chats,public.group_members,
     public.group_epochs,public.group_messages,public.group_reads,public.calls,
-    public.revenuecat_events,public.admin_audit,public.app_versions,public.account_otps
+    public.revenuecat_events,public.admin_audit,public.app_versions,public.account_otps,
+    public.chat_streaks
     TO campusmate_api;
+GRANT INSERT ON public.app_action_audit TO campusmate_api;
+-- PIN key backups (0027/0028): the API stores, reads, counts attempts on and
+-- deletes the caller's own row; nothing else reads it.
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.e2ee_key_backups TO campusmate_api;
+-- Admin aggregates use metadata only; never grant access to request payloads.
+GRANT SELECT(user_id,action,success,error_code,duration_ms,created_at) ON public.app_action_audit TO campusmate_api;
 GRANT INSERT,UPDATE,DELETE ON public.entitlements TO campusmate_api;
 GRANT USAGE ON SEQUENCE public.group_messages_sequence_seq TO campusmate_api;
 -- The API may set new_email on change-email challenges it creates.

@@ -3,7 +3,7 @@
 //! receipts, reactions, hide/unsend, per-member settings and meetup
 //! acceptance with appointment history.
 use axum::http::HeaderMap;
-use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone};
+use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, Row};
 
@@ -11,7 +11,7 @@ use crate::{
     auth,
     chat::{self, Room, ENCRYPTED_PREVIEW},
     error::ApiError,
-    events, notify, projection, AppState,
+    events, notify, policy, projection, AppState,
 };
 
 const PAGE: i64 = 40;
@@ -137,6 +137,9 @@ fn conversation_profile(uid: &str, row: Option<&sqlx::postgres::PgRow>) -> Value
     let raw: Value = row.get("raw");
     let public = projection::discovery_profile(uid, &raw);
     let mut profile = json!({"id":uid,"isDiscoverable":row.get::<bool,_>("discoverable"),"isFaceVerified":row.get::<bool,_>("face_verified")});
+    if let Some(meetup) = projection::peer_meetup(&raw) {
+        profile["meetup"] = meetup;
+    }
     for (field, max) in [
         ("name", 100),
         ("nickname", 100),
@@ -222,6 +225,20 @@ async fn rooms_json(
     .bind(&peers)
     .fetch_all(&mut *connection)
     .await?;
+    let streaks = sqlx::query(
+        "SELECT conversation_id, streak_count, longest_streak,
+                member_a_last_msg_date::text AS a_date,
+                member_b_last_msg_date::text AS b_date,
+                last_completed_date::text AS completed_date,
+                broken_streak_count,
+                (extract(epoch FROM broken_at)*1000)::bigint AS broken_ms,
+                CASE WHEN restores_month_key = to_char(now() AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM')
+                     THEN restores_used_this_month ELSE 0 END AS restores_used_this_month
+         FROM chat_streaks WHERE conversation_id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *connection)
+    .await?;
     let mut out = Vec::new();
     for row in &rows {
         let id: String = row.get("id");
@@ -265,6 +282,30 @@ async fn rooms_json(
                 conversation_profile(participant, found),
             );
         }
+        let streak_obj = streaks
+            .iter()
+            .find(|s| s.get::<String, _>("conversation_id") == id)
+            .map(|s| {
+                let a_id = &participants[0];
+                let is_caller_a = uid == a_id;
+                let user_a_date: Option<String> = s.get("a_date");
+                let user_b_date: Option<String> = s.get("b_date");
+                let my_date = if is_caller_a { user_a_date.clone() } else { user_b_date.clone() };
+                let peer_date = if is_caller_a { user_b_date.clone() } else { user_a_date.clone() };
+                let broken_ms: Option<i64> = s.get("broken_ms");
+                json!({
+                    "count": s.get::<i32, _>("streak_count"),
+                    "longest": s.get::<i32, _>("longest_streak"),
+                    "lastCompletedDate": s.get::<Option<String>, _>("completed_date"),
+                    "brokenCount": s.get::<Option<i32>, _>("broken_streak_count"),
+                    "brokenAt": broken_ms,
+                    "restoresUsedThisMonth": s.get::<i32, _>("restores_used_this_month"),
+                    "userALastDate": user_a_date,
+                    "userBLastDate": user_b_date,
+                    "myLastDate": my_date,
+                    "peerLastDate": peer_date,
+                })
+            });
         let last_id: Option<String> = row.get("last_id");
         out.push(json!({
             "id": id, "participants": participants, "active": row.get::<bool,_>("active"),
@@ -276,6 +317,7 @@ async fn rooms_json(
             "lastMessageSenderId": row.get::<Option<String>,_>("last_sender"),
             "lastMessageAt": ms(row, "last_ms"), "historyClearedAt": cleared,
             "createdAt": row.get::<i64,_>("created_ms"), "updatedAt": row.get::<i64,_>("updated_ms"),
+            "streak": streak_obj,
         }));
     }
     Ok(out)
@@ -1087,6 +1129,111 @@ pub async fn ensure_appointment(
     }
     tx.commit().await?;
     Ok(json!({"created":created}))
+}
+
+pub async fn restore_streak(
+    state: &AppState,
+    headers: &HeaderMap,
+    data: Value,
+) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let id = room_arg(&data)?;
+    crate::throttle(&state.db, "room-restore-streak", &user.uid, 60).await?;
+
+    let mut tx = state.db.begin().await?;
+    let room = chat::member_room(&mut tx, &user.uid, headers, &id, true).await?;
+
+    let record = sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1")
+        .bind(&user.uid)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let is_plus = policy::is_plus_active(record.as_ref(), Utc::now().timestamp_millis());
+    let max_restores = if is_plus { 5 } else { 1 };
+
+    let current_month: String = sqlx::query_scalar(
+        "SELECT to_char(now() AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM')"
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let streak_row = sqlx::query(
+        "SELECT streak_count, broken_streak_count,
+                (extract(epoch FROM broken_at)*1000)::bigint AS broken_ms,
+                restores_used_this_month, restores_month_key
+         FROM chat_streaks WHERE conversation_id=$1 FOR UPDATE"
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::invalid("ไม่พบข้อมูลไฟของห้องสนทนานี้"))?;
+
+    let broken_count: Option<i32> = streak_row.get("broken_streak_count");
+    let broken_ms: Option<i64> = streak_row.get("broken_ms");
+    let mut restores_used: i32 = streak_row.get("restores_used_this_month");
+    let restores_month_key: String = streak_row.get("restores_month_key");
+
+    if restores_month_key != current_month {
+        restores_used = 0;
+    }
+
+    if restores_used >= max_restores {
+        return Err(ApiError::new(
+            "quota-exceeded",
+            if is_plus {
+                "คุณใช้สิทธิ์กู้ไฟครบ 5 ครั้งของเดือนนี้แล้ว"
+            } else {
+                "คุณใช้สิทธิ์กู้ไฟฟรีครบ 1 ครั้งของเดือนนี้แล้ว สมัคร CampusMate Plus เพื่อรับ 5 ครั้ง/เดือน"
+            },
+        ));
+    }
+
+    let b_count = broken_count.unwrap_or(0);
+    if b_count < 3 {
+        return Err(ApiError::invalid("ไม่มีประวัติไฟที่สามารถกู้คืนได้ (ต้องมีไฟอย่างน้อย 3 วัน)"));
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    if let Some(b_ms) = broken_ms {
+        if now_ms.saturating_sub(b_ms) > 48 * 3600 * 1000 {
+            return Err(ApiError::invalid("ไฟดับเกิน 48 ชั่วโมงแล้ว ไม่สามารถกู้คืนได้"));
+        }
+    } else {
+        return Err(ApiError::invalid("ไม่พบข้อมูลเวลาที่ไฟดับ"));
+    }
+
+    // The break is only noticed when both people chat again, which already
+    // restarted the count from 1 on that day. Restoring adds the old run to
+    // the days kept since, and leaves last_completed_date alone so a restore
+    // never counts as today's chat.
+    let current_count: i32 = streak_row.get("streak_count");
+    let restored_count = b_count.saturating_add(current_count.max(0));
+    sqlx::query(
+        "UPDATE chat_streaks SET
+            streak_count = $4,
+            longest_streak = GREATEST(longest_streak, $4),
+            broken_streak_count = 0,
+            broken_at = NULL,
+            restores_used_this_month = $2,
+            restores_month_key = $3,
+            last_restored_at = now(),
+            updated_at = now()
+         WHERE conversation_id = $1"
+    )
+    .bind(&id)
+    .bind(restores_used + 1)
+    .bind(&current_month)
+    .bind(restored_count)
+    .execute(&mut *tx)
+    .await?;
+
+    events::publish(&mut tx, &[&room.a, &room.b], "conversations", Some(&id)).await?;
+    tx.commit().await?;
+
+    Ok(json!({
+        "restored": true,
+        "restoredStreak": restored_count,
+        "restoresRemaining": max_restores - (restores_used + 1),
+    }))
 }
 
 #[cfg(test)]

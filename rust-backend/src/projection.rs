@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
-use serde_json::{Map, Number, Value};
+use serde_json::{json, Map, Number, Value};
 
 use crate::model::UserRecord;
 
@@ -34,6 +34,14 @@ fn visible(raw: &Map<String, Value>, field: &str) -> bool {
     raw.get("privacy")
         .and_then(Value::as_object)
         .and_then(|privacy| privacy.get(field))
+        != Some(&Value::Bool(false))
+}
+
+/// Interests follow their own switch; profiles saved before it existed inherit `showActivity`.
+fn interests_visible(raw: &Map<String, Value>) -> bool {
+    let privacy = raw.get("privacy").and_then(Value::as_object);
+    privacy
+        .and_then(|flags| flags.get("showInterests").or_else(|| flags.get("showActivity")))
         != Some(&Value::Bool(false))
 }
 
@@ -85,6 +93,42 @@ fn valid_key(value: &str, activity: bool) -> bool {
         && !matches!(value, "__proto__" | "prototype" | "constructor")
 }
 
+const PROFILE_CDN_ORIGIN: &str = "https://images.getcampusmate.app";
+
+/// Storage gallery links exported without a download token are denied by the
+/// Storage rules; the same object is served from the profile CDN.
+fn profile_photo_link(value: Option<&Value>) -> Option<String> {
+    let link = https_link(value, 5000)?;
+    let Ok(parsed) = url::Url::parse(&link) else {
+        return Some(link);
+    };
+    if parsed.host_str() != Some("firebasestorage.googleapis.com") || parsed.query_pairs().any(|(key, _)| key == "token") {
+        return Some(link);
+    }
+    let Some(object) = parsed
+        .path()
+        .strip_prefix("/v0/b/")
+        .and_then(|rest| rest.split_once("/o/"))
+        .map(|(_, object)| object.replace("%2F", "/").replace("%2f", "/"))
+    else {
+        return Some(link);
+    };
+    let Some(file) = object.strip_prefix("profile_gallery/") else {
+        return Some(link);
+    };
+    let parts: Vec<&str> = file.split('/').collect();
+    let [owner, name] = parts.as_slice() else {
+        return Some(link);
+    };
+    let safe_owner = !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let safe_name = name.ends_with(".jpg") && name.len() <= 200
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+    if safe_owner && safe_name {
+        Some(format!("{PROFILE_CDN_ORIGIN}/profile_gallery/{owner}/{name}"))
+    } else {
+        Some(link)
+    }
+}
 /// Only absolute HTTPS links with a nonempty host and no credentials survive.
 /// Links are rejected, never truncated into a different destination.
 fn https_link(value: Option<&Value>, max_chars: usize) -> Option<String> {
@@ -268,6 +312,15 @@ fn favorite_tracks(value: Option<&Value>) -> Vec<Value> {
     tracks
 }
 
+/// Meetup a conversation peer may show before acceptance. Same location and availability gates as discovery.
+pub fn peer_meetup(raw: &Value) -> Option<Value> {
+    let raw = raw.as_object()?;
+    if !visible(raw, "showLocation") || raw.get("locationEnabled") == Some(&Value::Bool(false)) {
+        return None;
+    }
+    meetup(raw.get("meetup"), visible(raw, "showAvailability"))
+}
+
 fn meetup(value: Option<&Value>, allow_schedule: bool) -> Option<Value> {
     let raw = value?.as_object()?;
     let mut out = Map::new();
@@ -346,12 +399,12 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
     }
     let avatar = ["avatarUri", "photoURL", "photoUrl", "avatarUrl"]
         .iter()
-        .find_map(|field| https_link(raw.get(*field), 5000))
+        .find_map(|field| profile_photo_link(raw.get(*field)))
         .or_else(|| {
             raw.get("photos")
                 .and_then(Value::as_array)
                 .and_then(|items| items.first())
-                .and_then(|first| https_link(Some(first), 5000))
+                .and_then(|first| profile_photo_link(Some(first)))
         });
     if let Some(avatar) = avatar {
         out.insert("avatarUri".into(), Value::String(avatar));
@@ -365,7 +418,7 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|item| https_link(Some(item), 5000))
+        .filter_map(|item| profile_photo_link(Some(item)))
         .filter(|link| seen.insert(link.clone()))
         .take(8)
         .map(Value::String)
@@ -389,6 +442,11 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
         copy_text(&mut out, raw, "faculty", 100);
         copy_text(&mut out, raw, "year", 50);
     }
+    copy_text(&mut out, raw, "campusId", 80);
+    copy_text(&mut out, raw, "campusName", 100);
+    copy_text(&mut out, raw, "university", 100);
+    copy_text(&mut out, raw, "universityId", 80);
+    copy_text(&mut out, raw, "studentId", 30);
     if visible(raw, "showActivity") {
         for field in ["activity", "activityLabel", "skill", "pace"] {
             copy_text(&mut out, raw, field, 100);
@@ -426,6 +484,8 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
         if !details.is_empty() {
             out.insert("activityDetails".into(), Value::Object(details));
         }
+    }
+    if interests_visible(raw) {
         if let Some(cards) = interest_cards(raw.get("interestCards")) {
             out.insert("interestCards".into(), cards);
         }
@@ -442,11 +502,38 @@ fn profile_fields(raw: &Value) -> Map<String, Value> {
 }
 
 /// Known "Interests" cards only, each a few short, de-duplicated labels.
+/// Keeps labels and valid media cards, de-duplicated by label, at most five.
+fn interest_items(value: Option<&Value>) -> Vec<Value> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|item| crate::profiles::valid_interest_item(item))
+        .map(|item| match item.as_str() {
+            Some(label) => Value::String(label.trim().to_owned()),
+            None => json!({
+                "id": item["id"],
+                "category": item["category"],
+                "title": item["title"],
+                "subtitle": item["subtitle"],
+                "imageUrl": item["imageUrl"],
+                "previewUrl": item["previewUrl"],
+            }),
+        })
+        .filter(|item| {
+            let label = item.as_str().or_else(|| item["title"].as_str()).unwrap_or_default().trim().to_lowercase();
+            seen.insert(label)
+        })
+        .take(5)
+        .collect()
+}
 fn interest_cards(value: Option<&Value>) -> Option<Value> {
     let cards = value?.as_object()?;
     let mut out = Map::new();
     for key in crate::profiles::INTEREST_CARD_KEYS {
-        let items = string_list(cards.get(*key), 5, 60);
+        let items = interest_items(cards.get(*key));
         if !items.is_empty() {
             out.insert((*key).to_owned(), Value::Array(items));
         }
@@ -533,6 +620,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn peer_meetup_is_hidden_when_location_or_availability_is_off() {
+        let meetup = json!({"name":"Library","schedule":{"date":"2026-11-12","startTime":"10:00","endTime":"11:00","maxPeople":4}});
+        let shared = json!({"meetup":meetup.clone(),"privacy":{}});
+        let shown = peer_meetup(&shared).expect("meetup shared");
+        assert_eq!(shown["name"], "Library");
+        assert!(peer_meetup(&json!({"meetup":meetup.clone(),"privacy":{"showLocation":false}})).is_none());
+        assert!(peer_meetup(&json!({"meetup":meetup.clone(),"locationEnabled":false,"privacy":{}})).is_none());
+        let no_time = peer_meetup(&json!({"meetup":meetup.clone(),"privacy":{"showAvailability":false}})).expect("place still shown");
+        assert!(no_time.get("schedule").is_none());
+    }
+
+    #[test]
+    fn legacy_tokenless_gallery_links_are_served_from_the_cdn() {
+        let legacy = "https://firebasestorage.googleapis.com/v0/b/campusmate-7f1ab.firebasestorage.app/o/profile_gallery%2Fu1%2Fba225618-892e-4643-ae79-90c153258ceb.jpg?alt=media";
+        let tokenized = format!("{legacy}&token=abc");
+        let raw = json!({"avatarUri":legacy,"gallery":[legacy, tokenized, "https://firebasestorage.googleapis.com/v0/b/x/o/profile_gallery%2Fu1%2F..%2Fx.jpg?alt=media"]});
+        let profile = discovery_profile("u1", &raw);
+        let cdn = "https://images.getcampusmate.app/profile_gallery/u1/ba225618-892e-4643-ae79-90c153258ceb.jpg";
+        assert_eq!(profile_fields(&raw)["avatarUri"], cdn);
+        assert_eq!(profile["gallery"][0], cdn);
+        assert_eq!(profile["gallery"][1], tokenized.as_str());
+        assert_eq!(profile["gallery"][2], "https://firebasestorage.googleapis.com/v0/b/x/o/profile_gallery%2Fu1%2F..%2Fx.jpg?alt=media");
+    }
+    #[test]
     fn interest_cards_and_smart_photos() {
         let raw = json!({"interestCards":{"eating":[" หมูกระทะ ","หมูกระทะ"],"secret":["x"]},
             "privacy":{"smartPhotos":true,"showDistance":false},
@@ -542,8 +653,21 @@ mod tests {
         assert_eq!(privacy_flag(&raw, "smartPhotos"), Some(true));
         assert_eq!(privacy_flag(&raw, "showDistance"), Some(false));
         assert_eq!(privacy_flag(&raw, "showAge"), None);
-        let hidden = discovery_profile("u1", &json!({"interestCards":{"eating":["x"]},"privacy":{"showActivity":false}}));
+        let hidden = discovery_profile("u1", &json!({"interestCards":{"eating":["x"]},"privacy":{"showInterests":false}}));
         assert!(hidden.get("interestCards").is_none());
+        let legacy_hidden = discovery_profile("u1", &json!({"interestCards":{"eating":["x"]},"privacy":{"showActivity":false}}));
+        assert!(legacy_hidden.get("interestCards").is_none());
+        let kept = discovery_profile("u1", &json!({"interestCards":{"eating":["x"]},"privacy":{"showActivity":false,"showInterests":true}}));
+        assert_eq!(kept["interestCards"], json!({"eating":["x"]}));
+        let mixed = discovery_profile("u1", &json!({"interestCards":{"artist":[
+            {"id":"artist:9","category":"artist","title":"Billkin","subtitle":"T-Pop","imageUrl":"https://img.example/b.jpg","previewUrl":null,"extra":"drop"},
+            {"id":"artist:9","category":"artist","title":"billkin"},
+            {"id":"bad","category":"artist","title":"x","imageUrl":"ftp://nope"},
+            "Bodyslam"]}}));
+        assert_eq!(mixed["interestCards"]["artist"], json!([
+            {"id":"artist:9","category":"artist","title":"Billkin","subtitle":"T-Pop","imageUrl":"https://img.example/b.jpg","previewUrl":null},
+            "Bodyslam"
+        ]));
         let mut leads = HashSet::new();
         for seed in ["a", "b", "c", "d", "e", "f"] {
             let mut copy = profile.clone();

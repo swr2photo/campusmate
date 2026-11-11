@@ -32,6 +32,14 @@
     "radiusMeters": 1500
   },
   {
+    "institution": "psu",
+    "id": "psu-surat",
+    "name": "วิทยาเขตสุราษฎร์ธานี",
+    "latitude": 9.0928,
+    "longitude": 99.3567,
+    "radiusMeters": 1900
+  },
+  {
     "institution": "cu",
     "id": "cu-samyan",
     "name": "สามย่าน (ปทุมวัน)",
@@ -72,11 +80,35 @@
     "radiusMeters": 3000
   },
   {
+    "institution": "ku",
+    "id": "ku-sakonnakhon",
+    "name": "วิทยาเขตเฉลิมพระเกียรติ จ.สกลนคร",
+    "latitude": 17.2894,
+    "longitude": 104.1086,
+    "radiusMeters": 2200
+  },
+  {
+    "institution": "ku",
+    "id": "ku-sriracha",
+    "name": "วิทยาเขตศรีราชา",
+    "latitude": 13.1208,
+    "longitude": 100.9197,
+    "radiusMeters": 1800
+  },
+  {
     "institution": "mu",
     "id": "mu-salaya",
     "name": "ศาลายา",
     "latitude": 13.794652,
     "longitude": 100.321858,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "mu",
+    "id": "mu-phayathai",
+    "name": "วิทยาเขตพญาไท",
+    "latitude": 13.7654,
+    "longitude": 100.5262,
     "radiusMeters": 1500
   },
   {
@@ -104,12 +136,28 @@
     "radiusMeters": 1500
   },
   {
+    "institution": "kmutnb",
+    "id": "kmutnb-prachinburi",
+    "name": "วิทยาเขตปราจีนบุรี",
+    "latitude": 14.1619,
+    "longitude": 101.3636,
+    "radiusMeters": 2200
+  },
+  {
     "institution": "swu",
     "id": "swu-prasarnmit",
     "name": "ประสานมิตร",
     "latitude": 13.744862,
     "longitude": 100.564752,
     "radiusMeters": 1500
+  },
+  {
+    "institution": "swu",
+    "id": "swu-ongkharak",
+    "name": "องครักษ์ (นครนายก)",
+    "latitude": 14.1069,
+    "longitude": 100.9825,
+    "radiusMeters": 2400
   },
   {
     "institution": "bu",
@@ -230,5 +278,133 @@
     "latitude": 6.862481,
     "longitude": 99.809787,
     "radiusMeters": 3000
+  },
+  {
+    "institution": "tsu",
+    "id": "tsu-songkhla",
+    "name": "วิทยาเขตสงขลา",
+    "latitude": 7.1628,
+    "longitude": 100.6085,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "tsu",
+    "id": "tsu-phatthalung",
+    "name": "วิทยาเขตพัทลุง",
+    "latitude": 7.8047,
+    "longitude": 100.0956,
+    "radiusMeters": 2200
+  },
+  {
+    "institution": "pkru",
+    "id": "pkru-phuket",
+    "name": "มหาวิทยาลัยราชภัฏภูเก็ต",
+    "latitude": 7.9114,
+    "longitude": 98.3881,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "ruts",
+    "id": "ruts-songkhla",
+    "name": "วิทยาเขตสงขลา",
+    "latitude": 7.2014,
+    "longitude": 100.5958,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "sru",
+    "id": "sru-surat",
+    "name": "มหาวิทยาลัยราชภัฏสุราษฎร์ธานี",
+    "latitude": 9.0825,
+    "longitude": 99.3582,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "nstru",
+    "id": "nstru-nakhon",
+    "name": "มหาวิทยาลัยราชภัฏนครศรีธรรมราช",
+    "latitude": 8.4686,
+    "longitude": 99.8608,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "ru",
+    "id": "ru-huamark",
+    "name": "วิทยาเขตหัวหมาก",
+    "latitude": 13.7547,
+    "longitude": 100.6175,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "rmutt",
+    "id": "rmutt-thanyaburi",
+    "name": "ศูนย์รังสิต-คลองหก",
+    "latitude": 14.0369,
+    "longitude": 100.7253,
+    "radiusMeters": 2000
+  },
+  {
+    "institution": "spu",
+    "id": "spu-bangkhen",
+    "name": "บางเขน",
+    "latitude": 13.8547,
+    "longitude": 100.5847,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "rsu",
+    "id": "rsu-muangake",
+    "name": "เมืองเอก (ปทุมธานี)",
+    "latitude": 13.9647,
+    "longitude": 100.5867,
+    "radiusMeters": 1800
+  },
+  {
+    "institution": "dpu",
+    "id": "dpu-laksi",
+    "name": "หลักสี่ (ประชาชื่น)",
+    "latitude": 13.8697,
+    "longitude": 100.5494,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "utcc",
+    "id": "utcc-dindaeng",
+    "name": "ดินแดง (วิภาวดีรังสิต)",
+    "latitude": 13.7794,
+    "longitude": 100.5608,
+    "radiusMeters": 1500
+  },
+  {
+    "institution": "mju",
+    "id": "mju-sansai",
+    "name": "เชียงใหม่ (สันทราย)",
+    "latitude": 18.8981,
+    "longitude": 99.0131,
+    "radiusMeters": 2200
+  },
+  {
+    "institution": "cmru",
+    "id": "cmru-chiangmai",
+    "name": "เวียงบัว (เชียงใหม่)",
+    "latitude": 18.8058,
+    "longitude": 98.9869,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "udru",
+    "id": "udru-udon",
+    "name": "อุดรธานี (หมากแข้ง)",
+    "latitude": 17.3975,
+    "longitude": 102.7942,
+    "radiusMeters": 1600
+  },
+  {
+    "institution": "rmuti",
+    "id": "rmuti-korat",
+    "name": "ศูนย์กลางนครราชสีมา",
+    "latitude": 14.9878,
+    "longitude": 102.1178,
+    "radiusMeters": 1800
   }
 ]

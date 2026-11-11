@@ -856,6 +856,22 @@ async fn places_are_scoped_to_your_own_campus(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    let app = router(new_state(pool.clone(), vec![93; 32]).await.unwrap());
+    let ids = |result: &Value| {
+        let mut ids: Vec<String> = result["spots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|spot| spot["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let seeded_hatyai = ok(&app, &psu, "listSpots", json!({})).await;
+    assert!(ids(&seeded_hatyai).contains(&"spot-psu-stadium".to_owned()));
+    let seeded_chula = ok(&app, &cu, "listSpots", json!({})).await;
+    assert!(ids(&seeded_chula).contains(&"spot-cu-central-library".to_owned()));
+    sqlx::query("DELETE FROM spots").execute(&pool).await.unwrap();
     for (id, data) in [
         ("hatyai-gym", json!({"name":"gym","latitude":7.010716,"longitude":100.501053})),
         ("phuket-cafe", json!({"name":"cafe","latitude":7.8941,"longitude":98.3529})),
@@ -869,22 +885,11 @@ async fn places_are_scoped_to_your_own_campus(pool: PgPool) {
             .await
             .unwrap();
     }
-    let app = router(new_state(pool.clone(), vec![93; 32]).await.unwrap());
-    let ids = |result: &Value| {
-        let mut ids: Vec<String> = result["spots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|spot| spot["id"].as_str().unwrap().to_owned())
-            .collect();
-        ids.sort();
-        ids
-    };
     let hatyai = ok(&app, &psu, "listSpots", json!({})).await;
     // A place with neither a campus nor coordinates is not guessed into one.
     assert_eq!(ids(&hatyai), ["hatyai-gym"]);
     assert_eq!(hatyai["campus"]["id"], "psu-hatyai");
-    assert_eq!(hatyai["campuses"].as_array().unwrap().len(), 4);
+    assert_eq!(hatyai["campuses"].as_array().unwrap().len(), 5);
     sqlx::query("UPDATE profiles SET raw=raw||'{\"campusId\":\"psu-phuket\"}' WHERE user_id='campus-psu'")
         .execute(&pool)
         .await

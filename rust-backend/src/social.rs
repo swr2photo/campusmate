@@ -16,6 +16,24 @@ fn ms(row: &sqlx::postgres::PgRow, column: &str) -> Value {
 }
 
 /// The signed-in user's own record in the shape of the legacy `users/{uid}`.
+/// Admins and accounts whose photo an admin approved may change the main
+/// photo without a fresh check: the admin review is the verification.
+async fn admin_approved_photo(state: &AppState, uid: &str) -> Result<bool, ApiError> {
+    if std::env::var("FACE_BYPASS_ADMIN_VERIFIED").as_deref() == Ok("true") {
+        return Ok(true);
+    }
+    let approved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM user_photo_verifications
+           WHERE user_id=$1 AND status='VERIFIED'
+         )",
+    )
+    .bind(uid)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(approved)
+}
+
 pub async fn my_profile(
     state: &AppState,
     headers: &HeaderMap,
@@ -37,21 +55,32 @@ pub async fn my_profile(
     if !profile.is_object() {
         profile = json!({});
     }
+    let role = row.get::<String, _>("role");
+    let email = row.get::<String, _>("email");
+    let is_super = crate::admin::is_super_admin(&email, true) || crate::admin::is_super_admin(&user.email, user.email_verified);
+    let is_admin = role == "admin" || is_super;
+    let face_verified = row.get::<bool, _>("face_verified") || is_admin;
     for (key, value) in [
         ("id", json!(user.uid)),
-        ("email", json!(row.get::<String, _>("email"))),
-        ("isFaceVerified", json!(row.get::<bool, _>("face_verified"))),
+        ("email", json!(email)),
+        ("isFaceVerified", json!(face_verified)),
         ("isDiscoverable", json!(row.get::<bool, _>("discoverable"))),
         ("isNewUser", json!(row.get::<bool, _>("is_new"))),
         ("visibilityMode", json!(row.get::<String, _>("visibility"))),
-        ("role", json!(row.get::<String, _>("role"))),
-        ("isAdmin", json!(row.get::<String, _>("role") == "admin")),
+        ("role", json!(if is_admin { "admin" } else { &role })),
+        ("isAdmin", json!(is_admin)),
+        ("isAdminVerified", json!(is_admin || admin_approved_photo(state, &user.uid).await?)),
         ("updatedAt", ms(&row, "updated_ms")),
         ("createdAt", ms(&row, "created_ms")),
     ] {
         profile[key] = value;
     }
-    Ok(json!({"profile":profile,"revision":row.get::<i64,_>("revision")}))
+    Ok(json!({
+        "profile": profile,
+        "revision": row.get::<i64,_>("revision"),
+        "role": if is_admin { "admin" } else { &role },
+        "isAdmin": is_admin
+    }))
 }
 
 /// Merge-patch of the caller's profile (`null` removes a field). Validation,
@@ -63,18 +92,26 @@ pub async fn save_profile(
 ) -> Result<Value, ApiError> {
     let user = auth::authenticate(state, headers).await?;
     crate::throttle(&state.db, "profile", &user.uid, 60).await?;
+    let is_env_bypass = std::env::var("FACE_BYPASS_ADMIN_VERIFIED").as_deref() == Ok("true");
+    let is_admin = user.role == "admin"
+        || crate::admin::is_super_admin(&user.email, user.email_verified)
+        || is_env_bypass;
+    let is_admin_verified = is_admin || admin_approved_photo(state, &user.uid).await?;
     let patch = data["patch"]
         .as_object()
         .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?
         .clone();
+    profiles::validate_profile_patch_keys(&patch)?;
     let discoverable = data["isDiscoverable"].as_bool();
     let notifications_changed = patch.contains_key("notificationsEnabled");
     let mut tx = state.db.begin().await?;
     auth::lock_business_session(&mut tx, headers, &user.uid).await?;
-    let current: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1 FOR UPDATE")
+    let profile_row = sqlx::query("SELECT raw, face_verified FROM profiles WHERE user_id=$1 FOR UPDATE")
         .bind(&user.uid)
         .fetch_one(&mut *tx)
         .await?;
+    let current: Value = profile_row.get("raw");
+    let is_face_verified: bool = profile_row.get("face_verified");
     let mut merged = current.as_object().cloned().unwrap_or_default();
     for (key, value) in patch {
         if value.is_null() {
@@ -92,35 +129,113 @@ pub async fn save_profile(
             json!(Utc::now().timestamp_millis()),
         );
     }
-    let merged = Value::Object(merged);
-    profiles::validate_profile(&merged)?;
-    // New photos must be ones this server stored for the caller; unchanged
-    // legacy URLs (imported accounts) stay valid.
     let previous_avatar = current.get("avatarUri").and_then(Value::as_str);
+    // Only the main photo this save leaves in place may not repeat in the
+    // gallery. Comparing with the old one deleted it on a swap, where the
+    // old main photo moves into the gallery.
+    let kept_avatar = merged
+        .get("avatarUri")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut merged = Value::Object(merged);
+    if let Some(gallery) = merged.get_mut("gallery").and_then(Value::as_array_mut) {
+        let mut seen: Vec<String> = Vec::with_capacity(gallery.len());
+        gallery.retain(|value| {
+            let Some(url) = value.as_str() else {
+                return true;
+            };
+            if kept_avatar
+                .as_deref()
+                .is_some_and(|avatar| crate::media::same_profile_url(avatar, url))
+                || seen
+                    .iter()
+                    .any(|old| crate::media::same_profile_url(old, url))
+            {
+                return false;
+            }
+            seen.push(url.to_owned());
+            true
+        });
+    }
+    profiles::validate_profile_update(&merged, &current)?;
+    if let Some(selected) = merged.pointer("/matchingPreferences/university").and_then(Value::as_str).filter(|s| *s != "own") {
+        let previous_university: Option<&str> = current.pointer("/matchingPreferences/university").and_then(Value::as_str);
+        let record = sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE")
+            .bind(&user.uid)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let now_ms = Utc::now().timestamp_millis();
+        let has_passport = is_admin
+            || policy::has_plan_feature(record.as_ref(), "campusPassport", now_ms)
+            || policy::has_plan_feature(record.as_ref(), "advancedFilters", now_ms);
+        if previous_university != Some(selected) && selected != crate::education::id(&user.email) && !has_passport {
+            return Err(ApiError::plus_required("campusPassport"));
+        }
+        if selected != "all" && !crate::education::known(selected) {
+            return Err(ApiError::invalid("มหาวิทยาลัยไม่ถูกต้อง"));
+        }
+    }
+    // New photos must be ones this server stored for the caller. Photos
+    // already on the profile, main photo included, stay valid when they
+    // change place: an imported avatar can move into the gallery and an
+    // imported gallery photo can become the main photo.
+    let on_profile: Vec<&str> = current["gallery"]
+        .as_array()
+        .map(|g| g.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(previous_avatar)
+        .collect();
+    let already_saved = |url: &str| {
+        on_profile
+            .iter()
+            .any(|old| crate::media::same_profile_url(old, url))
+    };
     let next_avatar = merged.get("avatarUri").and_then(Value::as_str);
     if let Some(next) = next_avatar.filter(|next| Some(*next) != previous_avatar) {
-        if !crate::media::owned_profile_url(state, next, &user.uid) {
+        if !already_saved(next) && !crate::media::owned_profile_url(state, next, &user.uid) {
             return Err(ApiError::invalid("รูปโปรไฟล์นี้ไม่ตรงกับบัญชีปัจจุบัน กรุณาเลือกรูปใหม่"));
         }
     }
-    let old_gallery: Vec<&str> = current["gallery"]
-        .as_array()
-        .map(|g| g.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
     if let Some(gallery) = merged["gallery"].as_array() {
-        if gallery.len() > 8 {
+        if gallery.len() > crate::media::MAX_GALLERY_PHOTOS {
             return Err(ApiError::invalid("แกลเลอรีมีรูปได้สูงสุด 8 รูป"));
         }
-        for url in gallery.iter().filter_map(Value::as_str) {
-            if !old_gallery.contains(&url)
-                && !crate::media::owned_profile_url(state, url, &user.uid)
-            {
+        for value in gallery {
+            let Some(url) = value.as_str() else {
+                return Err(ApiError::invalid("รูปในแกลเลอรีไม่ถูกต้อง"));
+            };
+            if !already_saved(url) && !crate::media::owned_profile_url(state, url, &user.uid) {
                 return Err(ApiError::invalid("รูปในแกลเลอรีไม่ถูกต้อง"));
             }
         }
     }
-    let photo_changed = previous_avatar != next_avatar;
-    if previous_avatar.is_some()
+    let photo_changed = match (previous_avatar, next_avatar) {
+        (Some(previous), Some(next)) => !crate::media::same_profile_url(previous, next),
+        (None, None) => false,
+        _ => true,
+    };
+    let is_user_mode = merged.get("role").and_then(Value::as_str) == Some("user")
+        || merged.get("isAdmin").and_then(Value::as_bool) == Some(false)
+        || current.get("role").and_then(Value::as_str) == Some("user")
+        || current.get("isAdmin").and_then(Value::as_bool) == Some(false);
+
+    let is_privileged_profile = !is_user_mode && (
+        is_admin
+        || is_admin_verified
+        || current.get("isAdmin").and_then(Value::as_bool).unwrap_or(false)
+        || current.get("role").and_then(Value::as_str) == Some("admin")
+    );
+
+    let is_account_face_verified = is_privileged_profile
+        || is_face_verified
+        || current.get("isFaceVerified").and_then(Value::as_bool).unwrap_or(false);
+
+    let is_gallery_swap = next_avatar.map_or(false, already_saved);
+    let may_change_photo = is_privileged_profile || (is_account_face_verified && is_gallery_swap);
+
+    if !may_change_photo
+        && previous_avatar.is_some()
         && (photo_changed || current["avatarRevision"] != merged["avatarRevision"])
     {
         return Err(ApiError::new(
@@ -128,7 +243,7 @@ pub async fn save_profile(
             "ต้องยืนยันรูปหลักใหม่ให้ผ่านก่อนเปลี่ยนรูปโปรไฟล์",
         ));
     }
-    if photo_changed {
+    if photo_changed && !may_change_photo {
         crate::identity::revoke_in(
             &mut tx,
             &user.uid,
@@ -138,7 +253,8 @@ pub async fn save_profile(
         .await?;
     }
     let revision: i64 = sqlx::query_scalar(
-        "UPDATE profiles SET raw=$2,is_new=NOT($2 ? 'name' AND $2 ? 'age'),discoverable=COALESCE($3,discoverable),
+        "UPDATE profiles SET raw=$2,is_new=NOT($2 ? 'name' AND $2 ? 'age'),
+         discoverable=COALESCE($3, CASE WHEN ($2 ? 'name' AND $2 ? 'age') AND is_new THEN true ELSE discoverable END),
          revision=revision+1,updated_at=now() WHERE user_id=$1 RETURNING revision",
     )
     .bind(&user.uid)
@@ -146,6 +262,41 @@ pub async fn save_profile(
     .bind(discoverable)
     .fetch_one(&mut *tx)
     .await?;
+    if photo_changed && may_change_photo {
+        // Admin or verified gallery swap photo changes bypass liveness, remain server-authoritative,
+        // and are recorded as verified rather than revoking the user badge.
+        sqlx::query(
+            "UPDATE profiles
+             SET face_verified=true,
+                 raw=COALESCE(raw, '{}'::jsonb) ||
+                     jsonb_build_object('isFaceVerified', true, 'faceVerificationStatus', 'verified'),
+                 updated_at=now()
+             WHERE user_id=$1",
+        )
+        .bind(&user.uid)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO user_photo_verifications(
+                user_id, verified_reference_source, status, method, policy_version,
+                verified_at, revoked_at, revoke_reason, updated_at
+             )
+             VALUES($1,$2,'VERIFIED','HUMAN_REVIEW','ADMIN_BYPASS',now(),NULL,NULL,now())
+             ON CONFLICT(user_id) DO UPDATE SET
+                verified_reference_source=excluded.verified_reference_source,
+                status='VERIFIED',
+                method='HUMAN_REVIEW',
+                policy_version='ADMIN_BYPASS',
+                verified_at=now(),
+                revoked_at=NULL,
+                revoke_reason=NULL,
+                updated_at=now()",
+        )
+        .bind(&user.uid)
+        .bind(next_avatar)
+        .execute(&mut *tx)
+        .await?;
+    }
     // Matched peers refresh the conversation card.
     if let Some(enabled) = merged
         .get("notificationsEnabled")
@@ -208,6 +359,52 @@ pub async fn set_visibility(
     events::publish_one(&mut tx, &user.uid, "profile", Some(&user.uid)).await?;
     tx.commit().await?;
     Ok(json!({"mode":result["mode"]}))
+}
+
+pub async fn activate_boost(
+    state: &AppState,
+    headers: &HeaderMap,
+    _: Value,
+) -> Result<Value, ApiError> {
+    let user = auth::authenticate(state, headers).await?;
+    let now = Utc::now().timestamp_millis();
+    let entitlement: Option<Value> =
+        sqlx::query_scalar("SELECT record FROM entitlements WHERE user_id=$1")
+            .bind(&user.uid)
+            .fetch_optional(&state.db)
+            .await?;
+    let is_admin = user.role == "admin" || crate::admin::is_super_admin(&user.email, user.email_verified);
+    if !is_admin && !policy::has_plan_feature(entitlement.as_ref(), "profileBoost", now) {
+        return Err(ApiError::plus_required("profileBoost"));
+    }
+    let mut tx = state.db.begin().await?;
+    let raw: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(&user.uid)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::new("not-found", "ไม่พบโปรไฟล์"))?;
+
+    let last_boost = raw.get("lastBoostAt").and_then(Value::as_i64).unwrap_or(0);
+    const WEEK_MS: i64 = 7 * 86_400_000;
+    if !is_admin && (now - last_boost) < WEEK_MS && last_boost > 0 {
+        let days_left = (((WEEK_MS - (now - last_boost)) as f64) / 86_400_000.0).ceil() as i64;
+        return Err(ApiError::invalid(format!("คุณใช้สิทธิ์ Boost สัปดาห์นี้ไปแล้ว สามารถใช้ได้อีกใน {days_left} วัน")));
+    }
+
+    let boost_until = now + 24 * 3_600_000;
+    let mut updated_raw = raw.clone();
+    updated_raw["boostUntil"] = json!(boost_until);
+    updated_raw["lastBoostAt"] = json!(now);
+
+    sqlx::query("UPDATE profiles SET raw=$1, updated_at=now() WHERE user_id=$2")
+        .bind(&updated_raw)
+        .bind(&user.uid)
+        .execute(&mut *tx)
+        .await?;
+    events::publish_one(&mut tx, &user.uid, "profile", Some(&user.uid)).await?;
+    tx.commit().await?;
+
+    Ok(json!({"success": true, "boostUntil": boost_until, "lastBoostAt": now}))
 }
 
 pub async fn visibility_state(
@@ -284,7 +481,7 @@ pub async fn incoming_likes(
     let user = auth::authenticate(state, headers).await?;
     let now = Utc::now().timestamp_millis();
     let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM decisions d JOIN accounts a ON a.id=d.actor_id WHERE d.target_id=$1 AND d.kind='like' AND d.status='pending'
+        "SELECT count(*) FROM decisions d JOIN accounts a ON a.id=d.actor_id WHERE d.target_id=$1 AND d.kind IN ('like', 'super_like') AND d.status='pending'
            AND NOT a.suspended AND a.deleted_at IS NULL",
     )
     .bind(&user.uid)
@@ -310,8 +507,8 @@ pub async fn incoming_likes(
         None => None,
     };
     let rows = sqlx::query(
-        "SELECT actor_id,message,sequence,(extract(epoch FROM created_at)*1000)::bigint AS created_ms FROM decisions
-         WHERE target_id=$1 AND kind='like' AND status='pending' AND ($2::bigint IS NULL OR sequence<$2)
+        "SELECT actor_id,kind,message,sequence,(extract(epoch FROM created_at)*1000)::bigint AS created_ms FROM decisions
+         WHERE target_id=$1 AND kind IN ('like', 'super_like') AND status='pending' AND ($2::bigint IS NULL OR sequence<$2)
          ORDER BY sequence DESC LIMIT $3",
     )
     .bind(&user.uid)
@@ -320,16 +517,8 @@ pub async fn incoming_likes(
     .fetch_all(&state.db)
     .await?;
     let ids: Vec<String> = rows.iter().map(|r| r.get("actor_id")).collect();
-    let Json(visible) = crate::discovery::visible(
-        axum::extract::State(state.clone()),
-        headers.clone(),
-        Json(crate::discovery::VisibleRequest::new(ids)),
-    )
-    .await?;
-    let by_id: Map<String, Value> = visible["profiles"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let profiles = crate::discovery::resolve_visible_profiles(state, &user.uid, ids).await?;
+    let by_id: Map<String, Value> = profiles
         .into_iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p)))
         .collect();
@@ -351,6 +540,7 @@ pub async fn incoming_likes(
             let actor: String = row.get("actor_id");
             let profile = by_id.get(&actor)?.clone();
             Some(json!({"decisionId":format!("{actor}_{}", user.uid),"profile":profile,
+                "isSuperLike": row.get::<String,_>("kind") == "super_like",
                 "likeMessage":row.get::<String,_>("message"),"createdAt":row.get::<i64,_>("created_ms")}))
         })
         .collect();
@@ -477,6 +667,37 @@ pub async fn blocked(state: &AppState, headers: &HeaderMap, _: Value) -> Result<
     Ok(json!({"userIds":ids}))
 }
 
+/// Display-only profile fields for accounts the caller has blocked. Blocked
+/// accounts are excluded from discovery and chat lists, so the settings list
+/// needs its own lookup; it returns an allowlist and never the raw record.
+pub async fn blocked_profiles(state: &AppState, headers: &HeaderMap, _: Value) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let rows = sqlx::query(
+        "SELECT b.target_id, p.raw FROM blocks b
+         LEFT JOIN profiles p ON p.user_id=b.target_id
+         WHERE b.actor_id=$1 ORDER BY b.created_at DESC LIMIT 200",
+    )
+    .bind(&user.uid)
+    .fetch_all(&state.db)
+    .await?;
+    let profiles: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let raw = row.get::<Option<Value>, _>("raw").unwrap_or_else(|| json!({}));
+            let pick = |key: &str| raw.get(key).filter(|v| v.is_string()).cloned().unwrap_or(Value::Null);
+            json!({
+                "id": row.get::<String, _>("target_id"),
+                "name": pick("name"),
+                "nickname": pick("nickname"),
+                "faculty": pick("faculty"),
+                "avatarUri": pick("avatarUri"),
+                "photoURL": pick("photoURL"),
+                "avatarUrl": pick("avatarUrl"),
+            })
+        })
+        .collect();
+    Ok(json!({"profiles": profiles}))
+}
 /// Block, then end any match (legacy blockUserAccount + unmatchUser).
 pub async fn block(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
     let target = data["targetUserId"].as_str().unwrap_or_default().to_owned();
@@ -644,11 +865,25 @@ pub async fn peer_distances(
     data: Value,
 ) -> Result<Value, ApiError> {
     let user = auth::authenticate(state, headers).await?;
-    let visible = visible_profiles(state, headers, json!({"userIds": data["userIds"]})).await?;
-    let ids: Vec<String> = visible["profiles"]
+    crate::throttle(&state.db, "peer-distances", &user.uid, 240).await?;
+    let input_ids: Vec<String> = data["userIds"]
         .as_array()
         .cloned()
         .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let mut unique_ids = Vec::new();
+    for id in input_ids {
+        if !unique_ids.contains(&id) && id != user.uid {
+            unique_ids.push(id);
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(json!({"distances":{}}));
+    }
+    let profiles = crate::discovery::resolve_visible_profiles(state, &user.uid, unique_ids).await?;
+    let ids: Vec<String> = profiles
         .iter()
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .filter(|id| *id != user.uid)

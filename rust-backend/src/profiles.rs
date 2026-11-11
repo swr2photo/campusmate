@@ -15,30 +15,109 @@ pub struct SaveProfile {
     pub profile: Value,
 }
 
+/// Account-derived fields `me` adds to the stored profile it returns.
+/// `save` uses the same values to tell an echo of that read from a forged flag.
+fn derived_profile_fields(
+    principal: &crate::auth::Principal,
+    role: &str,
+    email: &str,
+    raw_is_admin: Option<bool>,
+) -> serde_json::Map<String, Value> {
+    let is_super = crate::admin::is_super_admin(email, true)
+        || crate::admin::is_super_admin(&principal.email, principal.email_verified);
+    let explicitly_user_mode = role != "admin" && raw_is_admin == Some(false);
+    let is_admin = role == "admin" || (is_super && !explicitly_user_mode);
+    let mut fields = serde_json::Map::new();
+    fields.insert("id".into(), json!(principal.uid));
+    fields.insert("email".into(), json!(email));
+    fields.insert("role".into(), json!(if is_admin { "admin" } else { role }));
+    fields.insert("isAdmin".into(), json!(is_admin));
+    if is_admin {
+        fields.insert("isFaceVerified".into(), json!(true));
+        fields.insert("faceVerificationStatus".into(), json!("verified"));
+        fields.insert("faceMatchScore".into(), json!(100));
+    }
+    fields
+}
+
 pub async fn me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = authenticate(&state, &headers).await?;
     let row = sqlx::query(
-        "SELECT raw,revision,face_verified,discoverable,is_new FROM profiles WHERE user_id=$1",
+        "SELECT p.raw,p.revision,p.face_verified,p.discoverable,p.is_new,a.role,a.email
+         FROM profiles p
+         JOIN accounts a ON a.id = p.user_id
+         WHERE p.user_id=$1",
     )
     .bind(&principal.uid)
     .fetch_one(&state.db)
     .await?;
+    let role = row.get::<String, _>("role");
+    let email = row.get::<String, _>("email");
+    let mut raw = row.get::<Value, _>("raw");
+    if !raw.is_object() {
+        raw = json!({});
+    }
+    let raw_is_admin = raw.get("isAdmin").and_then(Value::as_bool);
+    let derived = derived_profile_fields(&principal, &role, &email, raw_is_admin);
+    let is_admin = derived["isAdmin"] == true;
+    if let Some(map) = raw.as_object_mut() {
+        map.extend(derived);
+    }
     Ok(Json(
-        json!({"id":principal.uid,"profile":row.get::<Value,_>("raw"),"revision":row.get::<i64,_>("revision"),
-        "isFaceVerified":row.get::<bool,_>("face_verified"),"isDiscoverable":row.get::<bool,_>("discoverable"),"isNewUser":row.get::<bool,_>("is_new")}),
+        json!({
+            "id": principal.uid,
+            "profile": raw,
+            "revision": row.get::<i64,_>("revision"),
+            "isFaceVerified": row.get::<bool,_>("face_verified") || is_admin,
+            "isDiscoverable": row.get::<bool,_>("discoverable"),
+            "isNewUser": row.get::<bool,_>("is_new"),
+            "role": if is_admin { "admin" } else { &role },
+            "isAdmin": is_admin
+        }),
     ))
 }
 
 /// Keys of the profile "Interests" cards (src/data/profileInterestCards.js).
+pub const INTEREST_MEDIA_CATEGORIES: &[&str] = &["music", "artist", "anime", "movie", "game", "sports"];
+
+/// A label, or a media card picked from the interest search. Media cards need
+/// a title, a known category and an id; artwork and preview links are optional
+/// and must be plain http(s) URLs.
+pub fn valid_interest_item(item: &Value) -> bool {
+    if let Some(label) = item.as_str() {
+        return !label.trim().is_empty() && label.chars().count() <= 60;
+    }
+    let Some(card) = item.as_object() else {
+        return false;
+    };
+    let text_ok = |key: &str, max: usize| {
+        card.get(key).is_none_or(|v| v.as_str().is_some_and(|s| s.chars().count() <= max))
+    };
+    let url_ok = |key: &str| {
+        card.get(key).is_none_or(|v| {
+            v.is_null() || v.as_str().is_some_and(|s| s.len() <= 500 && (s.starts_with("https://") || s.starts_with("http://")))
+        })
+    };
+    let title_ok = card
+        .get("title")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 60);
+    let id_ok = card
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 120);
+    let category_ok = card
+        .get("category")
+        .and_then(Value::as_str)
+        .is_some_and(|c| INTEREST_MEDIA_CATEGORIES.contains(&c));
+    title_ok && id_ok && category_ok && text_ok("subtitle", 60) && url_ok("imageUrl") && url_ok("previewUrl")
+}
 pub const INTEREST_CARD_KEYS: &[&str] = &["eating", "watching", "movies", "team", "games", "artist"];
 
-pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
-    let raw = profile
-        .as_object()
-        .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?;
+fn is_writable_profile_key(key: &str) -> bool {
     const KEYS: &[&str] = &[
         "name",
         "nickname",
@@ -78,10 +157,50 @@ pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
         "consentAcceptedAt",
         "interestCards",
         "campusId",
+        "campus",
     ];
-    if raw.keys().any(|key| !KEYS.contains(&key.as_str())) {
+    KEYS.contains(&key)
+}
+
+pub fn validate_profile_patch_keys(patch: &serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    if patch.keys().any(|key| !is_writable_profile_key(key)) {
         return Err(ApiError::invalid("มีฟิลด์ที่ไม่ได้รับอนุญาต"));
     }
+    Ok(())
+}
+
+// Admin verification metadata can already exist in raw. A normal profile edit
+// must preserve it, while no client patch (including null) may write it.
+pub fn validate_profile_update(profile: &Value, current: &Value) -> Result<(), ApiError> {
+    let mut editable = profile
+        .as_object()
+        .cloned()
+        .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?;
+    for field in [
+        "isFaceVerified",
+        "faceVerificationStatus",
+        "faceMatchScore",
+        "role",
+        "isAdmin",
+        "email",
+        "emailVerified",
+        "boostUntil",
+        "lastBoostAt",
+        "campusEmail",
+    ] {
+        if profile.get(field) != current.get(field) {
+            return Err(ApiError::invalid("มีฟิลด์ที่ไม่ได้รับอนุญาต"));
+        }
+        editable.remove(field);
+    }
+    validate_profile(&Value::Object(editable))
+}
+
+pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
+    let raw = profile
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?;
+    validate_profile_patch_keys(raw)?;
     if serde_json::to_vec(profile)
         .map_err(|_| ApiError::invalid("โปรไฟล์ไม่ถูกต้อง"))?
         .len()
@@ -204,10 +323,7 @@ pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
                     !INTEREST_CARD_KEYS.contains(&key.as_str())
                         || items.as_array().is_none_or(|list| {
                             list.len() > 5
-                                || list.iter().any(|item| {
-                                    item.as_str()
-                                        .is_none_or(|s| s.trim().is_empty() || s.chars().count() > 60)
-                                })
+                                || list.iter().any(|item| !valid_interest_item(item))
                         })
                 })
         })
@@ -220,10 +336,25 @@ pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
 pub async fn save(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(input): Json<SaveProfile>,
+    Json(mut input): Json<SaveProfile>,
 ) -> Result<Json<Value>, ApiError> {
     let principal = authenticate(&state, &headers).await?;
     crate::throttle(&state.db, "profile", &principal.uid, 30).await?;
+    // A profile read from `me` carries account-derived fields. Saving it back
+    // drops those that equal what the server reports; any other value (a
+    // forged role or badge) still fails validation below. Server-owned face
+    // fields keep their stored values in the UPDATE.
+    let (role, email, raw_is_admin): (String, String, Option<bool>) = sqlx::query_as(
+        "SELECT a.role,a.email,(p.raw->>'isAdmin')::boolean
+         FROM accounts a LEFT JOIN profiles p ON p.user_id=a.id WHERE a.id=$1",
+    )
+    .bind(&principal.uid)
+    .fetch_one(&state.db)
+    .await?;
+    let derived = derived_profile_fields(&principal, &role, &email, raw_is_admin);
+    if let Some(profile) = input.profile.as_object_mut() {
+        profile.retain(|key, value| derived.get(key) != Some(value));
+    }
     validate_profile(&input.profile)?;
     let mut tx = state.db.begin().await?;
     crate::auth::lock_business_session(&mut tx, &headers, &principal.uid).await?;
@@ -240,7 +371,10 @@ pub async fn save(
     if let Some(selected) = input.profile.pointer("/matchingPreferences/university").and_then(Value::as_str).filter(|s| *s != "own") {
         let previous_university: Option<String> = sqlx::query_scalar("SELECT raw#>>'{matchingPreferences,university}' FROM profiles WHERE user_id=$1").bind(&principal.uid).fetch_one(&mut *tx).await?;
         let record = sqlx::query_scalar::<_,Value>("SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE").bind(&principal.uid).fetch_optional(&mut *tx).await?;
-        if previous_university.as_deref() != Some(selected) && selected != crate::education::id(&principal.email) && !policy::has_plan_feature(record.as_ref(), "advancedFilters", chrono::Utc::now().timestamp_millis()) { return Err(ApiError::plus_required("advancedFilters")); }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let has_passport = policy::has_plan_feature(record.as_ref(), "campusPassport", now_ms)
+            || policy::has_plan_feature(record.as_ref(), "advancedFilters", now_ms);
+        if previous_university.as_deref() != Some(selected) && selected != crate::education::id(&principal.email) && !has_passport { return Err(ApiError::plus_required("campusPassport")); }
         if selected != "all" && !crate::education::known(selected) { return Err(ApiError::invalid("มหาวิทยาลัยไม่ถูกต้อง")); }
     }
     // A photo badge covers the photo it was verified against. Replacing that
@@ -278,7 +412,8 @@ pub async fn save(
         )
         .await?;
     }
-    let row=sqlx::query("UPDATE profiles SET raw=$2,is_new=NOT($2 ? 'name' AND $2 ? 'age'),revision=revision+1,updated_at=now() WHERE user_id=$1 AND revision=$3 RETURNING revision")
+    let row=sqlx::query("UPDATE profiles SET raw=$2 || jsonb_strip_nulls(jsonb_build_object('isFaceVerified',raw->'isFaceVerified',
+            'faceVerificationStatus',raw->'faceVerificationStatus','faceMatchScore',raw->'faceMatchScore')),is_new=NOT($2 ? 'name' AND $2 ? 'age'),revision=revision+1,updated_at=now() WHERE user_id=$1 AND revision=$3 RETURNING revision")
         .bind(&principal.uid).bind(&input.profile).bind(input.revision).fetch_optional(&mut *tx).await?
         .ok_or_else(||ApiError::new("aborted","โปรไฟล์เปลี่ยนแล้ว กรุณาโหลดใหม่ก่อนบันทึก"))?;
     tx.commit().await?;
@@ -396,7 +531,12 @@ pub async fn unblock(
     crate::auth::lock_business_session(&mut tx, &headers, &principal.uid).await?;
     sqlx::query("DELETE FROM blocks WHERE actor_id=$1 AND target_id=$2")
         .bind(&principal.uid)
-        .bind(id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM decisions WHERE status='removed' AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+        .bind(&principal.uid)
+        .bind(&id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -421,6 +561,25 @@ pub async fn membership(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_admin_metadata_does_not_block_profile_edits() {
+        let current = json!({"name":"Before","age":21,"isFaceVerified":true,
+            "faceVerificationStatus":"verified","faceMatchScore":99});
+        let mut edited = current.clone();
+        edited["name"] = json!("After");
+        edited["interests"] = json!(["reading"]);
+        assert!(validate_profile(&edited).is_err());
+        assert!(validate_profile_update(&edited, &current).is_ok());
+        assert!(validate_profile_patch_keys(json!({"name":"After"}).as_object().unwrap()).is_ok());
+        for field in ["isFaceVerified", "faceVerificationStatus", "faceMatchScore", "role", "unknown"] {
+            for value in [Value::Null, json!(true), json!(false)] {
+                assert!(validate_profile_patch_keys(json!({field:value}).as_object().unwrap()).is_err());
+            }
+        }
+        edited["isFaceVerified"] = json!(false);
+        assert!(validate_profile_update(&edited, &current).is_err());
+        assert!(validate_profile_update(&json!({"age":17}), &json!({})).is_err());
+    }
     #[test]
     fn server_flags_cannot_be_written() {
         for field in [
@@ -448,6 +607,11 @@ mod tests {
         assert!(validate_profile(&json!({"interestCards":{"eating":"หมูกระทะ"}})).is_err());
         assert!(validate_profile(&json!({"interestCards":{"eating":["a","b","c","d","e","f"]}})).is_err());
         assert!(validate_profile(&json!({"interestCards":{"eating":["   "]}})).is_err());
+        let media = json!({"id":"music:1","category":"music","title":"Dance","subtitle":"Bodyslam","imageUrl":"https://img.example/a.jpg","previewUrl":"https://a.example/p.m4a"});
+        assert!(validate_profile(&json!({"interestCards":{"artist":[media.clone(), "Billkin"]}})).is_ok());
+        assert!(validate_profile(&json!({"interestCards":{"artist":[{"id":"x","category":"unknown","title":"A"}]}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":{"artist":[{"id":"x","category":"music","title":"A","imageUrl":"javascript:alert(1)"}]}})).is_err());
+        assert!(validate_profile(&json!({"interestCards":{"artist":[{"category":"music","title":"A"}]}})).is_err());
         assert!(validate_profile(&json!({"interestCards":["eating"]})).is_err());
     }
 }

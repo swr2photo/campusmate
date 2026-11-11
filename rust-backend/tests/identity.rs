@@ -53,13 +53,18 @@ fn policy() -> DecisionPolicy {
 }
 
 async fn harness(pool: &PgPool) -> Harness {
-    harness_with(pool, policy(), None).await
+    harness_with(pool, policy(), None, false).await
+}
+
+async fn gesture_harness(pool: &PgPool) -> Harness {
+    harness_with(pool, policy(), None, true).await
 }
 
 async fn harness_with(
     pool: &PgPool,
     policy: DecisionPolicy,
     legacy_grace_until: Option<DateTime<Utc>>,
+    gestures: bool,
 ) -> Harness {
     let (provider, store) = shared();
     let services = Arc::new(IdentityServices {
@@ -71,6 +76,7 @@ async fn harness_with(
         media_origin: ORIGIN.into(),
         media_alias_origins: vec![ALIAS.into()],
         legacy_grace_until,
+        gestures,
     });
     let mut state = new_state(pool.clone(), vec![47; 32]).await.unwrap();
     state.identity = Some(services.clone());
@@ -536,6 +542,39 @@ async fn change_photo(h: &Harness, token: &str, id: &str) -> StatusCode {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_profile_read_can_be_saved_back_unchanged(pool: PgPool) {
+    let h = harness(&pool).await;
+    let token = seed(&pool, &h.store, "alice", "admin").await;
+    sqlx::query("UPDATE profiles SET raw=raw || '{\"isFaceVerified\":true,\"faceMatchScore\":97}'::jsonb WHERE user_id='alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, me) = call(&h.app, "GET", "/v1/me/profile", &token, json!({})).await;
+    // The read adds account-derived fields to the profile.
+    assert_eq!(me["profile"]["isAdmin"], true);
+    assert_eq!(me["profile"]["faceMatchScore"], 100);
+    let (status, body) = call(
+        &h.app,
+        "PUT",
+        "/v1/me/profile",
+        &token,
+        json!({"revision":me["revision"],"profile":me["profile"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let raw: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id='alice'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // Derived fields are not stored; server-owned ones keep their values.
+    assert_eq!(raw["faceMatchScore"], 97);
+    assert_eq!(raw["isFaceVerified"], true);
+    for key in ["id", "email", "role", "isAdmin"] {
+        assert!(raw.get(key).is_none(), "{key} was stored");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn direct_replacement_is_rejected_and_keeps_the_published_photo(pool: PgPool) {
     let h = harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
@@ -630,6 +669,45 @@ async fn candidate_is_published_only_after_liveness_and_face_match_pass(pool: Pg
     assert_eq!(read().await.unwrap(), candidate);
     assert_eq!(finish(&h, &token, id).await.1["status"], "VERIFIED");
     assert_eq!(h.provider.compares.load(Ordering::SeqCst), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_verified_gallery_photo_swaps_places_with_the_old_main_photo(pool: PgPool) {
+    let h = harness(&pool).await;
+    let owner = "swap-owner";
+    let token = seed(&pool, &h.store, owner, "user").await;
+    let photo = |n: u8| {
+        let key = format!("profile_gallery/{owner}/{}.jpg", Uuid::from_u128(n as u128));
+        h.store.photos.lock().unwrap().insert(key.clone(), sample_jpeg());
+        format!("{ORIGIN}/{key}")
+    };
+    let (first, candidate, last) = (photo(1), photo(2), photo(3));
+    sqlx::query("UPDATE profiles SET raw=raw || jsonb_build_object('gallery',$2::jsonb) WHERE user_id=$1")
+        .bind(owner)
+        .bind(json!([first, candidate, last]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, created) = call(
+        &h.app,
+        "POST",
+        "/v1/identity/photo-verifications",
+        &token,
+        json!({"consent":true,"consentVersion":CONSENT,"candidateAvatarUri":candidate}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["verificationId"].as_str().unwrap();
+    assert_eq!(finish(&h, &token, id).await.1["status"], "VERIFIED");
+    let raw: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1")
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // One write publishes the candidate and keeps the old main photo in the
+    // candidate's slot, even if the app never sends its gallery save.
+    assert_eq!(raw["avatarUri"], candidate.as_str());
+    assert_eq!(raw["gallery"], json!([first, avatar(owner), last]));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -814,7 +892,7 @@ async fn manual_mode_sends_every_confirmed_check_to_a_person(pool: PgPool) {
         (name == "FACE_POLICY_VERSION").then(|| "manual-v1".to_owned())
     })
     .unwrap();
-    let h = harness_with(&pool, manual, None).await;
+    let h = harness_with(&pool, manual, None, false).await;
     let alice = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &alice).await;
     let (_, body) = finish(&h, &alice, &id).await;
@@ -870,7 +948,7 @@ async fn the_no_flash_check_is_offered_but_never_auto_approved(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn imported_badges_are_legacy_until_reverified(pool: PgPool) {
-    let open = harness_with(&pool, policy(), None).await;
+    let open = harness_with(&pool, policy(), None, false).await;
     let dave = seed(&pool, &open.store, "dave", "user").await;
     sqlx::query("UPDATE profiles SET face_verified=true WHERE user_id='dave'")
         .execute(&pool)
@@ -888,6 +966,7 @@ async fn imported_badges_are_legacy_until_reverified(pool: PgPool) {
         &pool,
         policy(),
         Some(Utc::now() - chrono::Duration::days(1)),
+        false,
     )
     .await;
     let alice = seed(&pool, &h.store, "alice", "user").await;
@@ -1306,7 +1385,7 @@ async fn api_role_pool(owner: &PgPool) -> (PgPool, String) {
 #[sqlx::test(migrations = "./migrations")]
 async fn the_runtime_role_can_run_every_identity_flow(owner: PgPool) {
     let (api, role) = api_role_pool(&owner).await;
-    let h = harness_with(&api, policy(), Some(Utc::now() - chrono::Duration::days(1))).await;
+    let h = harness_with(&api, policy(), Some(Utc::now() - chrono::Duration::days(1)), false).await;
     let alice = seed(&owner, &h.store, "alice", "user").await;
     let bob = seed(&owner, &h.store, "bob", "user").await;
     let carol = seed(&owner, &h.store, "carol", "user").await;
@@ -1407,8 +1486,19 @@ async fn current_step(h: &Harness, id: &str) -> (Vec<String>, i16) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn gestures_follow_the_server_order_before_the_liveness_check(pool: PgPool) {
+async fn gesture_phase_is_off_by_default_in_production(pool: PgPool) {
     let h = harness(&pool).await;
+    let token = seed(&pool, &h.store, "alice", "user").await;
+    let (status, created) = start(&h, &token).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert!(created["gestures"].is_null());
+    assert!(created["gesturesExpiresAt"].is_null());
+    assert_eq!(finish(&h, &token, &created["verificationId"].as_str().unwrap()).await.1["status"], "VERIFIED");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn gestures_follow_the_server_order_before_the_liveness_check(pool: PgPool) {
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let (status, created) = start(&h, &token).await;
     assert_eq!(status, StatusCode::OK, "{created}");
@@ -1472,7 +1562,7 @@ async fn gestures_follow_the_server_order_before_the_liveness_check(pool: PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_stranger_a_crowd_or_a_still_photo_cannot_pass_the_gestures(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &token).await;
     let still = GestureFrame {
@@ -1553,7 +1643,7 @@ async fn a_stranger_a_crowd_or_a_still_photo_cannot_pass_the_gestures(pool: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn the_two_head_turns_must_go_opposite_ways(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &token).await;
     let mut turns = 0;
@@ -1584,7 +1674,7 @@ async fn the_two_head_turns_must_go_opposite_ways(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn gesture_frames_are_owned_bounded_images_within_the_window(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let alice = seed(&pool, &h.store, "alice", "user").await;
     let mallory = seed(&pool, &h.store, "mallory", "user").await;
     let id = start_id(&h, &alice).await;
@@ -1662,7 +1752,7 @@ async fn probe_gesture(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn probe_frames_wait_for_the_movement_but_strangers_still_cost_retries(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &token).await;
     // Continuous sampling before the person looks straight costs nothing.
@@ -1732,7 +1822,7 @@ async fn gesture_batch(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_batch_of_recent_frames_catches_a_brief_movement(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &token).await;
     let (sequence, _) = current_step(&h, &id).await;
@@ -1774,7 +1864,7 @@ async fn a_batch_of_recent_frames_catches_a_brief_movement(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_missed_frame_says_what_to_do_next(pool: PgPool) {
-    let h = harness(&pool).await;
+    let h = gesture_harness(&pool).await;
     let token = seed(&pool, &h.store, "alice", "user").await;
     let id = start_id(&h, &token).await;
     pass_until_turn(&h, &token, &id).await;

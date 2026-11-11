@@ -1,17 +1,23 @@
 //! Ports of functions/plusEntitlements.js and functions/profileVisibilityPolicy.js.
 //! Keep these in lockstep with the Node versions: they decide who may be shown.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::value::is_safe_integer;
 
 pub const PLUS_ENTITLEMENT: &str = "campusmate_plus";
-const PLUS_FEATURES: [&str; 5] = [
+const PLUS_FEATURES: [&str; 11] = [
     "noAds",
     "advancedFilters",
     "incomingLikeProfiles",
     "unlimitedRewind",
     "incognito",
+    "campusPassport",
+    "profileBoost",
+    "superLike",
+    "partyVip",
+    "readReceipts",
+    "vipBadge",
 ];
 
 fn is_admin(record: &Value) -> bool {
@@ -21,15 +27,35 @@ fn is_admin(record: &Value) -> bool {
         || record.get("isPlus") == Some(&Value::Bool(true))
 }
 
+fn revenuecat_active(record: &Value, now_ms: i64) -> bool {
+    record.get("source").and_then(Value::as_str) == Some("revenuecat")
+        && record.get("entitlementId").and_then(Value::as_str) == Some(PLUS_ENTITLEMENT)
+        && is_safe_integer(record.get("activeUntil")).is_some_and(|until| until > now_ms)
+        && is_safe_integer(record.get("verifiedAt")).is_some_and(|at| at > 0)
+}
+
+/// Plus granted manually by an admin. It lives under `adminGrant`, which RevenueCat syncs never touch.
+pub fn active_grant(record: &Value, now_ms: i64) -> Option<Value> {
+    let grant = record.get("adminGrant")?;
+    let until = is_safe_integer(grant.get("activeUntil")).filter(|until| *until > now_ms)?;
+    let granted_at = is_safe_integer(grant.get("grantedAt")).filter(|at| *at > 0)?;
+    Some(json!({"source": "admin_grant", "entitlementId": PLUS_ENTITLEMENT, "activeUntil": until, "verifiedAt": granted_at}))
+}
+
+/// The record clients should display: the RevenueCat entitlement when active, else an active admin grant.
+pub fn effective_record(record: &Value, now_ms: i64) -> Value {
+    if revenuecat_active(record, now_ms) {
+        return record.clone();
+    }
+    active_grant(record, now_ms).unwrap_or_else(|| record.clone())
+}
+
 pub fn is_plus_active(record: Option<&Value>, now_ms: i64) -> bool {
     let Some(record) = record else { return false };
     if is_admin(record) {
         return true;
     }
-    record.get("source").and_then(Value::as_str) == Some("revenuecat")
-        && record.get("entitlementId").and_then(Value::as_str) == Some(PLUS_ENTITLEMENT)
-        && is_safe_integer(record.get("activeUntil")).is_some_and(|until| until > now_ms)
-        && is_safe_integer(record.get("verifiedAt")).is_some_and(|at| at > 0)
+    revenuecat_active(record, now_ms) || active_grant(record, now_ms).is_some()
 }
 
 /// Free plan unlocks nothing; unknown features never unlock.
@@ -118,6 +144,16 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn admin_grant_is_plus_until_expiry_and_stays_separate_from_revenuecat() {
+        let grant = json!({ "adminGrant": { "activeUntil": NOW + 1, "grantedAt": 1 } });
+        assert!(is_plus_active(Some(&grant), NOW));
+        assert!(has_plan_feature(Some(&grant), "incognito", NOW));
+        let expired = json!({ "adminGrant": { "activeUntil": NOW, "grantedAt": 1 } });
+        assert!(!is_plus_active(Some(&expired), NOW));
+        let effective = effective_record(&grant, NOW);
+        assert_eq!(effective["source"], "admin_grant");
+    }
     #[test]
     fn visibility_fails_closed() {
         assert!(can_view_profile("a", "b", &base()));

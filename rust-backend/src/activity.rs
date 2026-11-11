@@ -46,6 +46,37 @@ pub fn wake_push() {
     push_signal().notify_one();
 }
 
+/// Persist a privacy-safe audit record for an authenticated application action.
+/// Payloads are intentionally excluded: chat, tokens, images and profile data
+/// must not become an audit log.
+pub async fn audit_rpc(
+    db: &sqlx::PgPool,
+    user_id: Option<&str>,
+    action: &str,
+    ok: bool,
+    error_code: Option<&str>,
+    duration_ms: u64,
+) {
+    let result = sqlx::query(
+        "INSERT INTO app_action_audit(user_id,action,success,error_code,duration_ms)
+         VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(user_id)
+    .bind(action)
+    .bind(ok)
+    .bind(error_code)
+    .bind(duration_ms.min(i64::MAX as u64) as i64)
+    .execute(db)
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            action = %action,
+            error_kind = ?error,
+            "app action audit write failed"
+        );
+    }
+}
+
 /// Resolves after the next `wake_push`, or at once if one is already pending.
 pub async fn push_woken() {
     push_signal().notified().await;

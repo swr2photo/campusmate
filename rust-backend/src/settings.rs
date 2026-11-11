@@ -250,3 +250,76 @@ pub async fn presence(
     }
     Ok(json!({"presence":out,"serverTime":now}))
 }
+
+/// Returns privacy-filtered presence for public profile cards. The caller's
+/// visibility preference and the profile owner's preference must both allow it.
+pub async fn profile_presence(
+    state: &AppState,
+    headers: &HeaderMap,
+    data: Value,
+) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    let ids: Vec<String> = data["userIds"]
+        .as_array()
+        .filter(|ids| ids.len() <= 100)
+        .ok_or_else(|| ApiError::invalid("รายการผู้ใช้ไม่ถูกต้อง"))?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|value| !value.is_empty() && value.len() <= 128)
+                .map(str::to_owned)
+                .ok_or_else(|| ApiError::invalid("รหัสผู้ใช้ไม่ถูกต้อง"))
+        })
+        .collect::<Result<_, _>>()?;
+    crate::throttle(&state.db, "profile-presence", &user.uid, 60).await?;
+    let rows = sqlx::query(
+        "SELECT a.id,
+            COALESCE((mine.settings->>'showOnlineStatus')::boolean,true)
+              AND COALESCE((theirs.settings->>'showOnlineStatus')::boolean,true)
+              AND NOT a.suspended AND a.deleted_at IS NULL
+              AND NOT EXISTS(
+                SELECT 1 FROM blocks b
+                WHERE (b.actor_id=$1 AND b.target_id=a.id)
+                   OR (b.actor_id=a.id AND b.target_id=$1)
+              ) AS visible,
+            (extract(epoch FROM activity.until)*1000)::bigint AS until_ms,
+            (extract(epoch FROM activity.last_at)*1000)::bigint AS last_ms
+         FROM accounts a
+         LEFT JOIN user_app_settings mine ON mine.user_id=$1
+         LEFT JOIN user_app_settings theirs ON theirs.user_id=a.id
+         LEFT JOIN LATERAL (
+           SELECT max(p.last_active_at) AS last_at,
+             max(p.online_until) FILTER(
+               WHERE EXISTS(
+                 SELECT 1 FROM sessions s
+                 WHERE s.user_id=p.user_id AND s.family_id=p.family_id
+                   AND s.revoked_at IS NULL AND s.used_at IS NULL AND s.expires_at>now()
+               )
+             ) AS until
+           FROM user_presence p
+           WHERE p.user_id=a.id
+         ) activity ON true
+         WHERE a.id=ANY($2)",
+    )
+    .bind(&user.uid)
+    .bind(&ids)
+    .fetch_all(&state.db)
+    .await?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut out = Map::new();
+    for row in rows {
+        let visible: bool = row.get("visible");
+        let until: Option<i64> = row.get("until_ms");
+        let last: Option<i64> = row.get("last_ms");
+        out.insert(
+            row.get("id"),
+            if visible {
+                json!({"visible":true,"isOnline":until.is_some_and(|value| value>now),
+                    "lastActiveAt":last,"expiresAt":until})
+            } else {
+                json!({"visible":false,"isOnline":null,"lastActiveAt":null,"expiresAt":null})
+            },
+        );
+    }
+    Ok(json!({"presence":out,"serverTime":now}))
+}

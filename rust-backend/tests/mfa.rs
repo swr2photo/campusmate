@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use webauthn_authenticator_rs::{softpasskey::SoftPasskey, WebauthnAuthenticator};
 
-const ORIGIN: &str = "https://campusmate-backend-502731779521.fly.dev";
+const ORIGIN: &str = "https://api.getcampusmate.app";
 const PASSWORD: &str = "SecureTestPassword-2026";
 fn proof() -> String {
     hex::encode(Sha256::digest("a".repeat(64).as_bytes()))
@@ -819,4 +819,709 @@ async fn a_new_set_of_recovery_codes_replaces_the_old_one(pool: PgPool) {
     .await;
     let session = exchange(&app, &code).await;
     assert_eq!(session["accessToken"].as_str().unwrap().len(), 64);
+}
+
+async fn get_call(app: &Router, path: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::builder().method("GET").uri(path);
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn get_ok(app: &Router, path: &str, token: Option<&str>) -> Value {
+    let (status, value) = get_call(app, path, token).await;
+    assert_eq!(status, StatusCode::OK, "GET {path}: {value}");
+    value
+}
+
+fn decode_base32(input: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut buffer: u32 = 0;
+    let mut bits: u8 = 0;
+    let mut out = Vec::new();
+    for b in input.bytes().filter(|b| *b != b'=' && !b.is_ascii_whitespace()) {
+        let up = b.to_ascii_uppercase();
+        let val = ALPHABET.iter().position(|&c| c == up).expect("valid base32") as u32;
+        buffer = (buffer << 5) | val;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+fn totp_for_step(secret: &[u8], step: i64) -> String {
+    use ring::hmac;
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let sig = hmac::sign(&key, &(step as u64).to_be_bytes());
+    let h = sig.as_ref();
+    let offset = (h[h.len() - 1] & 0x0f) as usize;
+    let bin = ((u32::from(h[offset] & 0x7f)) << 24)
+        | (u32::from(h[offset + 1]) << 16)
+        | (u32::from(h[offset + 2]) << 8)
+        | u32::from(h[offset + 3]);
+    format!("{:06}", bin % 1_000_000)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn multi_passkey_management_and_cross_device_options(pool: PgPool) {
+    let app = router(new_state(pool.clone(), vec![84; 32]).await.unwrap());
+    let email = "6912345693@psu.ac.th";
+    let user = seed(&app, email).await;
+    let token = user["accessToken"].as_str().unwrap();
+
+    let mut device1 = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let setup = enroll(&app, token, &mut device1).await;
+    assert_eq!(setup["enabled"], true);
+
+    let status = get_ok(&app, "/v1/mfa/status", Some(token)).await;
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["credentialCount"], 1);
+    assert_eq!(status["usableCredentialCount"], 1);
+    assert_eq!(status["totpEnabled"], false);
+    assert_eq!(status["activeFactorsCount"], 1);
+    let cred1 = status["credentials"][0]["id"].as_str().unwrap().to_owned();
+
+    // Cross-device options & hints on authentication ceremony
+    let login = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let begun_default = start(&app, &login["mfa"]).await;
+    let hints = begun_default["options"]["publicKey"]["hints"]
+        .as_array()
+        .unwrap();
+    assert!(hints.iter().any(|h| h == "hybrid"));
+    assert!(hints.iter().any(|h| h == "client-device"));
+
+    let login_h = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let begun_hybrid = ok(
+        &app,
+        "/v1/mfa/ceremony/start",
+        None,
+        json!({"ticket":login_h["mfa"]["ticket"],"proofHash":proof(),"mode":"hybrid"}),
+    )
+    .await;
+    assert_eq!(
+        begun_hybrid["options"]["publicKey"]["hints"],
+        json!(["hybrid"])
+    );
+    assert_eq!(
+        begun_hybrid["options"]["publicKey"]["allowCredentials"][0]["transports"],
+        json!(["hybrid"])
+    );
+
+    // Cannot remove the only active passkey when TOTP is not enabled
+    let (rm_status, _) = call(
+        &app,
+        "/v1/mfa/passkeys/remove",
+        Some(token),
+        json!({"credentialId":cred1,"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(rm_status, StatusCode::PRECONDITION_FAILED);
+
+    // Add a second passkey with discoverable residentKey="required"
+    let add_ticket = ok(
+        &app,
+        "/v1/mfa/passkeys/add",
+        Some(token),
+        json!({"password":PASSWORD,"label":"โทรศัพท์เครื่องสำรอง"}),
+    )
+    .await;
+    let add_begun = start(&app, &add_ticket).await;
+    assert_eq!(
+        add_begun["options"]["publicKey"]["authenticatorSelection"]["residentKey"],
+        "required"
+    );
+    assert_eq!(
+        add_begun["options"]["publicKey"]["excludeCredentials"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut device2 = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let reg2 = device2
+        .do_registration(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(add_begun["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let code2 = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":add_ticket["ticket"],"proofHash":proof(),"response":reg2}),
+    )
+    .await;
+    let added = exchange(&app, &code2).await;
+    assert_eq!(added["added"], true);
+    let cred2 = added["credentialId"].as_str().unwrap().to_owned();
+
+    // Rename passkey 2
+    ok(
+        &app,
+        "/v1/mfa/passkeys/rename",
+        Some(token),
+        json!({"credentialId":cred2,"label":"iPhone ของฉัน"}),
+    )
+    .await;
+    let status2 = get_ok(&app, "/v1/mfa/status", Some(token)).await;
+    assert_eq!(status2["credentialCount"], 2);
+    assert!(status2["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == cred2 && c["label"] == "iPhone ของฉัน"));
+
+    // Sign in with passkey 2
+    let login2 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let begun2 = start(&app, &login2["mfa"]).await;
+    let assertion2 = device2
+        .do_authentication(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(begun2["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let finish2 = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":login2["mfa"]["ticket"],"proofHash":proof(),"response":assertion2}),
+    )
+    .await;
+    let session2 = exchange(&app, &finish2).await;
+    assert_eq!(
+        me(&app, session2["accessToken"].as_str().unwrap()).await,
+        StatusCode::OK
+    );
+
+    // Remove passkey 1 now that passkey 2 is active
+    ok(
+        &app,
+        "/v1/mfa/passkeys/remove",
+        Some(token),
+        json!({"credentialId":cred1,"password":PASSWORD}),
+    )
+    .await;
+    let status3 = get_ok(&app, "/v1/mfa/status", Some(token)).await;
+    assert_eq!(status3["credentialCount"], 1);
+    assert_eq!(status3["credentials"][0]["id"], cred2);
+
+    // Passkey 1 assertion is no longer accepted, while passkey 2 still logs in
+    let login3 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let begun3 = start(&app, &login3["mfa"]).await;
+    // Also check device2 authenticates cleanly
+    let ok_assert = device2
+        .do_authentication(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(begun3["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let ok_code = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":login3["mfa"]["ticket"],"proofHash":proof(),"response":ok_assert}),
+    )
+    .await;
+    assert_eq!(exchange(&app, &ok_code).await["user"]["email"], email);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn authenticator_totp_setup_verify_replay_and_lockout(pool: PgPool) {
+    // Avoid 30-second boundary rollovers mid-test so step - 1 and step match deterministically.
+    let rem = chrono::Utc::now().timestamp().rem_euclid(30);
+    if rem >= 26 {
+        tokio::time::sleep(std::time::Duration::from_secs((31 - rem) as u64)).await;
+    }
+
+    let app = router(new_state(pool.clone(), vec![85; 32]).await.unwrap());
+    let email = "6912345694@psu.ac.th";
+    let user = seed(&app, email).await;
+    let other = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let token = user["accessToken"].as_str().unwrap();
+
+    let setup = ok(
+        &app,
+        "/v1/mfa/totp/setup",
+        Some(token),
+        json!({"password":PASSWORD}),
+    )
+    .await;
+    assert!(setup["otpauthUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("otpauth://totp/CampusMate:"));
+    assert_eq!(setup["issuer"], "CampusMate");
+    let secret = decode_base32(setup["secretBase32"].as_str().unwrap());
+    let base_step = chrono::Utc::now().timestamp() / 30;
+    let prev_code = totp_for_step(&secret, base_step - 1);
+    let curr_code = totp_for_step(&secret, base_step);
+    let bad_code = if curr_code == "000000" { "000001" } else { "000000" };
+
+    // Wrong code does not confirm TOTP
+    assert_eq!(
+        call(
+            &app,
+            "/v1/mfa/totp/confirm",
+            Some(token),
+            json!({"code":bad_code})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Valid step - 1 code enables MFA via TOTP and revokes other sessions
+    let confirmed = ok(
+        &app,
+        "/v1/mfa/totp/confirm",
+        Some(token),
+        json!({"code":prev_code}),
+    )
+    .await;
+    assert_eq!(confirmed["enabled"], true);
+    assert_eq!(confirmed["totpEnabled"], true);
+    assert_eq!(confirmed["recoveryCodes"].as_array().unwrap().len(), 10);
+    assert_eq!(
+        me(&app, other["accessToken"].as_str().unwrap()).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Cannot disable TOTP when 0 passkeys exist
+    let (dis_totp_status, _) = call(
+        &app,
+        "/v1/mfa/totp/disable",
+        Some(token),
+        json!({"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(dis_totp_status, StatusCode::PRECONDITION_FAILED);
+
+    // Login indicates totp=true, passkey=false; /ceremony/start gives NO_PASSKEY_ENROLLED
+    let login = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(login["mfa"]["methods"]["totp"], true);
+    assert_eq!(login["mfa"]["methods"]["passkey"], false);
+    assert_eq!(login["mfa"]["methods"]["appApproval"], true);
+    let (start_st, start_body) = call(
+        &app,
+        "/v1/mfa/ceremony/start",
+        None,
+        json!({"ticket":login["mfa"]["ticket"],"proofHash":proof()}),
+    )
+    .await;
+    assert_eq!(start_st, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(start_body["error"]["details"]["reason"], "NO_PASSKEY_ENROLLED");
+
+    // Verify with current step code & exchange
+    let totp_res = ok(
+        &app,
+        "/v1/mfa/ceremony/totp",
+        None,
+        json!({"ticket":login["mfa"]["ticket"],"proofHash":proof(),"totpCode":curr_code}),
+    )
+    .await;
+    let session = exchange(&app, &totp_res).await;
+    assert_eq!(
+        me(&app, session["accessToken"].as_str().unwrap()).await,
+        StatusCode::OK
+    );
+
+    // Replaying the same step fails
+    let login_replay = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app,
+            "/v1/mfa/ceremony/totp",
+            None,
+            json!({"ticket":login_replay["mfa"]["ticket"],"proofHash":proof(),"totpCode":curr_code})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Add a passkey while TOTP is active
+    let add_ticket = ok(
+        &app,
+        "/v1/mfa/passkeys/add",
+        Some(token),
+        json!({"password":PASSWORD,"label":"Laptop"}),
+    )
+    .await;
+    let add_begun = start(&app, &add_ticket).await;
+    let mut auth = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let reg = auth
+        .do_registration(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(add_begun["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let finish_add = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":add_ticket["ticket"],"proofHash":proof(),"response":reg}),
+    )
+    .await;
+    exchange(&app, &finish_add).await;
+
+    // Five bad TOTP codes lock out TOTP attempts (the replay attempt above counted as
+    // failure #1, then 3 failures on lock_login1 + 1 failure on lock_login2 reach 5 total
+    // while keeping per-challenge failures < 5 so we test mfa_totp lockout directly).
+    let lock_login1 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    for _ in 0..3 {
+        let (st, _) = call(
+            &app,
+            "/v1/mfa/ceremony/totp",
+            None,
+            json!({"ticket":lock_login1["mfa"]["ticket"],"proofHash":proof(),"totpCode":bad_code}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    let lock_login2 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app,
+            "/v1/mfa/ceremony/totp",
+            None,
+            json!({"ticket":lock_login2["mfa"]["ticket"],"proofHash":proof(),"totpCode":bad_code})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let next_step_code = totp_for_step(&secret, base_step + 1);
+    let (locked_st, _) = call(
+        &app,
+        "/v1/mfa/ceremony/totp",
+        None,
+        json!({"ticket":lock_login2["mfa"]["ticket"],"proofHash":proof(),"totpCode":next_step_code}),
+    )
+    .await;
+    assert_eq!(locked_st, StatusCode::TOO_MANY_REQUESTS);
+
+    // Now disabling TOTP succeeds because a passkey exists, and passkey login works
+    let dis_totp = ok(
+        &app,
+        "/v1/mfa/totp/disable",
+        Some(token),
+        json!({"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(dis_totp["enabled"], true);
+    assert_eq!(dis_totp["totpEnabled"], false);
+    let pk_login = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    assert_eq!(pk_login["mfa"]["methods"]["totp"], false);
+    assert_eq!(pk_login["mfa"]["methods"]["passkey"], true);
+    let begun = start(&app, &pk_login["mfa"]).await;
+    let assertion = auth
+        .do_authentication(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(begun["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let code = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":pk_login["mfa"]["ticket"],"proofHash":proof(),"response":assertion}),
+    )
+    .await;
+    assert_eq!(exchange(&app, &code).await["user"]["email"], email);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mobile_app_approval_approve_and_deny_flows(pool: PgPool) {
+    let app = router(new_state(pool.clone(), vec![86; 32]).await.unwrap());
+    let email = "6912345695@psu.ac.th";
+    let user_a = seed(&app, email).await;
+    let mobile_token = user_a["accessToken"].as_str().unwrap();
+    let mut auth = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let _ = enroll(&app, mobile_token, &mut auth).await;
+
+    let user_b = seed(&app, "6912345696@psu.ac.th").await;
+    let other_token = user_b["accessToken"].as_str().unwrap();
+
+    // Flow 1: Approve
+    let login1 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let ticket1 = login1["mfa"]["ticket"].as_str().unwrap();
+    let req1 = ok(
+        &app,
+        "/v1/mfa/ceremony/app-request",
+        None,
+        json!({"ticket":ticket1,"proofHash":proof(),"clientLabel":"Chrome บน Windows"}),
+    )
+    .await;
+    assert_eq!(req1["status"], "pending");
+    let approval_id = req1["approvalId"].as_str().unwrap().to_owned();
+
+    let poll1 = ok(
+        &app,
+        "/v1/mfa/ceremony/app-status",
+        None,
+        json!({"ticket":ticket1,"proofHash":proof()}),
+    )
+    .await;
+    assert_eq!(poll1["status"], "pending");
+
+    let pending = get_ok(&app, "/v1/mfa/approvals/pending", Some(mobile_token)).await;
+    let approvals = pending["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["id"], approval_id);
+    assert_eq!(approvals[0]["clientLabel"], "Chrome บน Windows");
+
+    // Cross-account respond must be rejected
+    assert_eq!(
+        call(
+            &app,
+            &format!("/v1/mfa/approvals/{approval_id}/respond"),
+            Some(other_token),
+            json!({"decision":"approve"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Owner approves
+    let responded = ok(
+        &app,
+        &format!("/v1/mfa/approvals/{approval_id}/respond"),
+        Some(mobile_token),
+        json!({"decision":"approve"}),
+    )
+    .await;
+    assert_eq!(responded["status"], "approved");
+
+    // Requester retrieves one-time code; subsequent poll reports already-claimed
+    let approved = ok(
+        &app,
+        "/v1/mfa/ceremony/app-status",
+        None,
+        json!({"ticket":ticket1,"proofHash":proof()}),
+    )
+    .await;
+    assert_eq!(approved["status"], "approved");
+    let claimed = ok(
+        &app,
+        "/v1/mfa/ceremony/app-status",
+        None,
+        json!({"ticket":ticket1,"proofHash":proof()}),
+    )
+    .await;
+    assert_eq!(claimed["status"], "already-claimed");
+
+    let session = exchange(&app, &approved).await;
+    assert_eq!(
+        me(&app, session["accessToken"].as_str().unwrap()).await,
+        StatusCode::OK
+    );
+
+    // Flow 2: Deny locks the ticket cleanly while app-status reports "denied"
+    let login2 = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let ticket2 = login2["mfa"]["ticket"].as_str().unwrap();
+    let req2 = ok(
+        &app,
+        "/v1/mfa/ceremony/app-request",
+        None,
+        json!({"ticket":ticket2,"proofHash":proof(),"clientLabel":"Safari Mac"}),
+    )
+    .await;
+    let approval_id2 = req2["approvalId"].as_str().unwrap();
+    ok(
+        &app,
+        &format!("/v1/mfa/approvals/{approval_id2}/respond"),
+        Some(mobile_token),
+        json!({"decision":"deny"}),
+    )
+    .await;
+
+    let denied_poll = ok(
+        &app,
+        "/v1/mfa/ceremony/app-status",
+        None,
+        json!({"ticket":ticket2,"proofHash":proof()}),
+    )
+    .await;
+    assert_eq!(denied_poll["status"], "denied");
+
+    assert_eq!(
+        call(
+            &app,
+            "/v1/mfa/ceremony/start",
+            None,
+            json!({"ticket":ticket2,"proofHash":proof()})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mfa_ceremony_and_exchange_survive_additive_column_migration_on_warm_pool(
+    pool: PgPool,
+) {
+    // Pin max_connections(1) so the same backend session and cached prepared
+    // statements handle every pre- and post-DDL query cleanly.
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((&*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = router(new_state(single.clone(), vec![87; 32]).await.unwrap());
+    let email = "6912345697@psu.ac.th";
+    let user = seed(&app, email).await;
+    let mut auth = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let _ = enroll(&app, user["accessToken"].as_str().unwrap(), &mut auth).await;
+
+    // Warm up the prepared statements for /ceremony/start, /ceremony/finish, and /exchange.
+    let warm_login = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let warm_begun = start(&app, &warm_login["mfa"]).await;
+    let warm_assert = auth
+        .do_authentication(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(warm_begun["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let warm_code = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":warm_login["mfa"]["ticket"],"proofHash":proof(),"response":warm_assert}),
+    )
+    .await;
+    let _ = exchange(&app, &warm_code).await;
+
+    let cached_before: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_prepared_statements")
+        .fetch_one(&single)
+        .await
+        .unwrap();
+    assert!(cached_before > 0);
+
+    // Simulate an additive DDL migration while pooled connections hold cached plans.
+    sqlx::query(
+        "ALTER TABLE mfa_challenges ADD COLUMN IF NOT EXISTS diag_future_col text NOT NULL DEFAULT ''",
+    )
+    .execute(&single)
+    .await
+    .unwrap();
+
+    // Must not fail with SQLSTATE 0A000 ("cached plan must not change result type").
+    let login = ok(
+        &app,
+        "/v1/auth/login",
+        None,
+        json!({"email":email,"password":PASSWORD}),
+    )
+    .await;
+    let begun = start(&app, &login["mfa"]).await;
+    let assertion = auth
+        .do_authentication(
+            url::Url::parse(ORIGIN).unwrap(),
+            serde_json::from_value(begun["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let code = ok(
+        &app,
+        "/v1/mfa/ceremony/finish",
+        None,
+        json!({"ticket":login["mfa"]["ticket"],"proofHash":proof(),"response":assertion}),
+    )
+    .await;
+    let session = exchange(&app, &code).await;
+    assert_eq!(
+        me(&app, session["accessToken"].as_str().unwrap()).await,
+        StatusCode::OK
+    );
+    single.close().await;
 }

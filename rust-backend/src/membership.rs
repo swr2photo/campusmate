@@ -13,18 +13,25 @@ use serde_json::{json, Value};
 
 use crate::{auth, error::ApiError, events, policy, AppState};
 
-const FEATURES: [&str; 5] = [
+const FEATURES: [&str; 11] = [
     "noAds",
     "advancedFilters",
     "incomingLikeProfiles",
     "unlimitedRewind",
     "incognito",
+    "campusPassport",
+    "profileBoost",
+    "superLike",
+    "partyVip",
+    "readReceipts",
+    "vipBadge",
 ];
 
 pub fn membership_state(record: Option<&Value>, now_ms: i64) -> Value {
     let plus = policy::is_plus_active(record, now_ms);
     let empty = Value::Null;
-    let record = record.unwrap_or(&empty);
+    let effective = record.map(|r| policy::effective_record(r, now_ms));
+    let record = effective.as_ref().unwrap_or(&empty);
     let features: serde_json::Map<String, Value> = FEATURES
         .iter()
         .map(|f| ((*f).to_owned(), json!(plus)))
@@ -307,7 +314,9 @@ pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Resul
             .bind(&user.uid)
             .fetch_optional(&state.db)
             .await?;
-    let mut result = membership_state(record.as_ref(), Utc::now().timestamp_millis());
+    let now = Utc::now().timestamp_millis();
+    let record = record.map(|r| policy::effective_record(&r, now));
+    let mut result = membership_state(record.as_ref(), now);
     // The verified record (same fields the app read from entitlements/{uid}).
     let mut public = serde_json::Map::new();
     if let Some(record) = record.as_ref().and_then(Value::as_object) {

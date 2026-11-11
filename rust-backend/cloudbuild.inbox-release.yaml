@@ -4,12 +4,26 @@
 # the temporary binding used for the 2026-10-23 run was removed after upload.
 serviceAccount: projects/campusmate-7f1ab/serviceAccounts/campusmate-rust-schema-ci@campusmate-7f1ab.iam.gserviceaccount.com
 steps:
+  - name: 'gcr.io/cloud-builders/gsutil'
+    id: restore-cache
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        if gsutil -q stat gs://${PROJECT_ID}_cloudbuild/rust-cache/cache.tar.gz; then
+          echo "Restoring Rust cache..."
+          gsutil cp gs://${PROJECT_ID}_cloudbuild/rust-cache/cache.tar.gz /workspace/cache.tar.gz
+          tar -xzf /workspace/cache.tar.gz -C /workspace/ || rm -f /workspace/cache.tar.gz
+        else
+          echo "No cache found, building from scratch."
+        fi
   - name: gcr.io/cloud-builders/docker
     args: ['run', '-d', '--name', 'postgres', '--network', 'cloudbuild', '-e', 'POSTGRES_USER=integration', '-e', 'POSTGRES_PASSWORD=disposable-ci-only', '-e', 'POSTGRES_DB=campusmate_test', 'postgres:18-bookworm']
   - name: rust:1.99-bookworm
     id: verify-and-build
     entrypoint: bash
     env:
+      - 'CARGO_HOME=/workspace/.cargo'
       - DATABASE_URL=postgres://integration:disposable-ci-only@postgres:5432/campusmate_test?sslmode=disable
       - CARGO_PROFILE_RELEASE_LTO=false
       - CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
@@ -31,7 +45,7 @@ steps:
     id: migrate-existing-api-database
     entrypoint: bash
     secretEnv: ['DATABASE_DIRECT_URL', 'NEON_API_DATABASE_URL']
-    env: ['APP_ENV=production', 'RUST_LOG=error', 'DB_POOL_MODE=transaction', 'DB_MAX_CONNECTIONS=2', 'DB_MIN_CONNECTIONS=0']
+    env: ['APP_ENV=production', 'RUST_LOG=error', 'DB_POOL_MODE=transaction', 'DB_MAX_CONNECTIONS=2', 'DB_MIN_CONNECTIONS=0', 'CARGO_HOME=/workspace/.cargo']
     args:
       - -c
       - |
@@ -45,6 +59,16 @@ steps:
         printf 'INBOX_SCHEMA_AND_RUNTIME_OK\n'
   - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     args: ['gcloud', 'storage', 'cp', '/workspace/inbox-release.tgz', 'gs://campusmate-7f1ab_cloudbuild/inbox-release/$BUILD_ID/inbox-release.tgz']
+  - name: 'gcr.io/cloud-builders/gsutil'
+    id: save-cache
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        echo "Saving Rust cache..."
+        mkdir -p /workspace/.cargo /workspace/target
+        tar -czf /workspace/cache.tar.gz -C /workspace .cargo target
+        gsutil cp /workspace/cache.tar.gz gs://${PROJECT_ID}_cloudbuild/rust-cache/cache.tar.gz
 availableSecrets:
   secretManager:
     - versionName: projects/campusmate-7f1ab/secrets/CAMPUSMATE_NEON_SCHEMA_CHECK_OWNER/versions/1
@@ -52,6 +76,6 @@ availableSecrets:
     - versionName: projects/campusmate-7f1ab/secrets/CAMPUSMATE_NEON_SCHEMA_CHECK_API/versions/1
       env: NEON_API_DATABASE_URL
 options:
-  machineType: E2_HIGHCPU_32
   logging: CLOUD_LOGGING_ONLY
+  # machineType: E2_HIGHCPU_8
 timeout: 2400s

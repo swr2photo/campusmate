@@ -5,7 +5,7 @@ use axum::{
     routing::post,
     Router,
 };
-use campusmate_backend::{matching, new_state};
+use campusmate_backend::{matching, new_state, router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -583,5 +583,127 @@ async fn matching_requires_current_restrictions_verification_and_incognito_permi
         .await
         .0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn method_call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unblock_after_block_allows_rediscovery_and_rematch_reopens_room(pool: PgPool) {
+    let alice = seed(&pool, "alice").await;
+    let bob = seed(&pool, "bob").await;
+    let app = router(new_state(pool.clone(), vec![94; 32]).await.unwrap());
+    let (status, _) = method_call(
+        &app,
+        "POST",
+        "/v1/matching/actions",
+        &alice,
+        action("bob", "like", Uuid::new_v4()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, matched) = method_call(
+        &app,
+        "POST",
+        "/v1/matching/actions",
+        &bob,
+        action("alice", "like", Uuid::new_v4()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let room = matched["conversationId"].as_str().unwrap().to_owned();
+    let (status, _) = method_call(
+        &app,
+        "POST",
+        "/v1/rpc/blockUser",
+        &alice,
+        json!({"targetUserId":"bob"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM conversations WHERE id='{room}' AND active=false")
+        )
+        .await,
+        1
+    );
+    let (status, _) = method_call(
+        &app,
+        "POST",
+        "/v1/rpc/unblockUser",
+        &alice,
+        json!({"targetUserId":"bob"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count(&pool, "SELECT count(*) FROM blocks").await, 0);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM decisions WHERE status='removed'"
+        )
+        .await,
+        0
+    );
+    let (status, discovered) = method_call(&app, "POST", "/v1/discover", &alice, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        discovered["profiles"].to_string().contains("bob"),
+        "unblocked peer should be discoverable again"
+    );
+    let (status, _) = method_call(
+        &app,
+        "POST",
+        "/v1/matching/actions",
+        &alice,
+        action("bob", "like", Uuid::new_v4()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, rematched) = method_call(
+        &app,
+        "POST",
+        "/v1/matching/actions",
+        &bob,
+        action("alice", "like", Uuid::new_v4()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rematched["conversationId"], room);
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM conversations WHERE id='{room}' AND active=true")
+        )
+        .await,
+        1
     );
 }

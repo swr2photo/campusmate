@@ -129,13 +129,26 @@ function PeerAvatarImage({
 
 export function ChatTab({
   userId,
+  activeRoomId: controlledRoomId,
+  onActiveRoomChange,
   onBadgesRefresh,
 }: {
   userId: string;
+  /** Controlled selection: on desktop the app sidebar picks the room. */
+  activeRoomId?: string | null;
+  onActiveRoomChange?: (roomId: string | null) => void;
   onBadgesRefresh?: () => void;
 }) {
   const [rooms, setRooms] = useState<Conversation[] | null>(null);
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [localRoomId, setLocalRoomId] = useState<string | null>(null);
+  const activeRoomId = controlledRoomId !== undefined ? controlledRoomId : localRoomId;
+  const setActiveRoomId = useCallback(
+    (roomId: string | null) => {
+      if (onActiveRoomChange) onActiveRoomChange(roomId);
+      else setLocalRoomId(roomId);
+    },
+    [onActiveRoomChange],
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -176,6 +189,24 @@ export function ChatTab({
     () => rooms?.find((r) => r.id === activeRoomId) ?? null,
     [rooms, activeRoomId],
   );
+
+  // A room picked from the sidebar may be newer than our list (e.g. a fresh match).
+  useEffect(() => {
+    if (activeRoomId && rooms && !rooms.some((r) => r.id === activeRoomId)) void loadRooms(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRoomId]);
+
+  // Opening a room from outside clears its unread badge locally too.
+  useEffect(() => {
+    if (!activeRoomId) return;
+    setRooms((current) =>
+      current?.map((r) =>
+        r.id === activeRoomId && r.unreadCounts?.[userId]
+          ? { ...r, unreadCounts: { ...r.unreadCounts, [userId]: 0 } }
+          : r,
+      ) ?? null,
+    );
+  }, [activeRoomId, userId]);
 
   const { newMatches, activeChats } = useMemo(() => {
     if (!rooms) return { newMatches: [], activeChats: [] };
@@ -222,13 +253,11 @@ export function ChatTab({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col min-[900px]:h-[calc(100dvh-64px)] min-[900px]:flex-row min-[900px]:overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col md:h-dvh md:flex-row md:overflow-hidden">
       {/* Left Pane: New Matches & Conversation List */}
       <aside
         aria-label="รายการแชต"
-        className={`flex min-h-0 flex-col bg-background min-[900px]:w-[300px] lg:w-[330px] xl:w-[360px] shrink-0 min-[900px]:border-r min-[900px]:border-border min-[900px]:bg-card/45 ${
-          activeRoom ? 'hidden min-[900px]:flex' : 'flex flex-1'
-        }`}
+        className={`min-h-0 shrink-0 flex-col bg-background md:hidden ${activeRoom ? 'hidden' : 'flex flex-1'}`}
       >
         {/* Search Header */}
         <div className="flex items-center gap-2 border-b border-border bg-card/60 p-3.5">
@@ -432,8 +461,8 @@ export function ChatTab({
         aria-label="พื้นที่สนทนา"
         className={
           activeRoom
-            ? 'fixed inset-0 z-40 flex min-h-0 min-w-0 flex-1 flex-col bg-background min-[900px]:static min-[900px]:z-auto'
-            : 'hidden min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-background/40 p-8 text-center min-[900px]:flex'
+            ? 'fixed inset-0 z-40 flex min-h-0 min-w-0 flex-1 flex-col bg-background md:static md:z-auto'
+            : 'hidden min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-background/40 p-8 text-center md:flex'
         }
       >
         {activeRoom ? (
@@ -712,7 +741,7 @@ function ChatRoom({
             <button
               type="button"
               onClick={onBack}
-              className="grid size-9 shrink-0 place-items-center rounded-full text-foreground hover:bg-muted active:scale-95 min-[900px]:hidden"
+              className="grid size-9 shrink-0 place-items-center rounded-full text-foreground hover:bg-muted active:scale-95 md:hidden"
               aria-label="กลับ"
             >
               <ChevronLeft size={22} />

@@ -262,7 +262,28 @@ export async function handleBackgroundNotificationTask({ data, error } = {}) {
     return;
   }
 
-  if (type !== 'message') return;
+  if (type === 'peer_key_request') {
+    const results = Notifications?.BackgroundNotificationResult;
+    if (notificationData.conversationId && notificationData.targetUserId && notificationData.newDeviceId) {
+      try {
+        const { handlePeerKeyRecoveryRequest } = require('./chatEncryptionService');
+        const recovered = await handlePeerKeyRecoveryRequest({
+          conversationId: notificationData.conversationId,
+          targetUserId: notificationData.targetUserId,
+          newDeviceId: notificationData.newDeviceId,
+        });
+        return recovered ? results?.NewData : results?.NoData;
+      } catch (e) {
+        console.warn('[NotificationService] Failed to handle peer_key_request:', e);
+        return results?.Failed;
+      }
+    }
+    return results?.NoData;
+  }
+
+  // Visible iOS notifications are handled by the OS. This path renders the
+  // Android MessagingStyle fallback only.
+  if (type !== 'message' || Platform.OS !== 'android') return;
   if (notificationData.notificationTitle || notificationData.notificationBody) {
     return;
   }
@@ -292,7 +313,7 @@ export async function handleBackgroundNotificationTask({ data, error } = {}) {
 }
 
 function registerBackgroundNotificationTask() {
-  if (Platform.OS !== 'android' || !Notifications || !notifyKitModule?.notifee) return;
+  if (!Notifications || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
 
   const TaskManager = getTaskManager();
   if (!TaskManager) return;
@@ -317,6 +338,9 @@ if (Notifications) {
       const data = notification?.request?.content?.data || {};
       const conversationId = data.conversationId;
       const type = String(data.type || '');
+      if (type === 'peer_key_request') {
+        return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false };
+      }
       if (Constants.expoConfig?.extra?.secureDiscoveryEnabled === true && isLegacyLikeIdentity(data)) {
         void clearPrivateLikeNotifications();
         return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false };

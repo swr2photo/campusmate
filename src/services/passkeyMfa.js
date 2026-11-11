@@ -6,14 +6,16 @@ const random = () => Array.from(Crypto.getRandomBytes(32), byte => byte.toString
 
 // The browser receives a limited ceremony ticket. Session/refresh credentials
 // are returned only by exchange to the initiating app, after PKCE verification.
-export async function performPasskeyMfa(challenge, request, { origin, isCurrent = () => true } = {}) {
+export async function performPasskeyMfa(challenge, request, { origin, mode, isCurrent = () => true } = {}) {
   const url = new URL(challenge?.url);
   if (!origin || url.protocol !== 'https:' || url.origin !== origin || url.pathname !== '/v1/mfa/page' || url.search || url.hash || url.username || url.password
-    || !HEX.test(challenge?.ticket || '') || !['login', 'enroll', 'disable'].includes(challenge.kind)) throw new Error('คำขอยืนยันสองชั้นไม่ถูกต้อง');
+    || !HEX.test(challenge?.ticket || '') || !['login', 'enroll', 'add_passkey', 'disable'].includes(challenge.kind)) throw new Error('คำขอยืนยันสองชั้นไม่ถูกต้อง');
   const verifier = random(), state = random();
   const proof = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier);
   if (!isCurrent()) throw Object.assign(new Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });
-  url.hash = new URLSearchParams({ ticket: challenge.ticket, proof, state, kind: challenge.kind }).toString();
+  const hashParams = { ticket: challenge.ticket, proof, state, kind: challenge.kind };
+  if (mode === 'hybrid') hashParams.mode = 'hybrid';
+  url.hash = new URLSearchParams(hashParams).toString();
   const result = await WebBrowser.openAuthSessionAsync(url.toString(), 'campusmate://mfa-callback');
   if (!isCurrent()) throw Object.assign(new Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });
   if (result.type !== 'success') throw Object.assign(new Error('ยกเลิกการยืนยันสองชั้นแล้ว'), { code: 'auth/cancelled' });

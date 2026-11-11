@@ -36,18 +36,23 @@ export function useProfileImagePrefetch(profiles, limit = 3) {
   const identity = JSON.stringify(urls);
   useEffect(() => {
     let active = true;
-    // Only a small lookahead, two requests at a time. Stop scheduling when the
-    // deck changes so old cards cannot starve the current image on slow links.
-    const queue = JSON.parse(identity);
-    async function warm() {
-      while (active && queue.length) {
-        const url = queue.shift();
-        try { await prefetchRemoteImage(url); } catch { /* The visible image retries. */ }
+    let timer = null;
+    // Defer prefetching slightly so cold start and navigator transitions settle first
+    timer = setTimeout(() => {
+      if (!active) return;
+      const queue = JSON.parse(identity);
+      async function warm() {
+        while (active && queue.length) {
+          const url = queue.shift();
+          try { await prefetchRemoteImage(url); } catch { /* The visible image retries. */ }
+        }
       }
-    }
-    void warm();
-    void warm();
-    return () => { active = false; };
+      void warm();
+    }, 1200);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
   }, [identity]);
 }
 

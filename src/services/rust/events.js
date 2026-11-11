@@ -68,8 +68,9 @@ function handleBlock(block) {
 
 function startPolling() {
   if (pollTimer) return;
-  // Without a stream (503, proxies that buffer), refetch on a slow cadence.
-  pollTimer = setInterval(() => { if (appState === 'active') emit('*', null); }, 15000);
+  // Without a stream (503, proxies that buffer), refetch on a calm cadence (60s)
+  // to avoid concurrent RPC storms and JS thread saturation.
+  pollTimer = setInterval(() => { if (appState === 'active') emit('*', null); }, 60000);
 }
 
 function stopPolling() {

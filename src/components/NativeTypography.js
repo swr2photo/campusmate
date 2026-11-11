@@ -9,5 +9,5 @@ export function Text({ modifiers = [], ...props }) {
 }
 export function Button({ modifiers = [], ...props }) {
   const defaultFont = modifiers.some((modifier) => modifier?.$type === 'font') ? [] : [font({ weight: 'semibold' })];
-  return <SwiftButton {...props} modifiers={[...defaultFont, ...modifiers, frame({ minHeight: 44, minWidth: 44 })]} />;
+  return <SwiftButton {...props} modifiers={[...defaultFont, ...modifiers, frame({ minWidth: 44 }), frame({ minHeight: 44 })]} />;
 }

@@ -1,21 +1,16 @@
 import { Pressable } from '../components/NativePressable';
 import Text from '../components/AppText';
 import { retainLoadingConversations } from '../utils/conversationOrder';
+import { isRoomClosed } from '../utils/matchState';
+import { mergeMessageEdit, optimisticMessageEdit, settleMessageEdit } from '../utils/messageEditState';
 import { mergePendingOwnProfile, subscribeToOwnProfileUpdates } from '../services/ownProfileSync';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import NetInfo from '@react-native-community/netinfo';
 import { ActivityIndicator, AppState, Image, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-
-const runAfterInteractionsHelper = (callback) => {
-  if (typeof requestIdleCallback === 'function') {
-    const handle = requestIdleCallback(callback);
-    return { cancel: () => cancelIdleCallback(handle) };
-  }
-  const timer = setTimeout(callback, 80);
-  return { cancel: () => clearTimeout(timer) };
-};
+import Constants from 'expo-constants';
+import { scheduleDeferredTask } from '../utils/scheduleDeferredTask';
 import { useAuth } from './AuthContext';
 import { useMembership } from './MembershipContext';
 import { FEATURE_ADVANCED_FILTERS, FEATURE_INCOMING_LIKE_PROFILES, keepPaidMatchingPreferences } from '../data/plans';
@@ -23,7 +18,7 @@ import { clearPrivateImageCaches } from '../components/CachedImage';
 import { allowedMatchingPreferences, recordSecureDiscoveryAction, refreshSecureDiscovery, respondToSecureLike, rewindSecureDiscoveryAction,
   secureDiscoveryCall, secureDiscoveryConfigured, subscribeSecureProfile, toServerDiscoveryFilters } from '../services/secureDiscoveryService';
 import { isCampusEmail, isLikelyNewFirebaseUser } from '../utils/campusEmail';
-import { sameProfilePhoto } from '../utils/profilePhoto';
+import { canBypassPhotoVerification, isPrivilegedProfile, sameProfilePhoto } from '../utils/profilePhoto';
 import { getCurrentUserIdToken, signOutUser } from '../services/authService';
 import { callFunction } from '../services/callableClient';
 import { RUST_BACKEND } from '../services/rust/backend';
@@ -98,8 +93,18 @@ import { writeQueuedGroupMessage } from '../services/partyService';
 
 const PLACE_CATEGORY_IDS = new Set(PLACE_CATEGORIES.map((category) => category.id));
 
+function isUnauthenticatedError(error) {
+  if (!error) return false;
+  const code = String(error?.code || '');
+  if (code === 'unauthenticated' || code === 'functions/unauthenticated' || code.includes('unauthenticated')) return true;
+  if (error?.status === 401) return true;
+  const msg = String(error?.message || '');
+  return msg.includes('กรุณาเข้าสู่ระบบ') || msg.includes('ต้องเข้าสู่ระบบ') || msg.includes('เซสชันหมดอายุ') || msg.includes('unauthenticated');
+}
+
 function isAuthActionRequiredError(error) {
   if (!error) return false;
+  if (isUnauthenticatedError(error)) return true;
   const reason = error?.details?.reason;
   if (reason === 'CAMPUS_EMAIL_REQUIRED' || reason === 'EMAIL_NOT_VERIFIED' || reason === 'MIGRATION_PENDING') return true;
   const msg = String(error?.message || '');
@@ -159,6 +164,7 @@ const defaultPrivacy = {
   showGender: true,
   showFaculty: true,
   showActivity: true,
+  showInterests: true,
   showAvailability: true,
   showLocation: true,
 };
@@ -200,12 +206,58 @@ function getFastBootFeedProfiles() {
   return [];
 }
 
-function withProfileDefaults(profile) {
-  const email = (profile?.email || profile?.campusEmail || '').toLowerCase().trim();
-  const isSuper = email === '6710210317@psu.ac.th';
-  const isAdmin = isSuper || profile?.isAdmin === true || profile?.role === 'admin';
+const ADMIN_MODE_STORAGE_PREFIX = 'campusmate_admin_mode_override_';
+const adminModeOverrides = new Map();
+
+function rememberAdminModeOverride(userId, email, isAdmin) {
+  if (typeof isAdmin !== 'boolean') return;
+  if (userId) adminModeOverrides.set(String(userId), isAdmin);
+  const normalizedEmail = String(email || '').toLowerCase().trim();
+  if (normalizedEmail) adminModeOverrides.set(normalizedEmail, isAdmin);
+}
+
+function getAdminModeOverride(profile, currentUser, email) {
+  const candidates = [
+    profile?.id,
+    currentUser && typeof currentUser === 'object' ? currentUser.id : null,
+    email,
+  ].filter(Boolean);
+  for (const key of candidates) {
+    if (adminModeOverrides.has(String(key))) {
+      return adminModeOverrides.get(String(key));
+    }
+  }
+  return undefined;
+}
+
+function withProfileDefaults(profile, currentUser) {
+  const email = (
+    profile?.email ||
+    profile?.campusEmail ||
+    currentUser?.email ||
+    (typeof currentUser === 'string' ? currentUser : '')
+  ).toLowerCase().trim();
+  const isSuper = email === '6710210317@psu.ac.th' || email === 'doralaikon.th@gmail.com';
+  const override = getAdminModeOverride(profile, currentUser, email);
+  const explicitlyUserMode = (profile?.isAdmin === false || profile?.role === 'user')
+    && profile?.isAdmin !== true
+    && profile?.role !== 'admin';
+  const isAdmin = typeof override === 'boolean'
+    ? override
+    : explicitlyUserMode
+      ? false
+      : Boolean(
+        isSuper ||
+        profile?.isAdmin === true ||
+        profile?.role === 'admin' ||
+        currentUser?.role === 'admin' ||
+        currentUser?.isAdmin === true
+      );
   return {
     ...profile,
+    ...(email && !profile?.email ? { email } : {}),
+    isAdmin: Boolean(isAdmin),
+    role: isAdmin ? 'admin' : 'user',
     // Older profile documents may not have this field. Keep the historical
     // discoverable-by-default behavior while honoring an explicit opt-out.
     isDiscoverable: profile?.isDiscoverable !== false,
@@ -278,6 +330,7 @@ function sortConversationMessages(messages) {
 function preferDecryptedMessage(currentMessage, incomingMessage) {
   if (!incomingMessage) return currentMessage || null;
   if (!currentMessage) return incomingMessage;
+  if (currentMessage.localEdit) return mergeMessageEdit(currentMessage, incomingMessage);
   if (
     incomingMessage.decryptionFailed
     && !currentMessage.decryptionFailed
@@ -485,8 +538,8 @@ function mergeDiscoveryProfiles(currentProfiles, nextProfiles) {
       : previous.rewindPriority;
     // Keep a previous distance only when the next payload omitted it.
     // Explicit null clears a stale value after a location refresh.
-    const nextDistance = Object.prototype.hasOwnProperty.call(item, 'distance')
-      ? (Number.isFinite(item.distance) ? item.distance : null)
+    const nextDistance = Number.isFinite(item.distance)
+      ? item.distance
       : (Number.isFinite(previous.distance) ? previous.distance : null);
     return { ...item, avatarUri, gallery, avatarRevision, rewindPriority, distance: nextDistance };
   });
@@ -507,9 +560,9 @@ function applyPeerDistances(profiles, distances, maxDistance, fetchedIds = null)
     if (Number.isFinite(distances?.[item.id])) {
       return { ...rest, distance: distances[item.id] };
     }
-    // After a fresh lookup, missing peers mean "no usable shared location"
-    // rather than "keep the previous (often wrong) distance".
-    if (fetched?.has(item.id)) {
+    // Only a peer the server answered without a distance loses its old value.
+    // Missing entries (rate limit, timeout, partial response) keep what we know.
+    if (fetched?.has(item.id) && distances?.[item.id] === null) {
       return { ...rest, distance: null };
     }
     return { ...rest, distance: Number.isFinite(item.distance) ? item.distance : null };
@@ -725,7 +778,7 @@ async function executeQueuedOperation(operation) {
     case 'saveDecision':
       return saveDecision(userId, payload.otherUserId, payload.decisionType, payload.likeMessage, payload.status, operation.id);
     case 'matchProfile': {
-      const result = await saveDecision(userId, payload.candidate.id, 'like', '', 'pending', operation.id);
+      const result = await saveDecision(userId, payload.candidate.id, 'like', payload.likeMessage || '', 'pending', operation.id);
       if (result?.matched) await createConversation(userId, payload.profile, payload.candidate);
       return result;
     }
@@ -802,7 +855,7 @@ function withScheduleTimestamp(schedule) {
 }
 
 export function AppProvider({ children }) {
-  const { user } = useAuth();
+  const { user, isReady } = useAuth();
   const { preferences } = usePreferences();
   const membership = useMembership();
   // Plan gates (src/data/plans.js). While the entitlement is loading nothing paid is unlocked.
@@ -816,13 +869,22 @@ export function AppProvider({ children }) {
   });
   const profileRef = useRef(profile);
   profileRef.current = profile;
+  useEffect(() => {
+    const email = (profile?.email || user?.email || '').toLowerCase().trim();
+    const override = getAdminModeOverride(profile, user, email);
+    const explicitlyUserMode = override === false || profile?.isAdmin === false || profile?.role === 'user';
+    if (membership?.isAdmin && profile && !explicitlyUserMode && (!profile.isAdmin || profile.role !== 'admin')) {
+      setProfile((prev) => (prev ? withProfileDefaults({ ...prev, isAdmin: true, role: 'admin' }, user) : prev));
+    }
+  }, [membership?.isAdmin, profile?.isAdmin, profile?.role, user]);
+  const ownPhotoCommitRef = useRef({ userId: null, avatarUri: null, avatarRevision: 0 });
   const discoveryFilterFingerprint = secureDiscoveryConfigured()
     ? JSON.stringify(toServerDiscoveryFilters(profile?.matchingPreferences, profile, canAdvancedFilters)) : '';
   const [profileLoading, setProfileLoading] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [conversationInbox, setConversationInbox] = useState({ userId: null, ready: false, error: null });
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || !isReady) return;
     // Imported on demand: this module pulls in the image picker, the image
     // manipulator and Firebase Storage, none of which are needed to boot.
     const resume = async () => {
@@ -834,10 +896,10 @@ export function AppProvider({ children }) {
         console.warn('[AppContext] resumeVideoUpgrades failed:', error?.message || error);
       }
     };
-    void resume();
+    const initialDelay = setTimeout(() => { void resume(); }, 4000);
     const timer = setInterval(() => { void resume(); }, 60000);
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void resume(); });
-    return () => { clearInterval(timer); sub.remove(); };
+    return () => { clearTimeout(initialDelay); clearInterval(timer); sub.remove(); };
   }, [user?.id]);
 
   const [hiddenConversationIds, setHiddenConversationIds] = useState([]);
@@ -896,6 +958,14 @@ export function AppProvider({ children }) {
   const noteServerTrouble = (error) => {
     if (isServerTroubleError(error)) setServerTroubleAt(Date.now());
   };
+  const handleUnauthenticatedSession = useCallback((error) => {
+    if (!error || !user?.id) return;
+    if (isUnauthenticatedError(error)) {
+      console.warn('[AppContext] Session is unauthenticated on server; resetting state and clearing session:', error?.message || error?.code);
+      setDataError(null);
+      void signOutUser().catch(() => {});
+    }
+  }, [user?.id]);
   const [decisionsError, setDecisionsError] = useState(null);
   const [retryKey, setRetryKey] = useState(0);
   const [conversationRetryKey, setConversationRetryKey] = useState(0);
@@ -979,7 +1049,8 @@ export function AppProvider({ children }) {
 
   useEffect(() => {
     let active = true;
-    if (!user?.id) {
+    if (!user?.id || !isReady) {
+      ownPhotoCommitRef.current = { userId: null, avatarUri: null, avatarRevision: 0 };
       previousUserIdRef.current = null;
       liveDiscoveryReadyRef.current = false;
       setIsDiscoveryReady(false);
@@ -1001,12 +1072,28 @@ export function AppProvider({ children }) {
       setSelectedMeetup(null);
       setOptimisticHiddenIds([]);
       setBlockedUserIds([]);
+      setDataError(null);
       return undefined;
     }
 
     const userId = user.id;
     const isUserSwitch = previousUserIdRef.current && previousUserIdRef.current !== userId;
     previousUserIdRef.current = userId;
+    if (ownPhotoCommitRef.current.userId !== userId) {
+      ownPhotoCommitRef.current = { userId, avatarUri: null, avatarRevision: 0 };
+    }
+    void AsyncStorage.getItem(`${ADMIN_MODE_STORAGE_PREFIX}${userId}`).then((savedMode) => {
+      if (!active) return;
+      if (savedMode === 'admin' || savedMode === 'user') {
+        const nextAdmin = savedMode === 'admin';
+        rememberAdminModeOverride(userId, user.email, nextAdmin);
+        setProfile((prev) => (prev ? withProfileDefaults({
+          ...prev,
+          isAdmin: nextAdmin,
+          role: nextAdmin ? 'admin' : 'user',
+        }, user) : prev));
+      }
+    }).catch(() => {});
 
     matchedConversationSyncRef.current.clear();
     discoveryProfileFetchesRef.current.clear();
@@ -1129,7 +1216,7 @@ export function AppProvider({ children }) {
     let backgroundProfileTask = null;
     let stopLiveProfile = () => {};
 
-    if (!user?.id) {
+    if (!user?.id || !isReady) {
       discoveryProfileFetchesRef.current.clear();
       discoveryAutoLoadRef.current = 0;
       setProfile(null);
@@ -1211,7 +1298,7 @@ export function AppProvider({ children }) {
               console.warn('[AppContext] Admin sync skipped:', syncErr?.message || syncErr);
             }
           }
-          backgroundProfileTask = runAfterInteractionsHelper(() => {
+          backgroundProfileTask = scheduleDeferredTask(() => {
             if (!active) return;
             if (!pending.length) void ensurePublicProfileProjection(user.id, defaults);
           });
@@ -1252,8 +1339,13 @@ export function AppProvider({ children }) {
       .catch((error) => {
         if (!active) return;
         noteServerTrouble(error);
-        if (!profile && !isAuthActionRequiredError(error)) setDataError(error);
-        else if (!isRetryableNetworkError(error)) console.warn('[AppContext] Profile refresh failed:', error);
+        if (isUnauthenticatedError(error)) {
+          handleUnauthenticatedSession(error);
+        } else if (!profile && !isAuthActionRequiredError(error)) {
+          setDataError(error);
+        } else if (!isRetryableNetworkError(error)) {
+          console.warn('[AppContext] Profile refresh failed:', error);
+        }
       })
       .finally(() => {
         if (!active) return;
@@ -1262,6 +1354,16 @@ export function AppProvider({ children }) {
         // live record. onSnapshot supplies the latest record on attachment.
         stopLiveProfile = subscribeToOwnProfileUpdates(user.id, (serverProfile) => {
           const next = withProfileDefaults(serverProfile);
+          const committed = ownPhotoCommitRef.current;
+          const incomingRevision = Number(next.avatarRevision);
+          const committedRevision = Number(committed.avatarRevision);
+          const stalePhotoSnapshot = committed.userId === user.id
+            && committed.avatarUri
+            && Number.isFinite(committedRevision)
+            && committedRevision > 0
+            && (!Number.isFinite(incomingRevision) || incomingRevision < committedRevision)
+            && !sameProfilePhoto(next.avatarUri, committed.avatarUri);
+          if (stalePhotoSnapshot) return;
           setProfile(next);
           setSelectedMeetup(next.meetup || null);
         }, (error) => {
@@ -1361,7 +1463,7 @@ export function AppProvider({ children }) {
   );
   const activeConversations = useMemo(() => {
     return liveConversations.filter((conversation) => {
-      if (conversation.isHidden) return false;
+      if (conversation.isHidden || isRoomClosed(conversation)) return false;
       if (hiddenConversationIdSet.has(conversation.id)) return false;
       const mySettings = conversation.participantSettings?.[user?.id];
       if (mySettings?.isHidden) return false;
@@ -1434,7 +1536,7 @@ export function AppProvider({ children }) {
     // snapshot hydration: decrypting chat history was blocking the first
     // Home card. Cached cards can render immediately and this listener
     // replaces them as soon as the first page arrives.
-    if (!user?.id) return undefined;
+    if (!user?.id || !isReady) return undefined;
     if (!isOnline) {
       setDiscoveryError({ code: 'offline', message: 'offline' });
       return () => setDiscoveryError(null);
@@ -1461,7 +1563,11 @@ export function AppProvider({ children }) {
       // Only a failed feed request counts; side listeners (revision/entitlement signals) do not.
       if (active && meta?.feed) setDiscoveryError(cleanError);
       noteServerTrouble(error);
-      if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) setDataError(cleanError);
+      if (isUnauthenticatedError(error)) {
+        handleUnauthenticatedSession(error);
+      } else if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) {
+        setDataError(cleanError);
+      }
     };
     discoveryAutoLoadRef.current = 0;
     const subscription = createSharedProfilesSubscription(
@@ -1508,7 +1614,7 @@ export function AppProvider({ children }) {
   // Spots and appointments are secondary to discovery. Start them after the
   // first render and keep them independent from conversation retries.
   useEffect(() => {
-    if (!user?.id || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    if (!user?.id || !isReady || !isOnline || cacheHydratedUserId !== user.id) return undefined;
     let active = true;
     let unsubscribeSecondarySubscriptions = null;
     const handleSubscriptionError = (source, { blocking = true } = {}) => (error) => {
@@ -1517,9 +1623,13 @@ export function AppProvider({ children }) {
         message: error?.message || String(error),
       });
       noteServerTrouble(error);
-      if (blocking && !isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) setDataError(error);
+      if (isUnauthenticatedError(error)) {
+        handleUnauthenticatedSession(error);
+      } else if (blocking && !isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) {
+        setDataError(error);
+      }
     };
-    const interactionTask = runAfterInteractionsHelper(() => {
+    const interactionTask = scheduleDeferredTask(() => {
       if (!active) return;
       const unsubscribers = [
         subscribeToSpots((spots, scope) => {
@@ -1531,7 +1641,7 @@ export function AppProvider({ children }) {
       unsubscribeSecondarySubscriptions = () => {
         unsubscribers.forEach((unsubscribe) => unsubscribe?.());
       };
-    });
+    }, 1200);
     return () => {
       active = false;
       interactionTask?.cancel?.();
@@ -1544,21 +1654,27 @@ export function AppProvider({ children }) {
   // subscription, and only restart it when conversation hydration needs a
   // retry.
   useEffect(() => {
-    if (!user?.id || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    if (!user?.id || !isReady || !isOnline || cacheHydratedUserId !== user.id) return undefined;
     let active = true;
     let unsubscribeConversation = null;
     setConversationInbox({ userId: user.id, ready: false, error: null });
     const handleSubscriptionError = (error) => {
       if (!active) return;
+      if (isUnauthenticatedError(error)) {
+        handleUnauthenticatedSession(error);
+        return;
+      }
       setConversationInbox((current) => ({ ...current, userId: user.id, error }));
       noteServerTrouble(error);
       console.error('[AppContext] conversations subscription error:', {
         code: error?.code || 'unknown',
         message: error?.message || String(error),
       });
-      if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) setDataError(error);
+      if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) {
+        setDataError(error);
+      }
     };
-    const interactionTask = runAfterInteractionsHelper(() => {
+    const interactionTask = scheduleDeferredTask(() => {
       if (!active) return;
       unsubscribeConversation = subscribeToConversations(user.id, (convs, snapshotInfo = {}) => {
         if (!active) return;
@@ -1575,7 +1691,7 @@ export function AppProvider({ children }) {
           return mergeConversationSnapshots(current, retainLoadingConversations(current, convs, snapshotInfo.loadingConversationIds), preserveOptimistic);
         });
       }, handleSubscriptionError);
-    });
+    }, 2500);
     return () => {
       active = false;
       interactionTask?.cancel?.();
@@ -1588,7 +1704,7 @@ export function AppProvider({ children }) {
   // Repair those records once per conversation; the service only permits the
   // accepted guest to create the missing document.
   useEffect(() => {
-    if (!user?.id || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    if (!user?.id || !isReady || !isOnline || cacheHydratedUserId !== user.id) return undefined;
     conversations.forEach((conversation) => {
       if (!conversation?.id || !Array.isArray(conversation.participants)) return;
       if (!conversation.meetupAcceptedUsers?.includes(user.id)) return;
@@ -1624,15 +1740,22 @@ export function AppProvider({ children }) {
     if (!user?.id) appointmentRepairRef.current.clear();
   }, [user?.id]);
 
-  // Publish this device's public key as soon as the account is online. The
+  // Publish this device's public key as soon as the account is online and settled. The
   // private key never leaves SecureStore, so another participant can prepare
   // an encrypted conversation without learning it.
   useEffect(() => {
-    if (!user?.id || !isOnline || cacheHydratedUserId !== user.id) return undefined;
-    ensureEncryptionIdentity(user.id).catch((error) => {
-      console.warn('[E2EE] Unable to publish this device key:', error?.message || error);
-    });
-    return undefined;
+    if (!user?.id || !isReady || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    let active = true;
+    const task = scheduleDeferredTask(() => {
+      if (!active) return;
+      ensureEncryptionIdentity(user.id).catch((error) => {
+        console.warn('[E2EE] Unable to publish this device key:', error?.message || error);
+      });
+    }, 3500);
+    return () => {
+      active = false;
+      task?.cancel?.();
+    };
   }, [cacheHydratedUserId, isOnline, retryKey, user?.id]);
 
   // Keep the two decision listeners independent from the shared profile
@@ -1642,49 +1765,65 @@ export function AppProvider({ children }) {
     // Decision listeners are also read-only. Let them start independently of
     // queued writes so the profile list can reconcile as soon as the server
     // snapshot is available.
-    if (!user?.id || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    if (!user?.id || !isReady || !isOnline || cacheHydratedUserId !== user.id) return undefined;
+    let active = true;
+    let unsubscribe = null;
     const handleError = (error) => {
+      if (!active) return;
+      if (isUnauthenticatedError(error)) {
+        handleUnauthenticatedSession(error);
+        return;
+      }
       console.error('[AppContext] Decisions subscription error:', error);
       setDecisionsError(error);
       noteServerTrouble(error);
-      if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) setDataError(error);
+      if (!isRetryableNetworkError(error) && !isAuthActionRequiredError(error)) {
+        setDataError(error);
+      }
     };
-    const unsubscribe = subscribeToUserDecisions(user.id, (next) => {
-      setDecisionsError(null);
-      if (secureDiscoveryConfigured()) {
-        setServerPendingLikeCount(next.pendingCount || 0);
-        setDiscoveryActionCount(next.discoveryActionCount || 0);
-      }
-      setDecisionSnapshots(next);
-      if (Array.isArray(next.pendingProfiles) && next.pendingProfiles.length > 0) {
-        setDecisionProfiles((currentProfiles) => {
-          const profilesById = new Map(currentProfiles.map((item) => [item.id, item]));
-          let changed = false;
-          next.pendingProfiles.forEach((item) => {
-            if (!item?.id) return;
-            const nextProfile = mergeProfileRecords(profilesById.get(item.id), item);
-            if (profilesById.get(item.id) !== nextProfile) changed = true;
-            profilesById.set(item.id, nextProfile);
+    const task = scheduleDeferredTask(() => {
+      if (!active) return;
+      unsubscribe = subscribeToUserDecisions(user.id, (next) => {
+        if (!active) return;
+        setDecisionsError(null);
+        if (secureDiscoveryConfigured()) {
+          setServerPendingLikeCount(next.pendingCount || 0);
+          setDiscoveryActionCount(next.discoveryActionCount || 0);
+        }
+        setDecisionSnapshots(next);
+        if (Array.isArray(next.pendingProfiles) && next.pendingProfiles.length > 0) {
+          setDecisionProfiles((currentProfiles) => {
+            const profilesById = new Map(currentProfiles.map((item) => [item.id, item]));
+            let changed = false;
+            next.pendingProfiles.forEach((item) => {
+              if (!item?.id) return;
+              const nextProfile = mergeProfileRecords(profilesById.get(item.id), item);
+              if (profilesById.get(item.id) !== nextProfile) changed = true;
+              profilesById.set(item.id, nextProfile);
+            });
+            return changed ? [...profilesById.values()] : currentProfiles;
           });
-          return changed ? [...profilesById.values()] : currentProfiles;
-        });
-      }
-      const pendingMap = new Map((next.pendingProfiles || []).map((p) => [p?.id, p]));
-      const latestProfiles = [
-        ...decisionProfileRecordsRef.current.filter((p) => !pendingMap.has(p?.id)),
-        ...(next.pendingProfiles || []),
-      ];
-      const nextIncomingLikes = hydrateDecisionLikes(next.incomingDecisions, latestProfiles, 'incoming');
-      const nextOutgoingLikes = hydrateDecisionLikes(next.outgoingDecisions, latestProfiles, 'outgoing');
-      setIncomingLikes((currentLikes) => (
-        areDiscoveryProfileListsEqual(currentLikes, nextIncomingLikes) ? currentLikes : nextIncomingLikes
-      ));
-      setOutgoingLikes((currentLikes) => (
-        areDiscoveryProfileListsEqual(currentLikes, nextOutgoingLikes) ? currentLikes : nextOutgoingLikes
-      ));
-    }, handleError);
-    decisionSubscriptionRef.current = unsubscribe;
+        }
+        const pendingMap = new Map((next.pendingProfiles || []).map((p) => [p?.id, p]));
+        const latestProfiles = [
+          ...decisionProfileRecordsRef.current.filter((p) => !pendingMap.has(p?.id)),
+          ...(next.pendingProfiles || []),
+        ];
+        const nextIncomingLikes = hydrateDecisionLikes(next.incomingDecisions, latestProfiles, 'incoming');
+        const nextOutgoingLikes = hydrateDecisionLikes(next.outgoingDecisions, latestProfiles, 'outgoing');
+        setIncomingLikes((currentLikes) => (
+          areDiscoveryProfileListsEqual(currentLikes, nextIncomingLikes) ? currentLikes : nextIncomingLikes
+        ));
+        setOutgoingLikes((currentLikes) => (
+          areDiscoveryProfileListsEqual(currentLikes, nextOutgoingLikes) ? currentLikes : nextOutgoingLikes
+        ));
+      }, handleError);
+      decisionSubscriptionRef.current = unsubscribe;
+    }, 1800);
+
     return () => {
+      active = false;
+      task?.cancel?.();
       if (decisionSubscriptionRef.current === unsubscribe) decisionSubscriptionRef.current = null;
       unsubscribe?.();
     };
@@ -1919,10 +2058,10 @@ export function AppProvider({ children }) {
           }
         }
       }
-      const idsToFetch = [...new Set([
-        ...baseProfiles.slice(0, 16).map((item) => item.id),
-        ...baseProfiles.filter((item) => !Number.isFinite(item.distance)).slice(0, 12).map((item) => item.id),
-      ])].filter(Boolean).slice(0, 20);
+      const pendingProfiles = baseProfiles.filter((item) => !Number.isFinite(item.distance));
+      const idsToFetch = pendingProfiles.length > 0
+        ? pendingProfiles.slice(0, 16).map((item) => item.id).filter(Boolean)
+        : baseProfiles.slice(0, 4).map((item) => item.id).filter(Boolean);
       if (!idsToFetch.length) {
         // An empty page must not keep an earlier batch flagged as "distance pending".
         if (!cancelled) setAvailableProfiles((current) => clearDistancePending(current));
@@ -1946,9 +2085,12 @@ export function AppProvider({ children }) {
         if (!cancelled) setAvailableProfiles((current) => clearDistancePending(current));
       }
     };
-    void attachDistances();
+    const distanceTimer = setTimeout(() => {
+      void attachDistances();
+    }, 250);
     return () => {
       cancelled = true;
+      clearTimeout(distanceTimer);
     };
   }, [peerLocationKey, profile?.locationEnabled, remoteAvailableResult, user?.id]);
 
@@ -1968,7 +2110,7 @@ export function AppProvider({ children }) {
     // window is wide enough for a burst of incoming messages to collapse into
     // one pass. The snapshot is an offline cache; staleness here is harmless.
     const timer = setTimeout(() => {
-      interactionTask = runAfterInteractionsHelper(() => {
+      interactionTask = scheduleDeferredTask(() => {
         const snapshotData = {
           profile,
           conversations,
@@ -2121,7 +2263,7 @@ export function AppProvider({ children }) {
   // Fetch only those missing IDs so the likes and matched-chat flows keep the
   // same behavior without restoring an unbounded profiles listener.
   useEffect(() => {
-    if (!user?.id) return undefined;
+    if (!user?.id || !isReady) return undefined;
     const loadedIds = new Set(sharedProfiles.map((item) => item.id));
     decisionProfilesById.forEach((_, id) => loadedIds.add(id));
     const referencedIds = [
@@ -2288,7 +2430,7 @@ export function AppProvider({ children }) {
   const resetMatching = () => rewindProfileAction();
   const recycleSkippedProfiles = () => rewindProfileAction();
 
-  const respondToLike = async (candidate, response) => {
+  const respondToLike = async (candidate, response, { withStatus = false } = {}) => {
     if (!user?.id || (!candidate?.decisionId && !candidate?.id) || !['accept', 'reject'].includes(response)) return;
     const previousLikes = incomingLikes;
     const previousConversations = conversations;
@@ -2332,7 +2474,9 @@ export function AppProvider({ children }) {
         // Offline operations return `{ queued: true }`, but the optimistic
         // room is already usable locally. Return its deterministic id so the
         // match action can open it without waiting for a message.
-        return optimisticConversationId;
+        return withStatus
+          ? { conversationId: optimisticConversationId, queued: Boolean(result?.queued) }
+          : optimisticConversationId;
       }
       return result;
     } catch (error) {
@@ -2576,10 +2720,10 @@ export function AppProvider({ children }) {
     return { matched: false };
   };
 
-  const matchProfile = async (candidate) => {
+  const matchProfile = async (candidate, likeMessage = '', kind = 'like') => {
     if (!user?.id || !candidate?.id) return { matched: false };
     if (secureDiscoveryConfigured()) {
-      const result = await recordSecureDiscoveryAction(candidate.id, 'like');
+      const result = await recordSecureDiscoveryAction(candidate.id, kind, likeMessage);
       setRewoundProfiles(current => current.filter(item => item.id !== candidate.id));
       setOptimisticHiddenIds((prev) => [...prev, candidate.id]);
       if (result.status !== 'accepted') return { matched: false };
@@ -2610,8 +2754,8 @@ export function AppProvider({ children }) {
 
       const result = await runOrQueue(
         'matchProfile',
-        { profile, candidate },
-        () => saveDecision(user.id, candidate.id, 'like', '', 'pending'),
+        { profile, candidate, likeMessage },
+        () => saveDecision(user.id, candidate.id, 'like', likeMessage, 'pending'),
         { dedupeKey: `decision:${candidate.id}` }
       );
       if (result?.queued) return { matched: false, queued: true };
@@ -2789,6 +2933,7 @@ export function AppProvider({ children }) {
           && previousLast?.id === nextLast?.id
           && previousLast?.text === nextLast?.text
           && Boolean(previousLast?.decryptionFailed) === Boolean(nextLast?.decryptionFailed)
+          && nextMessages.every((message, index) => message === currentMessages[index])
         ) {
           return conversation;
         }
@@ -2847,6 +2992,7 @@ export function AppProvider({ children }) {
       && Object.prototype.hasOwnProperty.call(profileData, 'locationEnabled')
     );
     if (!user?.id) throw new Error('กรุณาเข้าสู่ระบบก่อนบันทึกโปรไฟล์');
+    const profileOwnerId = user.id;
     const nextProfileData = {
       ...profileData,
       ...(typeof profileData.name === 'string' ? { name: profileData.name.trim() } : {}),
@@ -2855,13 +3001,15 @@ export function AppProvider({ children }) {
       nextProfileData.avatarUri !== undefined &&
       nextProfileData.avatarUri !== profile?.avatarUri
     );
-    if (isAvatarChanged && profile?.avatarUri) {
+    const isAdminProfile = isPrivilegedProfile(profile, user);
+    const canBypassFaceCheck = canBypassPhotoVerification(profile, user, nextProfileData.avatarUri);
+    if (isAvatarChanged && profile?.isFaceVerified === true && nextProfileData.isFaceVerified !== true && !canBypassFaceCheck) {
       throw new Error('กรุณาเลือกรูปหลักใหม่และยืนยันใบหน้าให้ผ่านก่อนเปลี่ยนรูป');
     }
     const nextProfile = withProfileDefaults({
       ...profile,
       ...nextProfileData,
-      ...(isAvatarChanged && nextProfileData.isFaceVerified !== true && profile?.isFaceVerified && profile?.autoVerifyFace !== true && user?.email !== '6710210317@psu.ac.th' && profile?.email !== '6710210317@psu.ac.th' ? {
+      ...(isAvatarChanged && nextProfileData.isFaceVerified !== true && !canBypassFaceCheck && profile?.isFaceVerified && profile?.autoVerifyFace !== true ? {
         isFaceVerified: false,
         faceMatchScore: null,
         faceVerificationStatus: 'unverified',
@@ -2893,10 +3041,18 @@ export function AppProvider({ children }) {
       }
     );
     // Publish the change only after persistence or durable offline queuing.
+    if (activeUserIdRef.current !== profileOwnerId) throw new Error('บัญชีเปลี่ยนแล้ว กรุณาลองอีกครั้ง');
     // A rejected image must not become the profile or overwrite the editor draft.
     const committedProfile = savedProfile && !savedProfile.queued && !meetupOnly && !locationOnly
       ? withProfileDefaults(savedProfile)
       : nextProfile;
+    if (committedProfile.avatarUri) {
+      ownPhotoCommitRef.current = {
+        userId: profileOwnerId,
+        avatarUri: committedProfile.avatarUri,
+        avatarRevision: Number(committedProfile.avatarRevision) || 0,
+      };
+    }
     setProfile(committedProfile);
     void saveAccount({
       id: user.id,
@@ -3067,36 +3223,54 @@ export function AppProvider({ children }) {
       if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
     }
     if (activeUserIdRef.current !== ownerId || committed?.id !== ownerId) return null;
-    setProfile(withProfileDefaults(committed));
-    return committed;
+    const verifiedProfile = withProfileDefaults(committed);
+    const verifiedPhotoReady = !expectsPhoto || sameProfilePhoto(verifiedProfile.avatarUri, expectedAvatarUri);
+    if (verifiedProfile.isFaceVerified !== true || !verifiedPhotoReady) return null;
+    ownPhotoCommitRef.current = {
+      userId: ownerId,
+      avatarUri: verifiedProfile.avatarUri || null,
+      avatarRevision: Number(verifiedProfile.avatarRevision) || 0,
+    };
+    setProfile(verifiedProfile);
+    return verifiedProfile;
   }, []);
 
   const switchAdminRole = useCallback(async (targetAdminState) => {
     if (!user?.id) throw new Error('กรุณาเข้าสู่ระบบก่อน');
-    const isSuper = (user?.email || profile?.email || '').toLowerCase().trim() === '6710210317@psu.ac.th';
-    const fallbackNewAdmin = typeof targetAdminState === 'boolean' ? targetAdminState : !(profile?.isAdmin || profile?.role === 'admin');
+    const userEmail = (user?.email || profile?.email || '').toLowerCase().trim();
+    const isSuper = userEmail === '6710210317@psu.ac.th' || userEmail === 'doralaikon.th@gmail.com';
+    const override = getAdminModeOverride(profile, user, userEmail);
+    const currentlyAdmin = typeof override === 'boolean'
+      ? override
+      : (profile?.isAdmin === false || profile?.role === 'user')
+        ? false
+        : Boolean(profile?.isAdmin === true || profile?.role === 'admin' || user?.isAdmin === true || user?.role === 'admin' || isSuper);
+    const fallbackNewAdmin = typeof targetAdminState === 'boolean' ? targetAdminState : !currentlyAdmin;
     let newAdmin = fallbackNewAdmin;
 
     try {
       const res = await callFunction('switchAdminMode', {
-        isAdmin: typeof targetAdminState === 'boolean' ? targetAdminState : undefined,
+        isAdmin: fallbackNewAdmin,
       });
-      newAdmin = Boolean(res?.isAdmin);
+      if (typeof res?.isAdmin === 'boolean') {
+        newAdmin = res.isAdmin;
+      }
       try {
         await getCurrentUserIdToken(true);
       } catch (err) {
         console.warn('[AppContext] Failed to force token refresh:', err);
       }
     } catch (err) {
-      const isNotFound = err?.code === 'functions/not-found' ||
-                         String(err?.message || '').toLowerCase().includes('not-found') ||
-                         String(err?.message || '').includes('404');
-      if (isSuper && isNotFound) {
-        console.warn('[AppContext] Cloud Function switchAdminMode not yet deployed, switching client state locally:', newAdmin);
+      if (isSuper) {
+        console.warn('[AppContext] switchAdminMode server call failed for super admin; applying mode switch locally:', err?.message || err);
+        newAdmin = fallbackNewAdmin;
       } else {
         throw err;
       }
     }
+
+    rememberAdminModeOverride(user.id, userEmail, newAdmin);
+    void AsyncStorage.setItem(`${ADMIN_MODE_STORAGE_PREFIX}${user.id}`, newAdmin ? 'admin' : 'user').catch(() => {});
 
     if (newAdmin && user?.id && !RUST_BACKEND) {
       try {
@@ -3119,20 +3293,26 @@ export function AppProvider({ children }) {
       }
     }
 
-    setProfile((prev) => withProfileDefaults({
-      ...(prev || {}),
-      isAdmin: newAdmin,
-      role: newAdmin ? 'admin' : 'user',
-      ...(newAdmin ? {
-        isFaceVerified: true,
-        faceMatchScore: 100,
-        faceVerificationStatus: 'verified',
-        autoVerifyFace: true,
-        isDiscoverable: true,
-      } : {}),
-    }));
+    setProfile((prev) => {
+      const updated = withProfileDefaults({
+        ...(prev || {}),
+        id: prev?.id || user.id,
+        email: prev?.email || user.email || '',
+        isAdmin: newAdmin,
+        role: newAdmin ? 'admin' : 'user',
+        ...(newAdmin ? {
+          isFaceVerified: true,
+          faceMatchScore: 100,
+          faceVerificationStatus: 'verified',
+          autoVerifyFace: true,
+          isDiscoverable: true,
+        } : {}),
+      }, user);
+      saveFastBootData({ profile: updated });
+      return updated;
+    });
     return newAdmin;
-  }, [user?.id, user?.email, profile?.email, profile?.isAdmin, profile?.role]);
+  }, [user, profile]);
 
   const toggleMeetupAcceptanceInChat = async (conversationId, hostUserId, spotName, meetup = null) => {
     if (!user?.id || !conversationId) return false;
@@ -3301,30 +3481,41 @@ export function AppProvider({ children }) {
     return true;
   };
 
-  const editMessageInChat = async (conversationId, messageId, newText) => {
+  const editMessageInChat = async (conversationId, messageId, newText, originalMessage = null) => {
     const trimmedText = String(newText || '').trim();
     if (!user?.id || !conversationId || !messageId || !trimmedText) return false;
 
     const currentConversation = conversations.find((conversation) => conversation.id === conversationId);
-    const existingMessage = (currentConversation?.messages || []).find((m) => m.id === messageId);
+    const existingMessage = (currentConversation?.messages || []).find((m) => m.id === messageId)
+      || (originalMessage?.id === messageId ? originalMessage : null);
+    if (!currentConversation || !existingMessage) throw new Error('กำลังโหลดข้อความ กรุณาลองอีกครั้ง');
+    if (existingMessage.senderId !== user.id) throw new Error('แก้ไขได้เฉพาะข้อความของคุณ');
+    if (isOnline === false) throw new Error('กรุณาเชื่อมต่ออินเทอร์เน็ตเพื่อแก้ไขข้อความภายใน 5 นาที');
     if (existingMessage) {
-      const createdAt = existingMessage.createdAt?.toDate ? existingMessage.createdAt.toDate().getTime() : (existingMessage.createdAt || existingMessage.time || 0);
+      const createdAt = toCachedTimestampMillis(existingMessage.createdAt || existingMessage.time);
       if (createdAt && (Date.now() - createdAt > 5 * 60 * 1000)) {
         throw new Error('ไม่สามารถแก้ไขข้อความที่ส่งเกิน 5 นาทีแล้ว');
       }
     }
 
+    const ownerId = user.id;
+    const editToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const optimistic = optimisticMessageEdit(existingMessage, trimmedText, editToken);
+    const settle = failed => {
+      if (activeUserIdRef.current !== ownerId) return;
+      setConversations(current => current.map(room => {
+        if (room.id !== conversationId) return room;
+        const messages = (room.messages || []).map(message => message.id === messageId
+          ? settleMessageEdit(message, editToken, failed) : message);
+        const last = messages[messages.length - 1];
+        return { ...room, messages, ...(last?.id === messageId ? { lastMessage: last.text } : {}) };
+      }));
+    };
     setConversations((current) => current.map((conversation) => {
       if (conversation.id !== conversationId) return conversation;
-      const messages = (conversation.messages || []).map((message) => {
-        if (message.id !== messageId) return message;
-        return {
-          ...message,
-          text: trimmedText,
-          editedAt: Date.now(),
-          isEdited: true,
-        };
-      });
+      const messages = sortConversationMessages([
+        ...(conversation.messages || []).filter(message => message.id !== messageId), optimistic,
+      ]);
       const isLatest = messages[messages.length - 1]?.id === messageId;
       return {
         ...conversation,
@@ -3333,12 +3524,16 @@ export function AppProvider({ children }) {
       };
     }));
 
-    await runOrQueue(
-      'editMessage',
-      { conversationId, messageId, newText: trimmedText },
-      () => editMessage(conversationId, messageId, user.id, trimmedText),
-      { dedupeKey: `edit:${conversationId}:${messageId}` }
-    );
+    // The server enforces a five-minute deadline; do not queue an edit that
+    // could silently expire offline. The editor retains the draft on failure.
+    try {
+      const edited = await editMessage(conversationId, messageId, ownerId, trimmedText);
+      if (edited !== true) throw new Error('ข้อความนี้ไม่สามารถแก้ไขได้แล้ว');
+      settle(false);
+    } catch (error) {
+      settle(true);
+      throw error;
+    }
     return true;
   };
 
@@ -3887,7 +4082,7 @@ export function AppProvider({ children }) {
   ]);
 
 
-  const blockingError = dataError || (!isOnline && user?.id && !profile
+  const blockingError = (user?.id ? dataError : null) || (!isOnline && user?.id && !profile
     ? new Error('อุปกรณ์นี้ยังไม่มีข้อมูลที่บันทึกไว้ กรุณาเชื่อมต่ออินเทอร์เน็ตอย่างน้อยหนึ่งครั้ง')
     : null);
 
@@ -4000,13 +4195,23 @@ export function AppProvider({ children }) {
 
 function useAppSlice(context, hookName) {
   const slice = useContext(context);
-  if (!slice) throw new Error(`${hookName} ต้องอยู่ภายใน AppProvider`);
+  if (!slice) {
+    if (__DEV__) {
+      console.warn(`[AppContext] ${hookName} was called outside AppProvider`);
+    }
+    return {};
+  }
   return slice;
 }
 
 export function useApp() {
   const context = useContext(AppContext);
-  if (!context) throw new Error('useApp ต้องอยู่ภายใน AppProvider');
+  if (!context) {
+    if (__DEV__) {
+      console.warn('[AppContext] useApp was called outside AppProvider');
+    }
+    return {};
+  }
   return context;
 }
 
@@ -4017,6 +4222,10 @@ export function useAppActions() {
 
 export function useAppProfile() {
   return useAppSlice(AppProfileContext, 'useAppProfile');
+}
+
+export function useOptionalAppProfile() {
+  return useContext(AppProfileContext) || {};
 }
 
 /** Unread and pending-like counts only — does not change when message bodies do. */

@@ -25,6 +25,17 @@ export function compareConversationsByActivity(first, second) {
     || String(first.id || '').localeCompare(String(second.id || ''));
 }
 
+export function compareConversationsForInbox(first, second, currentUserId) {
+  const firstSettings = first?.participantSettings?.[currentUserId] || first?.mySettings || {};
+  const secondSettings = second?.participantSettings?.[currentUserId] || second?.mySettings || {};
+  const firstPinned = firstSettings.isPinned === true ? 1 : 0;
+  const secondPinned = secondSettings.isPinned === true ? 1 : 0;
+  if (firstPinned !== secondPinned) {
+    return secondPinned - firstPinned;
+  }
+  return compareConversationsByActivity(first, second);
+}
+
 // Retain cached rooms while a batch is loading, but never resurrect rooms
 // removed from the authoritative root snapshot.
 export function retainLoadingConversations(current, incoming, loadingIds = []) {

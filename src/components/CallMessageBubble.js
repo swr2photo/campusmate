@@ -115,6 +115,7 @@ export default function CallMessageBubble({
 
       {/* Join / Call Back Button */}
       <Pressable
+        nativeGestureSurface
         accessibilityLabel={buttonLabel}
         accessibilityRole="button"
         onPress={() => onCallPress?.(isVideo ? 'video' : 'voice')}
@@ -180,6 +181,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   actionButton: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

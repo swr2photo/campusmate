@@ -17,6 +17,12 @@ export const FEATURE_ADVANCED_FILTERS = 'advancedFilters';
 export const FEATURE_INCOMING_LIKE_PROFILES = 'incomingLikeProfiles';
 export const FEATURE_UNLIMITED_REWIND = 'unlimitedRewind';
 export const FEATURE_INCOGNITO = 'incognito';
+export const FEATURE_CAMPUS_PASSPORT = 'campusPassport';
+export const FEATURE_PROFILE_BOOST = 'profileBoost';
+export const FEATURE_SUPER_LIKE = 'superLike';
+export const FEATURE_PARTY_VIP = 'partyVip';
+export const FEATURE_READ_RECEIPTS = 'readReceipts';
+export const FEATURE_VIP_BADGE = 'vipBadge';
 
 export const PLAN_FEATURES = Object.freeze({
   [PLAN_FREE]: Object.freeze({
@@ -25,6 +31,12 @@ export const PLAN_FEATURES = Object.freeze({
     [FEATURE_INCOMING_LIKE_PROFILES]: false,
     [FEATURE_UNLIMITED_REWIND]: false,
     [FEATURE_INCOGNITO]: false,
+    [FEATURE_CAMPUS_PASSPORT]: false,
+    [FEATURE_PROFILE_BOOST]: false,
+    [FEATURE_SUPER_LIKE]: false,
+    [FEATURE_PARTY_VIP]: false,
+    [FEATURE_READ_RECEIPTS]: false,
+    [FEATURE_VIP_BADGE]: false,
   }),
   [PLAN_PLUS]: Object.freeze({
     [FEATURE_NO_ADS]: true,
@@ -32,6 +44,12 @@ export const PLAN_FEATURES = Object.freeze({
     [FEATURE_INCOMING_LIKE_PROFILES]: true,
     [FEATURE_UNLIMITED_REWIND]: true,
     [FEATURE_INCOGNITO]: true,
+    [FEATURE_CAMPUS_PASSPORT]: true,
+    [FEATURE_PROFILE_BOOST]: true,
+    [FEATURE_SUPER_LIKE]: true,
+    [FEATURE_PARTY_VIP]: true,
+    [FEATURE_READ_RECEIPTS]: true,
+    [FEATURE_VIP_BADGE]: true,
   }),
 });
 
@@ -42,6 +60,12 @@ export const PLUS_BENEFITS = Object.freeze([
   { feature: 'incomingLikeProfiles', icon: 'heart.fill', label: 'ดูว่าใครกดถูกใจคุณ' },
   { feature: 'unlimitedRewind', icon: 'arrow.uturn.backward', label: 'ย้อนกลับคนที่กดไม่เลือกได้ไม่จำกัด' },
   { feature: 'incognito', icon: 'eye.slash.fill', label: 'ให้เฉพาะคนที่คุณถูกใจและคนที่จับคู่แล้วเห็นโปรไฟล์' },
+  { feature: 'campusPassport', icon: 'globe.asia.australia.fill', label: 'Campus Passport: ค้นหาเพื่อนข้ามสถาบันทั่วประเทศแบบไร้ขีดจำกัด' },
+  { feature: 'profileBoost', icon: 'bolt.fill', label: 'Weekly Boost: ดันโปรไฟล์ขึ้นอันดับแรกในฟีดสัปดาห์ละ 1 ครั้ง' },
+  { feature: 'superLike', icon: 'star.fill', label: 'Super Like: ส่งความรู้สึกพิเศษพร้อมข้อความทักทายแรก' },
+  { feature: 'partyVip', icon: 'flame.fill', label: 'Meetup VIP: สิทธิ์ปักหมุดกิจกรรมด้านบนสุด พร้อมเครื่องหมาย VIP' },
+  { feature: 'readReceipts', icon: 'checkmark.bubble.fill', label: 'Chat Read Receipts: เช็คสถานะข้อความว่าเพื่อนเปิดอ่านหรือยังแบบ Real-time' },
+  { feature: 'vipBadge', icon: 'crown.fill', label: 'Exclusive Plus Badge: เข็มกลัดและกรอบโปรไฟล์ Liquid Glass สีทอง' },
 ]);
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -61,7 +85,7 @@ export function featuresForPlan(plan) {
 /** Client mirror of the server's isPlusActive(): server-verified RevenueCat entitlement that has not expired. */
 export function isPlusRecord(record, now = Date.now()) {
   return Boolean(record)
-    && record.source === 'revenuecat'
+    && (record.source === 'revenuecat' || record.source === 'admin_grant')
     && record.entitlementId === PLUS_ENTITLEMENT_ID
     && Number.isSafeInteger(record.activeUntil) && record.activeUntil > now
     && Number.isSafeInteger(record.verifiedAt) && record.verifiedAt > 0;

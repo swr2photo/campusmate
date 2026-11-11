@@ -708,6 +708,8 @@ export default function ChatImageEditorModal({
         { compress: 0.92, format: ImageManipulator.SaveFormat.JPEG }
       );
       baseBeforeFilterUri.current = result.uri;
+      baseCropUriRef.current = result.uri;
+      baseDimensionsRef.current = { width: result.width, height: result.height };
       cachedFilterUris.current = {};
       setDimensions({ width: result.width, height: result.height });
       setHasEdits(true);
@@ -851,7 +853,11 @@ export default function ChatImageEditorModal({
   // Immediate Apply crop button
   const handleApplyCropNow = async () => {
     triggerHaptic('impact');
-    await commitCurrentCropBox();
+    const croppedUri = await commitCurrentCropBox();
+    if (croppedUri) {
+      setSelectedCropRatio('original');
+      setActiveTab('tools');
+    }
   };
 
   // 4. Apply Real Photo Filter via Canvas Processor
@@ -981,6 +987,14 @@ export default function ChatImageEditorModal({
     setProcessingLabel('กำลังเตรียมรูปภาพ...');
     try {
       let finalUri = activeUri;
+
+      // Auto-commit crop changes if user is currently on crop tab
+      if (activeTab === 'crop') {
+        const cropped = await commitCurrentCropBox();
+        if (cropped) {
+          finalUri = cropped;
+        }
+      }
 
       let finalUris = urisList.length > 0 ? [...urisList] : [finalUri];
       Object.keys(editedUrisMap.current).forEach((idx) => {
@@ -1649,25 +1663,26 @@ const styles = StyleSheet.create({
   cropScaleBadge: {
     alignItems: 'center',
     alignSelf: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.82)',
-    borderColor: 'rgba(96, 165, 250, 0.45)',
-    borderRadius: 12,
+    backgroundColor: 'rgba(15, 23, 42, 0.90)',
+    borderColor: 'rgba(96, 165, 250, 0.50)',
+    borderRadius: 14,
     borderWidth: 1,
-    elevation: 3,
+    elevation: 4,
     flexDirection: 'row',
-    gap: 5,
+    gap: 6,
     marginTop: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.4,
     shadowRadius: 4,
   },
   cropScaleBadgeText: {
-    color: '#E2E8F0',
-    fontSize: 11,
+    color: '#F1F5F9',
+    fontSize: 12,
     fontWeight: '700',
+    includeFontPadding: false,
     letterSpacing: 0.2,
   },
   cropGestureReceiver: {
@@ -1978,34 +1993,40 @@ const styles = StyleSheet.create({
   cropPresetsContent: {
     gap: 10,
     paddingHorizontal: 16,
+    paddingVertical: 4,
   },
   cropPresetBtn: {
     alignItems: 'center',
-    backgroundColor: '#20242E',
-    borderColor: 'rgba(255, 255, 255, 0.06)',
+    justifyContent: 'center',
+    backgroundColor: '#1E232E',
+    borderColor: 'rgba(255, 255, 255, 0.10)',
     borderRadius: 14,
     borderWidth: 1,
-    elevation: 1,
-    minWidth: 64,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    elevation: 2,
+    minHeight: 58,
+    minWidth: 76,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
   cropPresetBtnActive: {
     backgroundColor: 'rgba(37, 99, 235, 0.35)',
     borderColor: '#3B82F6',
   },
   cropPresetRatio: {
-    color: '#FFFFFF',
+    color: '#F8FAFC',
     fontSize: 13,
     fontWeight: '700',
+    includeFontPadding: false,
   },
   cropPresetRatioActive: {
     color: '#60A5FA',
   },
   cropPresetLabel: {
-    color: '#94A3B8',
-    fontSize: 10,
-    fontWeight: '500',
+    color: '#CBD5E1',
+    fontSize: 11,
+    fontWeight: '600',
+    includeFontPadding: false,
+    lineHeight: 14,
     marginTop: 2,
   },
   cropPresetLabelActive: {

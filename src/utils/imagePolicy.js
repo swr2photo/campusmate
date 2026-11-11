@@ -6,7 +6,20 @@ export function isLocalImageUri(url) {
   return typeof url === 'string' && /^(file:\/\/|content:\/\/|data:)/i.test(url);
 }
 
+/** Legacy Storage gallery links without a download token are denied; the same object is on the profile CDN. */
+export function legacyProfileGalleryCdnUrl(url) {
+  if (typeof url !== 'string') return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'firebasestorage.googleapis.com' || parsed.searchParams.has('token')) return null;
+    const object = /^\/v0\/b\/[^/]+\/o\/(profile_gallery%2F[A-Za-z0-9_-]+%2F[A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(parsed.pathname)?.[1];
+    return object ? `https://images.getcampusmate.app/${decodeURIComponent(object)}` : null;
+  } catch { return null; }
+}
+
 export function rewriteProfileImageUrl(url, deliveryHost) {
+  const legacyGallery = legacyProfileGalleryCdnUrl(url);
+  if (legacyGallery) return legacyGallery;
   if (!isRemoteImageUrl(url) || !deliveryHost) return url;
   if (/[?&](?:x-amz-signature|signature|sig)=/i.test(url)) return url;
   const host = String(deliveryHost).replace(/^https:\/\//i, '').replace(/\/$/, '').toLowerCase();

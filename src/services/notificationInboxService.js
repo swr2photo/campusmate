@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, getCountFromServer, limit, onSnapshot, orderBy, query, serverTimestamp, startAfter, updateDoc, where, or, Timestamp } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, getCountFromServer, limit, onSnapshot, orderBy, query, serverTimestamp, startAfter, updateDoc, where, or, Timestamp } from 'firebase/firestore';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { AppState } from 'react-native';
@@ -117,6 +117,15 @@ export async function loadInboxPage(uid, cursor) {
 }
 export function markInboxRead(uid, id) {
   return getReadOutbox().enqueue(uid, id);
+}
+export async function deleteInboxNotification(uid, id) {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error('การแจ้งเตือนไม่ถูกต้อง');
+  if (RUST_BACKEND) {
+    if (rustUid() !== uid) throw new Error('บัญชีเปลี่ยนแล้ว กรุณาลองอีกครั้ง');
+    return rpc('deleteNotification', { id });
+  }
+  const { db } = requireFirebase();
+  await deleteDoc(doc(db, 'users', uid, 'notifications', id));
 }
 export async function inboxTargetAvailable(row, uid) {
   if (RUST_BACKEND) {

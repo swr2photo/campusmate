@@ -102,6 +102,10 @@ export async function recordSecureDiscoveryAction(targetUserId, kind, likeMessag
   const result = await secureDiscoveryCall('recordDiscoveryAction', { targetUserId, kind, likeMessage, actionId });
   refreshSecureDiscovery(); return { ...result, matched: result.status === 'accepted' };
 }
+export async function activateProfileBoost() {
+  const result = await secureDiscoveryCall('activateProfileBoost', {});
+  refreshSecureDiscovery(); return result;
+}
 export async function rewindSecureDiscoveryAction() {
   let result;
   // Each receipt is idempotent; every call consumes at most twenty unavailable
@@ -122,13 +126,25 @@ function changes(uid, refresh, onError, options = {}) {
   if (RUST_BACKEND) {
     // A polling round signals every topic at once; refetch once, not per topic.
     const direct = refresh;
-    let queued = false;
-    refresh = () => { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; direct(); }); };
+    let debounceTimer = null;
+    refresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        direct();
+      }, 350);
+    };
     const active = AppState.addEventListener('change', (state) => { if (state === 'active') refresh(); });
     const timer = setInterval(() => { if (AppState.currentState === 'active') refresh(); }, intervalMs);
     const stops = uid ? topics.map((topic) => onBackendChange(topic, refresh)) : [];
     if (register) refreshers.add(refresh);
-    return () => { active.remove(); clearInterval(timer); stops.forEach((stop) => stop()); if (register) refreshers.delete(refresh); };
+    return () => {
+      active.remove();
+      clearInterval(timer);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      stops.forEach((stop) => stop());
+      if (register) refreshers.delete(refresh);
+    };
   }
   const { db } = requireFirebase();
   const active = AppState.addEventListener('change', (state) => { if (state === 'active') refresh(); });
@@ -218,8 +234,15 @@ export function subscribeSecureDecisions(uid, callback, onError) {
       if (!disposed) callback(state);
     } catch (reason) {
       if (!disposed) {
-        state = { incomingDecisions: [], outgoingDecisions: [], pendingCount: 0, hasMorePending: false, isLoadingMorePending: false };
-        callback(state); onError?.(reason);
+        const msg = String(reason?.message || '');
+        const isRateLimit = msg.includes('คำขอมากเกินไป') || reason?.code === 'functions/resource-exhausted';
+        if (isRateLimit && state) {
+          callback({ ...state, isLoadingMorePending: false });
+        } else {
+          state = { incomingDecisions: [], outgoingDecisions: [], pendingCount: 0, hasMorePending: false, isLoadingMorePending: false };
+          callback(state);
+          onError?.(reason);
+        }
       }
     }
     finally { running = false; if (again && !disposed) { again = false; void refresh(); } }
@@ -238,9 +261,9 @@ export function createSecureProfilesSubscription(onProfiles, onError, options = 
   let uid = auth.currentUser?.uid;
   const deckWatch = {
     register: false,
-    watchDecisions: false,
-    intervalMs: 180000,
-    topics: ['membership', 'blocks', 'profile', 'config'],
+    watchDecisions: true,
+    intervalMs: 60000,
+    topics: ['decisions', 'membership', 'blocks', 'profile', 'config'],
   };
   let disposed = false, busy = false, again = false, pageCount = 1, cursor = null, hasMore = false, profiles = [], nextRecycleAt = null;
   // Set when the server says the account must act first (verify its email).

@@ -12,14 +12,38 @@ import { getCachedPackages, isPurchaseCancelled, loadMembershipPackages, members
 import { featuresForPlan, hasFeature, isPlusRecord, PLAN_FREE, PLAN_PLUS, PLUS_ENTITLEMENT_ID } from '../data/plans';
 import { showAlert } from '../utils/appAlert';
 import { membershipManagement } from '../utils/membershipManagement';
+import { formatThaiDateOnly } from '../utils/safeThaiDate';
 
-const MembershipContext = createContext(null);
+const DEFAULT_MEMBERSHIP_CONTEXT = Object.freeze({
+  status: 'free',
+  plan: PLAN_FREE,
+  features: featuresForPlan(PLAN_FREE),
+  can: () => false,
+  plus: false,
+  ready: true,
+  configured: false,
+  busy: false,
+  error: null,
+  packages: [],
+  loadPackages: async () => [],
+  isAdmin: false,
+  serverConfirmed: false,
+  activeUntil: 0,
+  managementUrl: null,
+  managementStore: null,
+  hasStoreSubscription: false,
+  purchase: async () => false,
+  restore: async () => false,
+  refresh: async () => {},
+});
+
+const MembershipContext = createContext(DEFAULT_MEMBERSHIP_CONTEXT);
 const CACHE_PREFIX = 'campusmate_membership_v1_';
 // Quiet server confirmation after a purchase/restore: never blocks the UI.
 const CONFIRM_RETRY_MS = [2000, 5000, 15000, 30000, 60000];
 
 function formatDate(ms) {
-  return ms ? new Date(ms).toLocaleDateString('th-TH') : '';
+  return ms ? formatThaiDateOnly(ms) : '';
 }
 function celebrate(kind, plus) {
   const until = formatDate(plus?.record?.activeUntil);
@@ -35,7 +59,7 @@ function celebrate(kind, plus) {
 function sanitize(record) {
   if (!record || typeof record !== 'object') return null;
   return {
-    source: record.source === 'revenuecat' ? 'revenuecat' : null,
+    source: record.source === 'revenuecat' || record.source === 'admin_grant' ? record.source : null,
     entitlementId: record.entitlementId === PLUS_ENTITLEMENT_ID ? PLUS_ENTITLEMENT_ID : null,
     activeUntil: Number.isSafeInteger(record.activeUntil) ? record.activeUntil : 0,
     verifiedAt: Number.isSafeInteger(record.verifiedAt) ? record.verifiedAt : 0,
@@ -57,7 +81,7 @@ export function MembershipProvider({ children }) {
   const configured = membershipConfigured();
 
   const userEmail = (user?.email || '').toLowerCase().trim();
-  const isSuperAdmin = userEmail === '6710210317@psu.ac.th';
+  const isSuperAdmin = userEmail === '6710210317@psu.ac.th' || userEmail === 'doralaikon.th@gmail.com';
   const [isAdmin, setIsAdmin] = useState(isSuperAdmin);
 
   useEffect(() => {
@@ -292,8 +316,7 @@ export function MembershipProvider({ children }) {
 }
 export function useMembership() {
   const value = useContext(MembershipContext);
-  if (!value) throw new Error('MembershipProvider is required');
-  return value;
+  return value || DEFAULT_MEMBERSHIP_CONTEXT;
 }
 
 /**

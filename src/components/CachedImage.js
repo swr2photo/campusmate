@@ -39,12 +39,16 @@ function CachedImageSource({ sourceId, imageIdentity, onError, onLoad, ...props 
     });
     return () => { mounted.current = false; clearTimeout(timer.current); subscription.remove(); };
   }, []);
+  const placeholder = imageIdentity && lastLoadedSources.get(imageIdentity);
+  const safePlaceholder = placeholder && JSON.stringify(placeholder.source) === sourceId
+    ? placeholder.uri
+    : undefined;
   return (
     <Image
       cachePolicy="memory-disk"
       transition={0}
       recyclingKey={sourceId}
-      placeholder={imageIdentity ? lastLoadedSources.get(imageIdentity) : undefined}
+      placeholder={safePlaceholder}
       {...props}
       key={attempt}
       onLoad={(event) => {
@@ -57,7 +61,8 @@ function CachedImageSource({ sourceId, imageIdentity, onError, onLoad, ...props 
           console.info(`[ImageCache] ${kind} cache=${cache}`);
         }
         if (imageIdentity && generation.current === cacheGeneration) {
-          lastLoadedSources.delete(imageIdentity); lastLoadedSources.set(imageIdentity, props.source);
+          lastLoadedSources.delete(imageIdentity);
+          lastLoadedSources.set(imageIdentity, { source: props.source, uri: props.source });
           while (lastLoadedSources.size > 300) lastLoadedSources.delete(lastLoadedSources.keys().next().value);
         }
         onLoad?.(event);

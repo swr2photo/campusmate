@@ -111,7 +111,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
         if (value.user?.uid !== previous.user.uid) throw new Error('Backend เปลี่ยนรหัสบัญชีใน session');
         await accept(value, expected);
       } catch (error) {
-        if (epoch === expected && error.status === 401) {
+        if (epoch === expected && (error.status === 401 || error.code === 'unauthenticated' || String(error?.message || '').includes('กรุณาเข้าสู่ระบบ'))) {
           epoch++; session = null;
           await persist(() => storage.clear()); notify();
         }
@@ -141,7 +141,16 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
         await persist(() => storage.clear()); return null;
       }
       session = { ...saved, expiresAt: 0 };
-      await refresh(); return session?.user ?? null;
+      try {
+        await refresh();
+        return session?.user ?? null;
+      } catch (err) {
+        if (err.status === 401 || err.code === 'unauthenticated' || String(err?.message || '').includes('กรุณาเข้าสู่ระบบ')) {
+          session = null;
+          return null;
+        }
+        throw err;
+      }
     })();
     restoring = pending;
     try { return await pending; } finally { if (restoring === pending) restoring = null; }

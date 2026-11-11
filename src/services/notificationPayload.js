@@ -27,6 +27,10 @@ function fcmDataFrom(value) {
  */
 export function extractBackgroundNotificationData(taskPayload = {}) {
   const root = asObject(taskPayload) || {};
+  // iOS receives the APNs custom data directly. Expo's native request shape
+  // can also wrap it under request.content.data.
+  const contentData = asObject(root.request?.content?.data) || asObject(root.content?.data);
+  if (contentData) return contentData;
   const nestedRemoteMessage = asObject(root.notification);
   const remoteMessage = nestedRemoteMessage && (
     asObject(nestedRemoteMessage.data) || nestedRemoteMessage.messageId

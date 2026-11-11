@@ -23,7 +23,7 @@ import {
  * - Dedicated expand button opens full-screen gallery viewer.
  */
 export default function StackedImageCards({
-  borderless = false,
+  borderless = true,
   conversationId,
   currentUserId,
   conversationKey,
@@ -313,9 +313,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0, 0, 0, 0.16)',
   },
   cardFront: {
-    borderColor: 'rgba(255, 255, 255, 0.22)',
+    borderColor: 'transparent',
     borderRadius: 18,
-    borderWidth: 1.5,
+    borderWidth: 0,
     elevation: 6,
     overflow: 'hidden',
     position: 'relative',

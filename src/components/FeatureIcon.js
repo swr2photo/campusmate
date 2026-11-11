@@ -221,6 +221,7 @@ const ANDROID_ICON_MAP = {
   'pencil.fill': 'pencil',
   'pencil.circle': 'pencil-outline',
   'pencil.circle.fill': 'pencil',
+  'person.2': 'people-outline',
   'person.2.circle': 'people-circle',
   'person.2.fill': 'people',
   'person.2.slash': 'person-remove',

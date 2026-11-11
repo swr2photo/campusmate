@@ -106,18 +106,32 @@ function newMessageId() {
 
 async function queueGroupRecord(partyId, userId, epoch, type, encrypted, options = {}) {
   const id = options.clientMessageId || (RUST_BACKEND ? newMessageId() : doc(collection(requireFirebase().db, 'groupChats', partyId, 'messages')).id);
-  const record = { senderId: userId, epoch, type, encrypted: true, nonce: encrypted.nonce, ciphertext: encrypted.ciphertext };
+  const record = {
+    senderId: userId,
+    epoch,
+    type,
+    encrypted: true,
+    nonce: encrypted.nonce,
+    ciphertext: encrypted.ciphertext,
+  };
   const clientSentAt = options.clientSentAt || Date.now();
   await enqueueOfflineOperation(userId, 'sendGroupMessage', { partyId, id, record, clientSentAt }, { dedupeKey: `group-message:${id}` });
-  return { id, ...record, clientSentAt, pendingSync: true, sendStatus: 'queued' };
+  return {
+    id,
+    ...record,
+    ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+    clientSentAt,
+    pendingSync: true,
+    sendStatus: 'queued',
+  };
 }
 
-export async function sendGroupText(partyId, userId, epoch, text, key) {
+export async function sendGroupText(partyId, userId, epoch, text, key, options = {}) {
   const body = String(text || '').trim();
   if (!body) return;
   if (body.length > 4000) throw new Error('ข้อความยาวเกินไป');
-  const encrypted = encryptGroupText(body, key);
-  return queueGroupRecord(partyId, userId, epoch, 'text', encrypted);
+  const encrypted = encryptGroupText(body, key, options);
+  return queueGroupRecord(partyId, userId, epoch, 'text', encrypted, options);
 }
 
 export async function sendGroupImage(partyId, userId, epoch, mediaUrl, key, { caption = '', viewMode = 'chat', clientMessageId, clientSentAt, encryptedRecord } = {}) {
@@ -306,4 +320,55 @@ export async function loadOlderGroupMessages(partyId, cursor) {
     cursor: snapshot.docs.at(-1) || null,
     hasMore: snapshot.docs.length === 100,
   };
+}
+
+export async function reactToGroupMessage(partyId, messageId, currentUserId, emoji, desiredReaction) {
+  const safeEmoji = String(emoji || '').trim().slice(0, 16);
+  if (!partyId || !messageId || !currentUserId || (!safeEmoji && desiredReaction === undefined)) {
+    return false;
+  }
+  const { db } = requireFirebase();
+  const groupRef = doc(db, 'groupChats', partyId);
+  const messageRef = doc(db, 'groupChats', partyId, 'messages', messageId);
+  let changed = false;
+
+  await runTransaction(db, async (tx) => {
+    const groupSnap = await tx.get(groupRef);
+    if (!groupSnap.exists()) return;
+    const groupData = groupSnap.data() || {};
+    const memberIds = Array.isArray(groupData.memberIds) ? groupData.memberIds : [];
+    if (!memberIds.includes(currentUserId)) return;
+
+    const messageSnap = await tx.get(messageRef);
+    if (!messageSnap.exists()) return;
+    const messageData = messageSnap.data() || {};
+
+    const reactions = { ...(messageData.reactions || {}) };
+    const reactionTimes = { ...(messageData.reactionTimes || {}) };
+    const nextReaction = desiredReaction !== undefined
+      ? (desiredReaction ? String(desiredReaction).slice(0, 16) : null)
+      : (reactions[currentUserId] === safeEmoji ? null : safeEmoji);
+
+    if ((reactions[currentUserId] || null) === (nextReaction || null)) {
+      changed = true;
+      return;
+    }
+
+    if (nextReaction) {
+      reactions[currentUserId] = nextReaction;
+      reactionTimes[currentUserId] = serverTimestamp();
+    } else {
+      delete reactions[currentUserId];
+      delete reactionTimes[currentUserId];
+    }
+
+    tx.update(messageRef, {
+      reactions,
+      reactionTimes,
+      updatedAt: serverTimestamp(),
+    });
+    changed = true;
+  });
+
+  return changed;
 }

@@ -61,9 +61,9 @@ export function withAlpha(color, alpha) {
  * Tint for sheet and dialog glass. Large surfaces carry text over whatever is
  * behind them, so they keep part of the page color for legibility.
  */
-export function useSheetGlassTint() {
+export function useSheetGlassTint(strength = 0.42) {
   const { colors } = useTheme();
-  return withAlpha(colors.canvas, 0.42);
+  return withAlpha(colors.canvas, strength);
 }
 
 /**

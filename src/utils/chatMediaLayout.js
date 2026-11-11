@@ -21,7 +21,7 @@ export function chatTrackWidth(screenWidth, isPreview = false) {
 
 export function isGifMessage(item) {
   return item?.mediaType === 'gif' || String(item?.text || '').trim().toUpperCase() === '[GIF]'
-    || /(?:giphy\.com|\.gif(?:[?#]|$))/i.test(item?.mediaUrl || '');
+    || /(?:giphy\.com|klipy\.com|\.gif(?:[?#]|$))/i.test(item?.mediaUrl || '');
 }
 
 export function isChatMediaPlaceholder(text) {

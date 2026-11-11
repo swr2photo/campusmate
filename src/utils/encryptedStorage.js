@@ -79,14 +79,18 @@ function makeKey() {
     .join('');
 }
 
+const SECURE_STORE_STORAGE_OPTIONS = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+};
+
 async function readKey() {
   if (Platform.OS === 'web') return AsyncStorage.getItem(WEB_ENCRYPTION_KEY_ALIAS);
-  return SecureStore.getItemAsync(ENCRYPTION_KEY_ALIAS);
+  return SecureStore.getItemAsync(ENCRYPTION_KEY_ALIAS, SECURE_STORE_STORAGE_OPTIONS);
 }
 
 async function writeKey(key) {
   if (Platform.OS === 'web') return AsyncStorage.setItem(WEB_ENCRYPTION_KEY_ALIAS, key);
-  return SecureStore.setItemAsync(ENCRYPTION_KEY_ALIAS, key);
+  return SecureStore.setItemAsync(ENCRYPTION_KEY_ALIAS, key, SECURE_STORE_STORAGE_OPTIONS);
 }
 
 async function getOrCreateEncryptionKey() {

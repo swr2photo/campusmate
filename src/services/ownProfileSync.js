@@ -1,6 +1,7 @@
 import { subscribeToUserProfile } from './firestoreService';
 import { getOfflineQueue } from './offlineStorage';
 import { withServerFaceVerification } from '../utils/faceVerificationState';
+import { sameProfilePhoto } from '../utils/profilePhoto';
 
 // Only unsent edits on this device override a committed remote profile.
 // Verification remains server-owned even when a queued full profile is present.
@@ -13,7 +14,21 @@ export function mergePendingOwnProfile(serverProfile, pending = []) {
     if (operation.type === 'saveLocationEnabled') return { ...data, locationEnabled: payload.locationEnabled };
     return data;
   }, serverProfile);
-  return { ...withServerFaceVerification(merged, serverProfile), id: serverProfile.id };
+  const serverRevision = Number(serverProfile?.avatarRevision);
+  const pendingRevision = Number(merged?.avatarRevision);
+  const pendingAvatar = merged?.avatarUri;
+  const serverAvatar = serverProfile?.avatarUri;
+  const serverPhotoIsNewer = Number.isFinite(serverRevision)
+    && serverRevision > 0
+    && (!Number.isFinite(pendingRevision) || pendingRevision <= serverRevision)
+    && typeof serverAvatar === 'string'
+    && typeof pendingAvatar === 'string'
+    && !/^data:|^(?:file|content|ph):/i.test(pendingAvatar)
+    && !sameProfilePhoto(serverAvatar, pendingAvatar);
+  const reconciled = serverPhotoIsNewer
+    ? { ...merged, avatarUri: serverAvatar, avatarRevision: serverRevision }
+    : merged;
+  return { ...withServerFaceVerification(reconciled, serverProfile), id: serverProfile.id };
 }
 
 export function subscribeToOwnProfileUpdates(userId, onProfile, onError, isCurrentUser = () => true) {

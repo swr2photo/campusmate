@@ -8,6 +8,7 @@ import FeatureIcon from './FeatureIcon';
 import { useDecryptedMedia } from '../hooks/useDecryptedMedia';
 import { getChatImageBubbleSize, measureImageAspectRatio, getCachedAspectRatio, cacheAspectRatio } from '../utils/chatImageUtils';
 import { isRemoteImageUrl } from '../utils/imagePolicy';
+import { SkeletonBox } from './LikesSkeleton';
 
 /**
  * Drop-in image bubble for chat messages.
@@ -115,7 +116,7 @@ export default function DecryptedChatImage({
     >
       {loading && !displayUri ? (
         <View style={[styles.loadingContainer, isPreview && { minHeight: 0 }]}>
-          <ActivityIndicator color="#3B5AFE" size="small" />
+          <SkeletonBox width="100%" height="100%" borderRadius={0} />
         </View>
       ) : isUnavailable ? (
         <View style={styles.unavailableContainer}>

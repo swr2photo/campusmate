@@ -1,5 +1,6 @@
 import { compareConversationsByActivity } from '../utils/conversationOrder';
 import { MAX_GALLERY_PHOTOS } from '../data/profilePhotos';
+import { interestCardsShown, sanitizeInterestCards } from '../data/profileInterestCards';
 import { withServerFaceVerification } from '../utils/faceVerificationState';
 import { createReplySnapshot } from '../utils/messageReply';
 import { getR2AvatarOwnerId as getImageAvatarOwnerId } from '../utils/imagePolicy';
@@ -33,10 +34,12 @@ import { verifyImageSafety } from './imageModerationService';
 import { RUST_BACKEND, rpc, rustUid } from './rust/backend';
 import { liveQuery } from './rust/events';
 import { ts, withTimes } from './rust/time';
+import { isRoomClosed } from '../utils/matchState';
 import { uploadRawImage } from './rust/media';
 import * as FileSystem from 'expo-file-system/legacy';
 import { ACTIVITY_LABELS } from '../utils/formatters';
 import { getStudentAcademicProfile } from '../utils/studentId';
+import { getBangkokDateString } from '../utils/chatStreak';
 import { getRunningPace, sanitizeActivityDetails } from '../data/activityCategories';
 import {
   matchesActivityDetailFilters,
@@ -126,6 +129,7 @@ const matchingPreferenceFields = [
   'requirePhoto',
   'requireAvailability',
   'maxDistance',
+  'university',
 ];
 
 const DISCOVERY_COLLECTION = 'discoveryProfiles';
@@ -245,7 +249,7 @@ function sanitizeMatchingPreferences(value) {
       }
       return;
     }
-    if (field === 'faculty') {
+    if (['faculty', 'university'].includes(field)) {
       if (typeof currentValue === 'string') result[field] = currentValue.slice(0, 100);
       return;
     }
@@ -434,6 +438,9 @@ function sanitizeProfileForFirestore(userId, source = {}) {
         imageUrl: typeof a?.imageUrl === 'string' ? a.imageUrl.slice(0, 300) : '',
       })).filter((a) => a.id && a.name);
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'interestCards')) {
+    profile.interestCards = sanitizeInterestCards(source.interestCards);
   }
   if (Object.prototype.hasOwnProperty.call(source, 'spotifyTopGenres')) {
     if (Array.isArray(source.spotifyTopGenres)) {
@@ -654,7 +661,7 @@ function toPublicProfile(userId, data) {
     activityDetails: privacy.showActivity !== false,
     skill: privacy.showActivity !== false,
     pace: privacy.showActivity !== false,
-    interestCards: privacy.showActivity !== false,
+    interestCards: interestCardsShown(privacy),
   };
 
   publicProfileFields.forEach((field) => {
@@ -2327,10 +2334,21 @@ export function subscribeToConversations(currentUserId, callback, onError) {
         const latestMessage = messages[messages.length - 1];
         const visibleUnreadCounts = { ...(preparedData.unreadCounts || {}) };
         if (hasHistoryCutoff && !latestMessage) visibleUnreadCounts[currentUserId] = 0;
+        const [sortPartA] = [...(preparedData.participants || [])].sort();
+        const isUserA = currentUserId === sortPartA;
+        const rawStreak = preparedData.streak;
+        // Keep a day-0 record too: one person chatting today is the "egg is
+        // warming" step of the chat pet, before the first full day counts.
+        const myLastDate = rawStreak?.myLastDate || (isUserA ? rawStreak?.userALastDate : rawStreak?.userBLastDate) || null;
+        const peerLastDate = rawStreak?.peerLastDate || (isUserA ? rawStreak?.userBLastDate : rawStreak?.userALastDate) || null;
+        const streakData = rawStreak && (rawStreak.count > 0 || rawStreak.brokenCount > 0 || myLastDate || peerLastDate)
+          ? { ...rawStreak, myLastDate, peerLastDate }
+          : null;
         const hydratedConversation = {
           id: conversationId,
           ...preparedData,
           isHidden,
+          isClosed: isRoomClosed(preparedData),
           participantProfiles,
           profileId: otherUserId || preparedData.profileId,
           name: otherProfile.name || preparedData.name || 'CampusMate',
@@ -2342,6 +2360,7 @@ export function subscribeToConversations(currentUserId, callback, onError) {
           unreadCounts: visibleUnreadCounts,
           participantSettings: preparedData.participantSettings || {},
           mySettings,
+          streak: streakData,
           lastMessage: encryptionPending
             ? ENCRYPTED_PREVIEW
             : (latestMessage?.text || ENCRYPTED_PREVIEW),
@@ -2710,6 +2729,16 @@ function conversationRenderSignature(conversation) {
     lastPreview?.senderId,
     lastPreview?.sendStatus,
     Boolean(lastPreview?.pendingSync),
+    conversation.streak ? [
+      conversation.streak.count,
+      conversation.streak.lastCompletedDate,
+      conversation.streak.myLastDate,
+      conversation.streak.peerLastDate,
+      conversation.streak.brokenCount,
+      conversation.streak.brokenAt,
+      conversation.streak.longest,
+      conversation.streak.restoresUsedThisMonth,
+    ] : null,
   ]);
 }
 
@@ -3411,6 +3440,43 @@ export async function updateConversationMessage(conversationId, currentUserId, t
       if (uid !== currentUserId) unreadCounts[uid] = (unreadCounts[uid] || 0) + 1;
     });
 
+    const today = getBangkokDateString();
+    const existingStreak = data.streak || {};
+    const [partA] = [...participants].sort();
+    const isUserA = currentUserId === partA;
+    const userALastDate = isUserA ? today : (existingStreak.userALastDate || null);
+    const userBLastDate = !isUserA ? today : (existingStreak.userBLastDate || null);
+    let streakCount = Number(existingStreak.count || 0);
+    let longestStreak = Number(existingStreak.longest || 0);
+    let lastCompletedDate = existingStreak.lastCompletedDate || null;
+    let brokenCount = existingStreak.brokenCount || 0;
+    let brokenAt = existingStreak.brokenAt || null;
+
+    if (userALastDate === today && userBLastDate === today && lastCompletedDate !== today) {
+      const yesterday = getBangkokDateString(new Date(Date.now() - 24 * 3600 * 1000));
+      if (lastCompletedDate === yesterday) {
+        streakCount += 1;
+      } else {
+        if (streakCount > 0) {
+          brokenCount = streakCount;
+          brokenAt = Date.now();
+        }
+        streakCount = 1;
+      }
+      longestStreak = Math.max(longestStreak, streakCount);
+      lastCompletedDate = today;
+    }
+
+    const updatedStreak = {
+      count: streakCount,
+      longest: longestStreak,
+      lastCompletedDate,
+      userALastDate,
+      userBLastDate,
+      brokenCount,
+      brokenAt,
+    };
+
     transaction.set(messageRef, encryptedMessage);
     transaction.update(convRef, {
       lastMessage: ENCRYPTED_PREVIEW,
@@ -3419,10 +3485,16 @@ export async function updateConversationMessage(conversationId, currentUserId, t
       lastMessageId: messageId,
       unreadCounts,
       updatedAt: serverTimestamp(),
+      streak: updatedStreak,
     });
     created = true;
   });
   return created;
+}
+
+export async function restoreChatStreak(conversationId) {
+  if (RUST_BACKEND) return rpc('chatRestoreStreak', { conversationId });
+  return { restored: false };
 }
 
 async function updateConversationMessageLegacy(conversationId, currentUserId, text, options = {}) {
@@ -4082,7 +4154,17 @@ const RUST_PROFILE_FIELDS = [
 function rustProfileRecord(userId, result) {
   const profile = result?.profile;
   if (!profile) return null;
-  return normalizeProfileRecord(userId, withTimes(profile, ['updatedAt', 'createdAt', 'locationUpdatedAt', 'consentAcceptedAt']));
+  const record = normalizeProfileRecord(userId, withTimes(profile, ['updatedAt', 'createdAt', 'locationUpdatedAt', 'consentAcceptedAt']));
+  if (result.isAdmin !== undefined || profile.isAdmin !== undefined) {
+    record.isAdmin = Boolean(result.isAdmin ?? profile.isAdmin);
+  }
+  if (result.role || profile.role) {
+    record.role = result.role || profile.role;
+  }
+  if (result.email || profile.email) {
+    record.email = result.email || profile.email;
+  }
+  return record;
 }
 
 async function rustMyProfile() {

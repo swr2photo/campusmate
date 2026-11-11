@@ -4,6 +4,9 @@ import * as SecureStore from 'expo-secure-store';
 // SecureStore only allows alphanumeric, '.', '-', and '_'
 // Firebase keys usually look like "firebase:authUser:..." so we replace colons
 const sanitizeKey = (key) => key.replace(/[^a-zA-Z0-9.\-_]/g, '_');
+const SECURE_STORE_OPTIONS = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+};
 
 export const Storage = {
   getItem: async (key) => {
@@ -14,7 +17,7 @@ export const Storage = {
         return null;
       }
     }
-    return await SecureStore.getItemAsync(sanitizeKey(key));
+    return await SecureStore.getItemAsync(sanitizeKey(key), SECURE_STORE_OPTIONS);
   },
   setItem: async (key, value) => {
     if (Platform.OS === 'web') {
@@ -23,7 +26,7 @@ export const Storage = {
       } catch (e) {}
       return;
     }
-    await SecureStore.setItemAsync(sanitizeKey(key), value);
+    await SecureStore.setItemAsync(sanitizeKey(key), value, SECURE_STORE_OPTIONS);
   },
   removeItem: async (key) => {
     if (Platform.OS === 'web') {
@@ -32,6 +35,6 @@ export const Storage = {
       } catch (e) {}
       return;
     }
-    await SecureStore.deleteItemAsync(sanitizeKey(key));
+    await SecureStore.deleteItemAsync(sanitizeKey(key), SECURE_STORE_OPTIONS);
   }
 };

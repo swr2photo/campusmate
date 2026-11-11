@@ -21,20 +21,23 @@ import { markPushInboxRead } from '../services/notificationInboxService';
 import { RUST_BACKEND, rpc } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
 
-const AuthContext = createContext(null);
+const DEFAULT_AUTH_CONTEXT = Object.freeze({
+  authError: null,
+  isLoggedIn: false,
+  user: null,
+  isReady: false,
+  login: async () => {},
+  logout: async () => {},
+});
+
+const AuthContext = createContext(DEFAULT_AUTH_CONTEXT);
 const AUTH_READY_TIMEOUT_MS = 6000;
 
 export function AuthProvider({ children }) {
   const authRevision = useRef(0);
   const sessionUserId = useRef(null);
-  const [user, setUser] = useState(() => {
-    const cached = getFastBootMemory();
-    return cached?.user || null;
-  });
-  const [isReady, setIsReady] = useState(() => {
-    const cached = getFastBootMemory();
-    return Boolean(cached?.user);
-  });
+  const [user, setUser] = useState(null);
+  const [isReady, setIsReady] = useState(false);
   const [authError, setAuthError] = useState(null);
 
   useEffect(() => {
@@ -42,19 +45,18 @@ export function AuthProvider({ children }) {
     let unsubscribe;
     const bootRevision = authRevision.current;
 
-    // Fast-boot: hydrate user session instantly from local cache if returning user
+    // Fast-boot: pre-warm cache in memory, but never mark ready or authenticated before live auth verifies
     getFastBootData().then((fastBoot) => {
       if (!active || authRevision.current !== bootRevision) return;
-      if (fastBoot?.user) {
-        setUser(fastBoot.user);
-        setIsReady(true);
-      }
     }).catch(() => {});
 
     const timeoutId = setTimeout(() => {
       if (!active) return;
-      console.warn('[AuthContext] Firebase Auth initialization timed out; continuing to the sign-in screen.');
-      setAuthError(new Error('Firebase Authentication initialization timed out'));
+      console.warn('[AuthContext] Auth initialization timed out; continuing to the sign-in screen.');
+      setAuthError(new Error('Authentication initialization timed out'));
+      sessionUserId.current = null;
+      setUser(null);
+      void clearFastBootData();
       setIsReady(true);
     }, AUTH_READY_TIMEOUT_MS);
 
@@ -80,6 +82,9 @@ export function AuthProvider({ children }) {
       if (!active) return;
       authRevision.current += 1;
       clearTimeout(timeoutId);
+      sessionUserId.current = null;
+      setUser(null);
+      void clearFastBootData();
       setAuthError(error);
       setIsReady(true);
     };
@@ -292,6 +297,5 @@ export function AuthProvider({ children }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) throw new Error('useAuth must be used inside AuthProvider');
-  return context;
+  return context || DEFAULT_AUTH_CONTEXT;
 }

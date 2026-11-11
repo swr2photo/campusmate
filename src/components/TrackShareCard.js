@@ -1,5 +1,4 @@
 import { Pressable } from './NativePressable';
-import NativeCard from './NativeCard';
 import React, { useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
@@ -36,7 +35,7 @@ export default function TrackShareCard({
     : children;
 
   return (
-    <NativeCard accessibilityLabel={`${name || 'เพลง'}${artists ? ` โดย ${artists}` : ''}`} style={[styles.card, { width: cardWidth }]}>
+    <View accessibilityLabel={`${name || 'เพลง'}${artists ? ` โดย ${artists}` : ''}`} style={[styles.card, { width: cardWidth }]}>
       <View pointerEvents="none" style={styles.artwork}>
         <View style={[styles.sleeve, { width: cover, height: cover }]}>
           {albumArt ? <Image contentFit="cover" source={{ uri: albumArt }} style={styles.cover} /> : <View style={[styles.cover, styles.coverFallback]}><FeatureIcon color="#FFFFFF" name="music.note" size={24} /></View>}
@@ -47,7 +46,7 @@ export default function TrackShareCard({
         <Text numberOfLines={1} style={styles.artists}>{artists || 'ไม่ระบุศิลปิน'}</Text>
       </Pressable>
       <View style={styles.playButton}>{playControl}</View>
-    </NativeCard>
+    </View>
   );
 }
 

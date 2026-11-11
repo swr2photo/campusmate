@@ -489,6 +489,19 @@ export function getStudentGeneration(studentId, universityOrEmail = '') {
   return `รุ่น ${match.rule.generation(year)}`;
 }
 
+/** The digit ranges that carry the faculty and campus codes, for showing "ตำแหน่งหลัก". */
+export function getStudentIdPrimaryPositions(universityOrEmail = '') {
+  const rule = UNIVERSITY_STUDENT_ID_RULES[resolveUniversityRuleKey(universityOrEmail) || 'psu'];
+  if (!rule) return [];
+  const positions = [];
+  if (rule.facultySlice) {
+    positions.push({ key: 'faculty', label: 'รหัสคณะ', start: rule.facultySlice[0] + 1, end: rule.facultySlice[1] });
+  }
+  if (rule.campusSlice) {
+    positions.push({ key: 'campus', label: 'รหัสวิทยาเขต', start: rule.campusSlice[0] + 1, end: rule.campusSlice[1] });
+  }
+  return positions;
+}
 export const FACULTIES_BY_GROUP = [
   {
     group: 'เรียงตามรหัสคณะ',

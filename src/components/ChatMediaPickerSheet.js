@@ -24,6 +24,7 @@ import FeatureIcon from './FeatureIcon';
 import { project, rubberband } from '../utils/motion';
 import { showAlert } from '../utils/appAlert';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from './LiquidGlassSurface';
+import { SkeletonTiles } from './SkeletonRows';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 // Keep Android media access usable when Expo PHOTO is missing from the installed APK.
@@ -1617,8 +1618,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
         </View>
       ) : loading && assets.length === 0 ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator color={primary} size="large" />
-            <Text style={[styles.loadingText, { color: inkSoft }]}>กำลังโหลดรูปภาพและวิดีโอ...</Text>
+          <SkeletonTiles columns={3} count={12} gap={2} label="กำลังโหลดรูปภาพและวิดีโอ" />
         </View>
       ) : (
         <MediaPickerListErrorBoundary

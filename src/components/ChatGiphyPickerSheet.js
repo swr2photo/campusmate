@@ -22,10 +22,11 @@ import {
   fetchTrendingStickers,
   searchGifs,
   searchStickers,
-} from '../services/giphyService';
+} from '../services/klipyService';
 import { EMOJI_CATEGORIES } from '../data/iosEmojiCategories';
 import { project, rubberband } from '../utils/motion';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from './LiquidGlassSurface';
+import { SkeletonTiles } from './SkeletonRows';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
@@ -173,7 +174,7 @@ export default function ChatGiphyPickerSheet({
   // Palette tokens
   const bg = isDark ? '#121620' : '#FFFFFF';
   const glass = useLiquidGlass();
-  const glassTint = useSheetGlassTint();
+  const glassTint = useSheetGlassTint(0.72);
   const cardBg = isDark ? '#1E2433' : '#F1F5F9';
   const textPrimary = isDark ? '#F8FAFC' : '#0F172A';
   const textSecondary = isDark ? '#94A3B8' : '#64748B';
@@ -370,10 +371,10 @@ export default function ChatGiphyPickerSheet({
 
   const searchPlaceholder =
     activeTab === 'sticker'
-      ? 'ค้นหาสติกเกอร์ GIPHY...'
+      ? 'ค้นหาสติกเกอร์ KLIPY...'
       : activeTab === 'emoji'
       ? 'ค้นหาอิโมจิ...'
-      : 'ค้นหา GIPHY...';
+      : 'ค้นหา GIF จาก KLIPY (ไทย/อังกฤษ)...';
 
   return (
     <View style={styles.sheetWrapper}>
@@ -497,10 +498,7 @@ export default function ChatGiphyPickerSheet({
           />
         ) : loading ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator color={activePillBg} size="large" />
-            <Text style={[styles.loadingText, { color: textSecondary }]}>
-              {activeTab === 'sticker' ? 'กำลังโหลดสติกเกอร์...' : 'กำลังโหลด GIF จาก GIPHY...'}
-            </Text>
+            <SkeletonTiles columns={3} count={9} gap={4} label={activeTab === 'sticker' ? 'กำลังโหลดสติกเกอร์' : 'กำลังค้นหาภาพจาก KLIPY'} />
           </View>
         ) : mediaItems.length === 0 ? (
           <View style={styles.emptyContainer}>
@@ -540,6 +538,7 @@ export default function ChatGiphyPickerSheet({
                   contentFit="contain"
                   transition={120}
                   cachePolicy="memory-disk"
+                  recyclingKey={item.id}
                 />
               </Pressable>
             )}
@@ -588,10 +587,12 @@ export default function ChatGiphyPickerSheet({
                       >
                         <Image
                           source={{ uri: gif.previewUrl || gif.url }}
+                          placeholder={gif.blurPreview ? { uri: gif.blurPreview } : undefined}
                           style={StyleSheet.absoluteFill}
                           contentFit="cover"
                           transition={150}
                           cachePolicy="memory-disk"
+                          recyclingKey={gif.id}
                         />
                       </Pressable>
                     </View>
@@ -603,17 +604,15 @@ export default function ChatGiphyPickerSheet({
           />
         )}
 
-        {/* GIPHY Attribution (shown on sticker & gif tabs) */}
+        {/* KLIPY Attribution (shown on sticker & gif tabs) */}
         {activeTab !== 'emoji' && (
           <View style={styles.attributionRow}>
-            <Image
-              accessibilityLabel="Powered by GIPHY"
-              accessible
-              source={require('../../assets/giphy/powered-by-giphy-dark.png')}
-              tintColor={isDark ? undefined : '#0F172A'}
-              style={styles.attributionMark}
-              contentFit="contain"
-            />
+            <View style={styles.klipyAttributionBadge}>
+              <Text style={[styles.klipyPoweredText, { color: textSecondary }]}>Powered by</Text>
+              <View style={styles.klipyBrandBadge}>
+                <Text style={styles.klipyBrandText}>KLIPY</Text>
+              </View>
+            </View>
           </View>
         )}
 
@@ -878,6 +877,28 @@ const styles = StyleSheet.create({
     height: 30,
     flexShrink: 0,
   },
+  klipyAttributionBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  klipyPoweredText: {
+    fontSize: 11,
+    fontWeight: '500',
+    letterSpacing: 0.2,
+  },
+  klipyBrandBadge: {
+    backgroundColor: '#8B5CF6',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+  },
+  klipyBrandText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
   attributionMark: {
     width: 120,
     height: 15.6,
@@ -924,3 +945,5 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.95 }],
   },
 });
+
+export { default as ChatKlipyPickerSheet } from './ChatKlipyPickerSheet';

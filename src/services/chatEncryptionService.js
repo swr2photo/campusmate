@@ -7,7 +7,8 @@ import { collection, doc, getDoc, getDocFromServer, getDocs, limit, query, runTr
 import nacl from 'tweetnacl';
 import { requireFirebase } from './dbService';
 import { secureDiscoveryCall, secureDiscoveryConfigured } from './secureDiscoveryService';
-import { RUST_BACKEND, rpc } from './rust/backend';
+import { RUST_BACKEND, rpc, rustClient, waitForRustSession } from './rust/backend';
+import { findRetiredEnvelopeDevice } from './envelopeEviction.mjs';
 
 export const E2EE_VERSION = 1;
 export const E2EE_ALGORITHM = 'x25519-xsalsa20-poly1305.v1';
@@ -113,6 +114,12 @@ function randomDeviceId() {
   return bytesToBase64(Crypto.getRandomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 22);
 }
 
+const SECURE_STORE_IDENTITY_OPTIONS = {
+  // This is backup-migratable accessibility, not iCloud Keychain sync. Do not
+  // add unsupported synchronizable options or change the default access group.
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+};
+
 function identityStorageKey(userId) {
   return `${IDENTITY_STORAGE_PREFIX}${String(userId).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 }
@@ -120,7 +127,7 @@ function identityStorageKey(userId) {
 async function readIdentityValue(key) {
   if (Platform.OS === 'web') return AsyncStorage.getItem(key);
   try {
-    return await SecureStore.getItemAsync(key);
+    return await SecureStore.getItemAsync(key, SECURE_STORE_IDENTITY_OPTIONS);
   } catch (error) {
     throw createE2EEError(
       'E2EE_SECURE_STORAGE_UNAVAILABLE',
@@ -133,7 +140,7 @@ async function readIdentityValue(key) {
 async function writeIdentityValue(key, value) {
   if (Platform.OS === 'web') return AsyncStorage.setItem(key, value);
   try {
-    await SecureStore.setItemAsync(key, value);
+    await SecureStore.setItemAsync(key, value, SECURE_STORE_IDENTITY_OPTIONS);
   } catch (error) {
     throw createE2EEError(
       'E2EE_SECURE_STORAGE_UNAVAILABLE',
@@ -219,7 +226,7 @@ export async function clearEncryptionIdentity(userId) {
   if (Platform.OS === 'web') {
     await AsyncStorage.removeItem(storageKey);
   } else {
-    await SecureStore.deleteItemAsync(storageKey);
+    await SecureStore.deleteItemAsync(storageKey, SECURE_STORE_IDENTITY_OPTIONS);
   }
   identityLocks.delete(String(userId));
   publishLocks.delete(String(userId));
@@ -715,12 +722,11 @@ function addMissingDeviceEnvelopes(encryption, participantIds, participantProfil
     const profile = userId === currentUserId
       ? withIdentityDevice(participantProfiles?.[userId], identity)
       : participantProfiles?.[userId];
-    Object.entries(getEncryptionDevices(profile)).forEach(([deviceId, device]) => {
+    const profileDevices = getEncryptionDevices(profile);
+    Object.entries(profileDevices).forEach(([deviceId, device]) => {
       if (keyEnvelopes[userId][deviceId]) return;
       if (Object.keys(keyEnvelopes[userId]).length >= MAX_ENCRYPTION_DEVICES) {
-        const removableDeviceId = Object.keys(keyEnvelopes[userId]).find(
-          (existingDeviceId) => existingDeviceId !== identity.deviceId
-        );
+        const removableDeviceId = findRetiredEnvelopeDevice(Object.keys(keyEnvelopes[userId]), Object.keys(profileDevices), identity.deviceId);
         if (!removableDeviceId) return;
         delete keyEnvelopes[userId][removableDeviceId];
       }
@@ -1174,6 +1180,129 @@ export async function getOrFetchConversationKey(conversationId, currentUserId) {
       console.warn('[chatEncryptionService] Failed to retrieve conversationKey:', err?.message || err);
     }
     return null;
+  }
+}
+
+/**
+ * Automatically re-wrap a conversation key for a peer's newly registered device
+ * in response to a silent peer recovery push notification.
+ */
+export async function handlePeerKeyRecoveryRequest({ conversationId, targetUserId, newDeviceId }) {
+  if (!conversationId || !targetUserId || !newDeviceId) return false;
+  try {
+    let db;
+    let currentUserId;
+    if (RUST_BACKEND) {
+      currentUserId = await waitForRustSession();
+    } else {
+      const { requireAuth } = require('./authService');
+      const auth = requireAuth();
+      await auth.authStateReady();
+      currentUserId = auth.currentUser?.uid;
+      ({ db } = requireFirebase());
+    }
+    if (!currentUserId || currentUserId === targetUserId) return false;
+
+    if (RUST_BACKEND) {
+      // Never initialize/rotate a room key from a push request. Re-wrap only an
+      // existing key this device can decrypt, using server-authorized devices.
+      const client = rustClient();
+      const version = client.sessionVersion;
+      const isCurrent = () => client.user?.uid === currentUserId && client.sessionVersion === version;
+      if (!isCurrent()) return false;
+      const identity = await ensureEncryptionIdentity(currentUserId);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { conversation } = await rpc('getConversation', { conversationId });
+        const participants = conversation?.participants;
+        const encryption = conversation?.encryption;
+        if (!Array.isArray(participants) || participants.length !== 2
+          || !participants.includes(currentUserId) || !participants.includes(targetUserId)
+          || !isValidConversationEncryption(encryption)) return false;
+        if (isValidKeyEnvelope(encryption.keyEnvelopes?.[targetUserId]?.[newDeviceId])) return true;
+        if (!hasCurrentDeviceEnvelope(encryption, currentUserId, identity)) return false;
+        const key = getConversationKey(encryption, currentUserId, identity);
+        if (!key) return false;
+        const { profiles = [] } = await rpc('getConversationEncryptionProfiles', { conversationId, userIds: participants });
+        if (!isCurrent()) return false;
+        const resolved = Object.fromEntries(profiles.map(profile => [profile.id, profile]));
+        if (!getEncryptionDevices(resolved[targetUserId])?.[newDeviceId]?.publicKey) return false;
+        const next = addMissingDeviceEnvelopes(encryption, participants, resolved, identity, currentUserId, key);
+        if (next === encryption) return false;
+        try {
+          await rpc('chatSaveEncryption', { conversationId, revision: conversation.encryptionRevision || 0, encryption: next });
+          return true;
+        } catch (error) {
+          if (attempt === 0 && String(error?.code || '').includes('aborted')) continue;
+          throw error;
+        }
+      }
+      return false;
+    }
+
+    const identity = await ensureEncryptionIdentity(currentUserId).catch(() => null);
+    if (!identity) return false;
+
+    const convRef = doc(db, 'conversations', conversationId);
+    const convSnap = await getDocFromServer(convRef).catch(() => getDoc(convRef));
+    if (!convSnap?.exists()) return false;
+
+    const conv = convSnap.data() || {};
+    const participants = Array.isArray(conv.participants) ? conv.participants : [];
+    if (participants.length !== 2 || !participants.includes(currentUserId) || !participants.includes(targetUserId)) return false;
+
+    const encryption = conv.encryption;
+    if (!isValidConversationEncryption(encryption)) return false;
+
+    // If newDeviceId already has an envelope, we're done
+    if (isValidKeyEnvelope(encryption.keyEnvelopes?.[targetUserId]?.[newDeviceId])) {
+      return true;
+    }
+
+    // Check if this peer device has an envelope to open the conversationKey
+    if (!hasCurrentDeviceEnvelope(encryption, currentUserId, identity)) {
+      return false;
+    }
+
+    const conversationKey = getConversationKey(encryption, currentUserId, identity);
+    if (!conversationKey) return false;
+
+    // Resolve target user's profiles to get the new device public key
+    const participantProfiles = await resolveParticipantProfiles(
+      db,
+      conversationId,
+      participants,
+      conv.participantProfiles,
+      currentUserId,
+      identity
+    );
+
+    const targetDevice = getEncryptionDevices(participantProfiles[targetUserId])?.[newDeviceId];
+    if (!targetDevice?.publicKey) return false;
+
+    // Wrap the conversationKey for target's new device
+    const nextEncryption = addMissingDeviceEnvelopes(
+      encryption,
+      participants,
+      participantProfiles,
+      identity,
+      currentUserId,
+      conversationKey
+    );
+
+    if (JSON.stringify(nextEncryption) !== JSON.stringify(encryption)) {
+      const { requireAuth } = require('./authService');
+      if (requireAuth().currentUser?.uid !== currentUserId) return false;
+      await updateDoc(convRef, {
+        encryption: nextEncryption,
+        updatedAt: serverTimestamp(),
+      });
+      console.log(`[PeerKeyRecovery] Successfully re-wrapped conversationKey for ${targetUserId} (${newDeviceId}) in ${conversationId}`);
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('[PeerKeyRecovery] Recovery attempt failed:', err?.message || err);
+    return false;
   }
 }
 

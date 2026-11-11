@@ -8,13 +8,18 @@ import { resetBackendEvents } from './events';
 
 function normalize(user) {
   if (!user?.uid) return null;
+  const email = (user.email || '').toLowerCase().trim();
+  const isSuper = email === '6710210317@psu.ac.th' || email === 'doralaikon.th@gmail.com';
+  const explicitlyUserMode = user.isAdmin === false;
+  const isAdmin = !explicitlyUserMode && (isSuper || user.role === 'admin' || user.isAdmin === true);
   return {
     id: user.uid,
     email: user.email || '',
     displayName: null,
     photoURL: null,
     emailVerified: user.emailVerified === true,
-    role: user.role || 'user',
+    role: isAdmin ? 'admin' : (user.role || 'user'),
+    isAdmin,
     providerData: [],
     creationTime: null,
     lastSignInTime: null,
@@ -139,7 +144,7 @@ async function migrateFirebaseSession() {
   let auth;
   try { auth = getAuth(firebaseApp); } catch { return null; }
   if (typeof auth.authStateReady === 'function') {
-    await Promise.race([auth.authStateReady().catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+    await Promise.race([auth.authStateReady().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
   }
   const current = auth.currentUser;
   if (!current) return null;
@@ -173,7 +178,12 @@ export function subscribeToAuthChanges(callback, onError) {
       if (!user) user = await migrateFirebaseSession().catch((error) => { onError?.(error); return null; });
       if (user) resetBackendEvents();
     } catch (error) {
-      onError?.(error);
+      const code = String(error?.code || '');
+      const msg = String(error?.message || '');
+      const isUnauth = error?.status === 401 || code === 'unauthenticated' || msg.includes('กรุณาเข้าสู่ระบบ');
+      if (!isUnauth) {
+        onError?.(error);
+      }
     } finally {
       restored = true;
       forward(client.user);

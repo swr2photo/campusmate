@@ -27,25 +27,31 @@ import {
   subscribeToIncomingCalls,
 } from '../services/callSignalingService';
 import { dismissIncomingCallNotification } from '../services/notificationService';
+import { hasNativeCallRuntime, initializeNativeCallRuntime } from '../services/nativeCallRuntime';
 import { isCallFeatureAllowed } from '../utils/featureFlags';
 import { showAlert } from '../utils/appAlert';
+import { isExpoGoRuntime } from '../utils/expoGoRuntime';
+import { withTimeout } from '../utils/withTimeout';
 
 const CallContext = createContext(null);
 
 // The call UI drags in LiveKit and WebRTC, which are irrelevant to every session
 // that never places a call, so the chunk is only fetched once one starts.
-const CallModal = lazy(async () => {
-  try {
-    const { registerGlobals } = await import('@livekit/react-native');
-    if (typeof registerGlobals === 'function') registerGlobals();
-  } catch (_) {}
-  return import('../components/CallModal');
-});
+const CallModal = lazy(() => import('../components/CallModal'));
+
+function showCallUnavailable() {
+  const message = isExpoGoRuntime()
+    ? 'Expo Go ไม่มีโมดูลสำหรับการโทร กรุณาเปิด CampusMate รุ่นที่ติดตั้งบนเครื่องเพื่อโทรหรือรับสาย'
+    : Platform.OS === 'web'
+      ? 'กรุณาเปิดแอป CampusMate บนโทรศัพท์เพื่อโทรหรือรับสาย'
+      : 'แอปที่ติดตั้งอยู่เปิดระบบโทรไม่ได้ กรุณาอัปเดต CampusMate แล้วลองใหม่';
+  showAlert('ระบบโทรใช้ไม่ได้บนแอปรุ่นนี้', message, { tone: 'warning' });
+}
 
 const CALL_TIMEOUT_MS = 45000; // 45 seconds timeout for unanswered calls
 
 export function CallProvider({ children }) {
-  const { user } = useAuth();
+  const { user, isReady } = useAuth();
   const { profile } = useAppProfile();
   const { sendMessage } = useAppActions();
   const { conversations } = useAppConversations();
@@ -65,6 +71,10 @@ export function CallProvider({ children }) {
 
   const activeCallRef = useRef(null);
   activeCallRef.current = activeCall;
+  const dismissedCallId = useRef(null);
+  const acceptingRef = useRef(null);
+  const [acceptingId, setAcceptingId] = useState(null);
+  const [acceptError, setAcceptError] = useState(null);
 
   const callTimeoutTimerRef = useRef(null);
 
@@ -161,6 +171,10 @@ export function CallProvider({ children }) {
       }
       if (receiverId === myId) {
         showAlert('ไม่สามารถโทรได้', 'ไม่สามารถโทรหาตนเองได้', { tone: 'danger' });
+        return;
+      }
+      if (!initializeNativeCallRuntime()) {
+        showCallUnavailable();
         return;
       }
 
@@ -309,22 +323,47 @@ export function CallProvider({ children }) {
 
   // Accept incoming call
   const handleAcceptCall = useCallback(async () => {
-    if (!activeCall?.id) return;
-    clearCallTimeout();
-    dismissIncomingCallNotification(activeCall.id);
+    const id = activeCall?.id;
+    if (!id || activeCallRef.current?.id !== id || acceptingRef.current === id) return;
+    if (!initializeNativeCallRuntime()) {
+      showCallUnavailable();
+      return;
+    }
+    acceptingRef.current = id;
+    setAcceptingId(id);
+    setAcceptError(null);
     try {
-      await acceptCall(activeCall.id);
+      await withTimeout(() => acceptCall(id), 12000);
+      if (activeCallRef.current?.id === id) {
+        clearCallTimeout();
+        dismissIncomingCallNotification(id);
+      }
     } catch (err) {
+      if (activeCallRef.current?.id === id) setAcceptError({ id, message: 'รับสายไม่สำเร็จ กรุณาลองอีกครั้ง' });
       console.error('[CallContext] Failed to accept call:', err);
+    } finally {
+      if (acceptingRef.current === id) {
+        acceptingRef.current = null;
+        setAcceptingId(null);
+      }
     }
   }, [activeCall, clearCallTimeout]);
+
+  const dismissLocalCall = useCallback((id) => {
+    if (!id || activeCallRef.current?.id !== id) return false;
+    dismissedCallId.current = id;
+    activeCallRef.current = null;
+    clearCallTimeout();
+    setIsCallModalOpen(false);
+    setActiveCall(null);
+    dismissIncomingCallNotification(id);
+    return true;
+  }, [clearCallTimeout]);
 
   // Reject incoming call
   const handleRejectCall = useCallback(
     async (reason = 'declined') => {
-      if (!activeCall?.id) return;
-      clearCallTimeout();
-      dismissIncomingCallNotification(activeCall.id);
+      if (!dismissLocalCall(activeCall?.id)) return;
       try {
         await rejectCall(activeCall.id, reason);
         recordCallInChat(activeCall, 0);
@@ -332,15 +371,13 @@ export function CallProvider({ children }) {
         console.error('[CallContext] Failed to reject call:', err);
       }
     },
-    [activeCall, clearCallTimeout, recordCallInChat]
+    [activeCall, dismissLocalCall, recordCallInChat]
   );
 
   // End active call
   const handleEndCall = useCallback(
     async (durationSeconds = 0) => {
-      if (!activeCall?.id) return;
-      clearCallTimeout();
-      dismissIncomingCallNotification(activeCall.id);
+      if (!dismissLocalCall(activeCall?.id)) return;
       try {
         await endCall(activeCall.id, durationSeconds);
         recordCallInChat(activeCall, durationSeconds);
@@ -348,7 +385,7 @@ export function CallProvider({ children }) {
         console.error('[CallContext] Failed to end call:', err);
       }
     },
-    [activeCall, clearCallTimeout, recordCallInChat]
+    [activeCall, dismissLocalCall, recordCallInChat]
   );
 
   // Close modal cleanup
@@ -363,10 +400,12 @@ export function CallProvider({ children }) {
 
   // Subscribe to incoming calls
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!currentUserId || !isReady || !hasNativeCallRuntime()) return;
 
     const unsubscribe = subscribeToIncomingCalls(currentUserId, (incomingCall) => {
+      if (incomingCall?.id && incomingCall.id === dismissedCallId.current) return;
       if (incomingCall && !activeCallRef.current) {
+        if (!initializeNativeCallRuntime()) return;
         setActiveCall(incomingCall);
         setIsCallModalOpen(true);
         // Let the caller know the phone is ringing
@@ -391,13 +430,14 @@ export function CallProvider({ children }) {
       unsubscribe();
       clearCallTimeout();
     };
-  }, [currentUserId, clearCallTimeout, recordCallInChat]);
+  }, [currentUserId, isReady, clearCallTimeout]);
 
   // Subscribe to active call state updates
   useEffect(() => {
     if (!activeCall?.id) return;
 
     const unsubscribe = subscribeToCall(activeCall.id, (updated) => {
+      if (activeCallRef.current?.id !== activeCall.id) return;
       if (!updated) {
         handleCloseModal();
         return;
@@ -414,6 +454,11 @@ export function CallProvider({ children }) {
   const openIncomingCallFromNotification = useCallback(
     async (callId, fallbackData = null) => {
       if (!callId && !fallbackData) return;
+      if (!initializeNativeCallRuntime()) {
+        if (callId) dismissIncomingCallNotification(callId);
+        showCallUnavailable();
+        return;
+      }
       try {
         let callObj = null;
         if (callId) {
@@ -465,6 +510,8 @@ export function CallProvider({ children }) {
             isOpen={isCallModalOpen}
             onAccept={handleAcceptCall}
             onClose={handleCloseModal}
+            accepting={!!activeCall?.id && acceptingId === activeCall.id}
+            acceptError={activeCall?.id === acceptError?.id ? acceptError?.message : null}
             onEnd={handleEndCall}
             onReject={handleRejectCall}
           />
@@ -480,4 +527,8 @@ export function useCall() {
     throw new Error('useCall must be used within a CallProvider');
   }
   return ctx;
+}
+
+export function useOptionalCall() {
+  return useContext(CallContext) || { isCallActive: false };
 }

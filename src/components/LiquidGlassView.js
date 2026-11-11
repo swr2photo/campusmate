@@ -135,7 +135,9 @@ export default function LiquidGlassView({
   const resolvedTint =
     fallbackTint ||
     (Platform.OS === 'ios'
-      ? 'systemMaterial'
+      ? isDark
+        ? 'systemUltraThinMaterialDark'
+        : 'systemUltraThinMaterialLight'
       : isDark
       ? 'dark'
       : 'light');

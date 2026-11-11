@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat,
   withSequence, withSpring, withTiming,
@@ -139,7 +139,7 @@ function Dot({ color, index, still }) {
  * the native splash frame; `mode="settled"` starts finished. `exit` (0→1) is
  * driven by the launch overlay.
  */
-export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit, hint, hintDelay = 700 }) {
+export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit, hint, hintDelay = 700, onReady }) {
   const reduceMotion = useReducedMotion();
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -154,6 +154,18 @@ export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit,
   const shine = useSharedValue(0);
   const tagline = useSharedValue(intro ? 0 : 1);
   const [showHint, setShowHint] = useState(false);
+
+  const layoutReadyRef = useRef(false);
+  const imageReadyRef = useRef(false);
+  const notifiedReadyRef = useRef(false);
+
+  const checkReady = useCallback(() => {
+    if (notifiedReadyRef.current) return;
+    if (layoutReadyRef.current && imageReadyRef.current) {
+      notifiedReadyRef.current = true;
+      onReady?.();
+    }
+  }, [onReady]);
 
   useEffect(() => {
     if (!intro) return;
@@ -201,7 +213,12 @@ export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit,
   const hintStyle = useAnimatedStyle(() => ({ opacity: 1 - (exit ? exit.get() : 0) }));
 
   const tileInset = NATIVE_LOGO_SIZE * TILE_INSET;
+  const tileRadius = NATIVE_LOGO_SIZE * TILE_RADIUS;
   const wordTop = cy + SETTLED_OFFSET + SETTLED_SIZE / 2 + 26;
+  const glowShadow = Platform.OS === 'android'
+    ? { boxShadow: `0 16px 36px ${withAlpha(palette.glow, isDark ? 0.48 : 0.38)}` }
+    : { shadowColor: palette.glow, shadowOffset: { width: 0, height: 16 }, shadowOpacity: 0.38, shadowRadius: 26 };
+
   let letterIndex = 0;
 
   return (
@@ -209,6 +226,8 @@ export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit,
       onLayout={({ nativeEvent }) => {
         const { width, height } = nativeEvent.layout;
         if (width && height && (width !== size.width || height !== size.height)) setSize({ width, height });
+        layoutReadyRef.current = true;
+        checkReady();
       }}
       style={[styles.root, { backgroundColor: fromColor || palette.background[0] }]}
     >
@@ -225,9 +244,19 @@ export default function LaunchScene({ mode = 'settled', isDark, fromColor, exit,
       <Animated.View pointerEvents="none" style={[styles.logo, { left: cx - NATIVE_LOGO_SIZE / 2, top: cy - NATIVE_LOGO_SIZE / 2 }, logoStyle]}>
         <PulseRing color={palette.accent} delay={intro ? 620 : 0} still={still} />
         <PulseRing color={palette.accent} delay={intro ? 1770 : 1150} still={still} />
-        <View style={[styles.glow, { top: tileInset + 6, left: tileInset + 6, right: tileInset + 6, bottom: tileInset + 6, borderRadius: NATIVE_LOGO_SIZE * TILE_RADIUS, shadowColor: palette.glow }]} />
-        <Image accessibilityIgnoresInvertColors contentFit="contain" source={APP_ICON} style={StyleSheet.absoluteFill} />
-        <View style={[styles.tile, { top: tileInset, left: tileInset, right: tileInset, bottom: tileInset, borderRadius: NATIVE_LOGO_SIZE * TILE_RADIUS }]}>
+        <View style={[styles.glow, { top: tileInset + 6, left: tileInset + 6, right: tileInset + 6, bottom: tileInset + 6, borderRadius: tileRadius }, glowShadow]} />
+        <Image
+          accessibilityIgnoresInvertColors
+          contentFit="contain"
+          onLoad={() => {
+            imageReadyRef.current = true;
+            checkReady();
+          }}
+          source={APP_ICON}
+          style={StyleSheet.absoluteFill}
+          transition={0}
+        />
+        <View collapsable={false} style={[styles.tile, { top: tileInset, left: tileInset, right: tileInset, bottom: tileInset, borderRadius: tileRadius }]}>
           <Animated.View style={[styles.shine, shineStyle]}>
             <LinearGradient colors={['rgba(255,255,255,0)', 'rgba(255,255,255,0.55)', 'rgba(255,255,255,0)']} end={{ x: 1, y: 0.5 }} start={{ x: 0, y: 0.5 }} style={StyleSheet.absoluteFill} />
           </Animated.View>
@@ -262,7 +291,7 @@ const styles = StyleSheet.create({
   glyph: { position: 'absolute' },
   logo: { position: 'absolute', width: NATIVE_LOGO_SIZE, height: NATIVE_LOGO_SIZE, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', width: NATIVE_LOGO_SIZE, height: NATIVE_LOGO_SIZE, borderRadius: NATIVE_LOGO_SIZE / 2, borderWidth: 2 },
-  glow: { position: 'absolute', backgroundColor: '#2F6FE4', shadowOffset: { width: 0, height: 16 }, shadowOpacity: 0.38, shadowRadius: 26, elevation: 14 },
+  glow: { position: 'absolute', backgroundColor: '#2F6FE4' },
   tile: { position: 'absolute', overflow: 'hidden' },
   shine: { position: 'absolute', top: -NATIVE_LOGO_SIZE * 0.3, bottom: -NATIVE_LOGO_SIZE * 0.3, left: NATIVE_LOGO_SIZE * 0.25, width: NATIVE_LOGO_SIZE * 0.32 },
   copy: { position: 'absolute', left: 24, right: 24, alignItems: 'center', gap: 6 },

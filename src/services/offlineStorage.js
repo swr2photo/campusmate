@@ -1,3 +1,4 @@
+import { isOperationDue, offlineRetryDelayMs } from './offlineRetryPolicy.mjs';
 import {
   getEncryptedItem,
   setEncryptedItem,
@@ -150,6 +151,7 @@ async function markQueuedOperationAttempt(userId, operationIdToUpdate, error) {
         ? {
             ...operation,
             attempts: (operation.attempts || 0) + 1,
+            nextAttemptAt: Date.now() + offlineRetryDelayMs((operation.attempts || 0) + 1),
             lastAttemptAt: Date.now(),
             lastError: String(error?.message || error || 'Unknown sync error').slice(0, 300),
           }
@@ -209,6 +211,7 @@ export async function flushOfflineQueue(userId, executeOperation) {
   let syncedCount = 0;
 
   for (const operation of initialQueue) {
+    if (!isOperationDue(operation, Date.now())) continue;
     try {
       await executeOperation(operation);
       await removeQueuedOperation(userId, operation.id);

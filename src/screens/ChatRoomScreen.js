@@ -1,4 +1,6 @@
 import { useChatImageOutbox } from '../context/ChatImageOutboxContext';
+import { mergeMessageEdit } from '../utils/messageEditState';
+import { isRoomClosed } from '../utils/matchState';
 import ChatImageUploadBubble from '../components/ChatImageUploadBubble';
 import { Pressable } from '../components/NativePressable';
 import { useChatPresence } from '../context/ChatPresenceContext';
@@ -8,9 +10,12 @@ import { AppTextInput as TextInput } from '../components/AppText';
 import { randomUUID } from 'expo-crypto';
 import { stageVideoUpgrade, cancelVideoUpgrade, resumeVideoUpgrades } from '../services/videoUpgradeService';
 import { exportChatVideo, discardVideoExport } from '../services/videoProcessingService';
+import { SkeletonRows } from '../components/SkeletonRows';
 import ChatVideoBubble from '../components/ChatVideoBubble';
 import ChatVideoComposer from '../components/ChatVideoComposer';
 import ChatCameraModal from '../components/ChatCameraModal';
+import ChatCallMenuButton from '../components/ChatCallMenuButton';
+import ChatPlusMenuButton from '../components/ChatPlusMenuButton';
 import ChatMediaComposer from '../components/ChatMediaComposer';
 import ChatProtectedImageBubble from '../components/ChatProtectedImageBubble';
 import { pickChatVideo } from '../services/chatVideoService';
@@ -58,6 +63,7 @@ import { useRemoteImage } from '../utils/useRemoteImage';
 import { getMessageReactionSummary, recordReactionUsage, useDefaultMessageReaction, useQuickReactions } from '../utils/messageReactions';
 import { radius, spacing, type, useTheme } from '../theme';
 import FeatureIcon from '../components/FeatureIcon';
+import MatchPairIntro from '../components/match/MatchPairIntro';
 import { formatReadableDate } from '../utils/formatters';
 import { canCancelMeetup, isMeetupExpired } from '../utils/meetupTime';
 import InstagramMessageOverlay from '../components/InstagramMessageOverlay';
@@ -80,6 +86,13 @@ import ChatImageEditorModal from '../components/ChatImageEditorModal';
 import { Image as ExpoImage } from 'expo-image';
 import ReportModal from '../components/ReportModal';
 import ChatSettingsSheet from '../components/ChatSettingsSheet';
+import * as Haptics from 'expo-haptics';
+import ChatStreakBadge from '../components/ChatStreakBadge';
+import { pickSparkMessage } from '../utils/chatStreak';
+import StreakCareBar from '../components/streak/StreakCareBar';
+import ChatPetSheet from '../components/streak/ChatPetSheet';
+import { useMembership } from '../context/MembershipContext';
+import { restoreChatStreak } from '../services/firestoreService';
 import {
   extractFirstImageUrl,
   getPastedImageFromClipboard,
@@ -160,6 +173,8 @@ function preferCachedDecryption(messages, cachedMessages) {
     if (message?.id) cachedById.set(message.id, message);
   });
   return messages.map((message) => {
+    const editing = cachedById.get(message?.id);
+    if (editing?.localEdit) return mergeMessageEdit(editing, message);
     if (!message?.id || !message.decryptionFailed) return message;
     const cached = cachedById.get(message.id);
     if (!cached || cached.decryptionFailed || !cached.text) return message;
@@ -224,14 +239,14 @@ function formatRelativeTime(timestamp) {
   return `${Math.floor(months / 12) || 1} ปีที่แล้ว`;
 }
 
-function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaViewedAt) {
+function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaViewedAt, hasReadReceipts = false) {
   const sentDate = toDate(messageTimestamp(item));
   if (!sentDate) return '';
   const sentTime = format24Time(sentDate);
   const editedSuffix = (item.isEdited || item.editedAt) ? ' · แก้ไขแล้ว' : '';
 
   if (mine && item.sendStatus === 'failed') return 'ส่งไม่สำเร็จ · แตะเพื่อลองใหม่';
-  if (mine && isLatest) {
+  if (mine && (isLatest || hasReadReceipts)) {
     if (item.sendStatus === 'queued') return 'รอเชื่อมต่อเพื่อส่ง';
     if (item.pendingSync) {
       return 'กำลังส่ง...';
@@ -249,10 +264,12 @@ function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaV
 
     if (isReadByOther) {
       const readTime = readDate ? format24Time(readDate) : sentTime;
-      return `อ่านแล้วเมื่อ ${readTime}${editedSuffix}`;
+      return hasReadReceipts ? `✓✓ อ่านแล้วเมื่อ ${readTime}${editedSuffix}` : `อ่านแล้วเมื่อ ${readTime}${editedSuffix}`;
     }
 
-    return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
+    if (isLatest) {
+      return hasReadReceipts ? `✓ ส่งแล้วเมื่อ ${sentTime}${editedSuffix}` : `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
+    }
   }
 
   if (item.isEdited || item.editedAt) {
@@ -268,7 +285,7 @@ export default function ChatRoomScreen() {
   const { confirm } = useConfirm();
   const { activeCall, canCall, startVoiceCall, startVideoCall, acceptCall } = useCall();
   const { colors, isDark } = useTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const insets = useSafeAreaInsets();
   const { chatId } = useLocalSearchParams();
   const { allConversations, conversations } = useAppConversations();
@@ -292,6 +309,12 @@ export default function ChatRoomScreen() {
   } = useAppActions();
   const currentUserId = profile?.id;
   const normalizedChatId = Array.isArray(chatId) ? chatId[0] : chatId;
+  const editScopeRef = useRef(null);
+  editScopeRef.current = `${currentUserId}:${normalizedChatId}`;
+  useEffect(() => {
+    editScopeRef.current = `${currentUserId}:${normalizedChatId}`;
+    return () => { editScopeRef.current = null; };
+  }, [currentUserId, normalizedChatId]);
   const chat = useMemo(
     () => conversations.find((conversation) => conversation.id === normalizedChatId)
       || (allConversations || []).find((conversation) => conversation.id === normalizedChatId)
@@ -386,16 +409,24 @@ export default function ChatRoomScreen() {
     ...POPULAR_CHAT_EMOJIS,
   ])), [configuredQuickReactions]);
 
+  const [pendingReactions, setPendingReactions] = useState({});
   const handleReact = useCallback(async (item, emoji) => {
     if (!chat?.id || !item?.id || !emoji) return;
     setActionMessage(null);
     void recordReactionUsage(emoji);
+    setPendingReactions((current) => {
+      const mine = Object.prototype.hasOwnProperty.call(current, item.id)
+        ? current[item.id]
+        : (item.reactions?.[currentUserId] || null);
+      return { ...current, [item.id]: mine === emoji ? null : emoji };
+    });
     try {
       await reactToMessageInChat(chat.id, item.id, emoji);
     } catch (e) {
       console.error('react message error:', e);
+      setPendingReactions(({ [item.id]: _dropped, ...rest }) => rest);
     }
-  }, [chat?.id, reactToMessageInChat]);
+  }, [chat?.id, currentUserId, reactToMessageInChat]);
 
   const handleQuickReact = useCallback((item) => {
     handleReact(item, defaultQuickReaction);
@@ -516,6 +547,8 @@ export default function ChatRoomScreen() {
 
   const flatListPerf = useMemo(() => getFlatListPerformanceConfig(), []);
   const [inputText, setInputText] = useState('');
+  const editDraftRef = useRef(null);
+  editDraftRef.current = { id: editingMessage?.id, text: inputText };
   const [showQuickEmoji, setShowQuickEmoji] = useState(false);
   const [sending, setSending] = useState(false);
   const [selectedImage, setSelectedImage] = useState(null);
@@ -672,6 +705,7 @@ export default function ChatRoomScreen() {
         const stamp = [
           currentKey ? 'key-ready' : 'key-pending',
           toDate(doc.createdAt)?.getTime() || 0, doc.pendingSync || '', doc.sendStatus || '',
+          doc.text || '', doc.isEdited || '', toDate(doc.editedAt)?.getTime() || 0,
           doc.ciphertext || '',
           doc.nonce || '',
           JSON.stringify(doc.reactions || {}),
@@ -865,10 +899,38 @@ export default function ChatRoomScreen() {
         uniqueMessages.push(msg);
       }
     }
-    return uniqueMessages.sort(
+    const sorted = uniqueMessages.sort(
       (a, b) => (toDate(messageTimestamp(a))?.getTime() || 0) - (toDate(messageTimestamp(b))?.getTime() || 0)
     );
-  }, [chat?.messages, currentUserId, imageUploadMessages, localPendingMediaMessages, scopedDirectMessages, scopedOlderMessages]);
+    if (!currentUserId || !Object.keys(pendingReactions).length) return sorted;
+    return sorted.map((message) => {
+      if (!Object.prototype.hasOwnProperty.call(pendingReactions, message.id)) return message;
+      const reactions = { ...(message.reactions || {}) };
+      if (pendingReactions[message.id]) reactions[currentUserId] = pendingReactions[message.id];
+      else delete reactions[currentUserId];
+      return { ...message, reactions };
+    });
+  }, [chat?.messages, currentUserId, imageUploadMessages, localPendingMediaMessages, pendingReactions, scopedDirectMessages, scopedOlderMessages]);
+
+  // A pending reaction goes once the live messages carry the same one.
+  useEffect(() => {
+    if (!scopedDirectMessages || !currentUserId) return;
+    setPendingReactions((current) => {
+      const ids = Object.keys(current);
+      if (!ids.length) return current;
+      const live = new Map(scopedDirectMessages.map((message) => [message.id, message]));
+      let changed = false;
+      const next = { ...current };
+      for (const id of ids) {
+        const message = live.get(id);
+        if (message && (message.reactions?.[currentUserId] || null) === current[id]) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [currentUserId, scopedDirectMessages]);
 
   const handleUnsend = useCallback(async (item) => {
     if (!chat?.id || !item?.id) return;
@@ -963,6 +1025,7 @@ export default function ChatRoomScreen() {
 
   const isMatchActive = useMemo(() => {
     if (!otherUserId) return true;
+    if (isRoomClosed(chat)) return false;
     if (chat?.id && !chat.isHidden) return true;
     if (matchedProfileIds?.includes(otherUserId)) return true;
     const isIncoming = (acceptedIncomingLikes || []).some((like) => like.id === otherUserId);
@@ -1091,6 +1154,43 @@ export default function ChatRoomScreen() {
       });
     }
   }, [otherUserId]);
+
+  // The server checks the same entitlement before restoring, so read it from
+  // membership rather than the profile (which never carried a plus flag).
+  const isPlus = Boolean(useMembership().plus);
+  const [petSheetOpen, setPetSheetOpen] = useState(false);
+
+  const handleQuickSpark = useCallback(async (kind = 'feed') => {
+    if (!chat?.id) return;
+    try {
+      void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Medium);
+      await sendMessage(chat.id, pickSparkMessage(kind));
+      void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      console.warn('[QuickSpark] Error:', err);
+      showAlert('ป้อนไฟไม่สำเร็จ', 'ส่งข้อความไม่ได้ในขณะนี้ ลองอีกครั้งนะ');
+    }
+  }, [chat?.id, sendMessage]);
+
+  const handleRestoreStreak = useCallback(async () => {
+    if (!chat?.id) return;
+    try {
+      void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Medium);
+      const res = await restoreChatStreak(chat.id);
+      if (!res?.restored) {
+        showAlert('กู้ไฟไม่สำเร็จ', 'ยังกู้ไฟไม่ได้ในขณะนี้ ลองใหม่อีกครั้งภายหลัง');
+        return;
+      }
+      void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType.Success);
+      showAlert('ปลุกน้องไฟสำเร็จ! 🔥', `ไฟกลับมาเป็น ${res.restoredStreak} วันแล้ว (เหลือสิทธิ์กู้เดือนนี้ ${res.restoresRemaining} ครั้ง)`);
+    } catch (err) {
+      showAlert('กู้ไฟไม่สำเร็จ', err?.message || 'ไม่สามารถกู้ไฟได้ในขณะนี้');
+    }
+  }, [chat?.id]);
+
+  const handleStreakAction = useCallback((kind) => (
+    kind === 'restore' ? handleRestoreStreak() : handleQuickSpark(kind)
+  ), [handleQuickSpark, handleRestoreStreak]);
 
   useEffect(() => {
     setPartnerProfileDirect(null);
@@ -1778,6 +1878,7 @@ export default function ChatRoomScreen() {
 
   const handleSend = async () => {
     if (editingMessage) {
+      const editScope = editScopeRef.current;
       const editTarget = editingMessage;
       const trimmed = inputText.trim();
       const msgDate = toDate(editTarget.createdAt || editTarget.time);
@@ -1792,9 +1893,11 @@ export default function ChatRoomScreen() {
       }
       setSending(true);
       try {
-        handleCancelEdit();
-        await editMessageInChat(chat.id, editTarget.id, trimmed);
+        await editMessageInChat(chat.id, editTarget.id, trimmed, editTarget);
+        if (editScopeRef.current === editScope && editDraftRef.current?.id === editTarget.id
+          && editDraftRef.current.text.trim() === trimmed) handleCancelEdit();
       } catch (error) {
+        if (!editScope || editScopeRef.current !== editScope) return;
         console.error('edit message error:', error);
         showAlert('แก้ไขข้อความไม่สำเร็จ', error?.message || 'เกิดข้อผิดพลาดในการแก้ไขข้อความ', { tone: 'danger' });
       } finally {
@@ -1810,20 +1913,23 @@ export default function ChatRoomScreen() {
     const trimmed = inputText.trim();
     if (!trimmed || sending || uploadingMedia || !chat?.id || !isMatchActive) return;
 
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    setNewMessagesBelow(0);
+    const wasNearBottom = isNearBottomRef.current;
+    if (wasNearBottom) {
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      setNewMessagesBelow(0);
+    }
     setSending(true);
     setInputText('');
     setShowQuickEmoji(false);
     const replySnapshot = replyingTo;
     setReplyingTo(null);
-    scrollToLatest(true, true);
+    if (wasNearBottom) scrollToLatest(true, true);
     try {
       await sendMessage(chat.id, trimmed, replySnapshot ? {
         replyTo: createReplySnapshot(replySnapshot),
       } : {});
-      scrollToLatest(true, true);
+      if (wasNearBottom) scrollToLatest(true, true);
       AnalyticsManager.track('chat_message_sent', {
         encryption: 'E2EE_nacl',
         recipient: '[MASKED_PII]',
@@ -1873,13 +1979,14 @@ export default function ChatRoomScreen() {
         otherReadAt={otherReadAt}
         otherUnread={chat?.unreadCounts?.[otherUserId]}
         otherUserId={otherUserId}
+        hasReadReceipts={isPlus}
         showAllMessageTimes={showAllMessageTimes}
         showDay={showDay}
         styles={styles}
         timeDragAnim={timeDragAnim}
       />
     );
-  }, [actionMessage?.id, highlightedMessageId, chat, currentUserId, colors, effectiveMessages, replyMessagesById, handleCallPress, handleOpenPartnerProfile, handlePreviewImage, handleQuickReact, handleScrollToMessage, handleSelectMessage, handleShowReactionDetails, otherReadAt, otherUserId, handleReply, showAllMessageTimes, styles, timeDragAnim]);
+  }, [actionMessage?.id, highlightedMessageId, chat, currentUserId, colors, effectiveMessages, replyMessagesById, handleCallPress, handleOpenPartnerProfile, handlePreviewImage, handleQuickReact, handleScrollToMessage, handleSelectMessage, handleShowReactionDetails, otherReadAt, otherUserId, isPlus, handleReply, showAllMessageTimes, styles, timeDragAnim]);
 
   if (!chat) {
     return (
@@ -1900,7 +2007,7 @@ export default function ChatRoomScreen() {
   return (
     <SafeAreaView style={styles.roomContainer}>
       <KeyboardAvoidingView
-        behavior="padding"
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
         style={{ flex: 1 }}
       >
@@ -1916,7 +2023,10 @@ export default function ChatRoomScreen() {
           >
             <Avatar avatarColor={chat.avatarColor} cacheScope={chat.profileId} cacheVersion={chat.participantProfiles?.[chat.profileId]?.avatarRevision} colors={colors} emoji={chat.avatar} size={44} uri={chat.avatarUri} />
             <View style={styles.roomIdentity}>
-              <Text numberOfLines={1} style={styles.roomName}>{chat.name}</Text>
+              <View style={styles.headerNameRow}>
+                <Text numberOfLines={1} style={styles.roomName}>{chat.name}</Text>
+                <ChatStreakBadge animated compact onPress={() => setPetSheetOpen(true)} streak={chat?.streak} />
+              </View>
               <Text numberOfLines={1} style={styles.roomSubtitle}>{presence.label || chat.subtitle || 'เพื่อนใน CampusMate'}</Text>
             </View>
           </Pressable>
@@ -1933,26 +2043,12 @@ export default function ChatRoomScreen() {
               </Pressable>
             ) : null}
             {canCall ? (
-              <>
-                <Pressable
-                  accessibilityLabel="โทรด้วยเสียง"
-                  accessibilityRole="button"
-                  hitSlop={5}
-                  onPress={() => startVoiceCall(chat, chat?.id)}
-                  style={({ pressed }) => [styles.headerCallBtn, pressed && styles.pressed]}
-                >
-                  <FeatureIcon color={colors.ink} name="phone.fill" size={17} />
-                </Pressable>
-                <Pressable
-                  accessibilityLabel="วิดีโอคอล"
-                  accessibilityRole="button"
-                  hitSlop={5}
-                  onPress={() => startVideoCall(chat, chat?.id)}
-                  style={({ pressed }) => [styles.headerCallBtn, pressed && styles.pressed]}
-                >
-                  <FeatureIcon color={colors.ink} name="video.fill" size={18} />
-                </Pressable>
-              </>
+              <ChatCallMenuButton
+                colors={colors}
+                onVideoCall={() => startVideoCall(chat, chat?.id)}
+                onVoiceCall={() => startVoiceCall(chat, chat?.id)}
+                style={styles.headerCallBtn}
+              />
             ) : null}
             <Pressable
               accessibilityLabel="ตั้งค่าแชต"
@@ -2126,6 +2222,7 @@ export default function ChatRoomScreen() {
                     <ActivityIndicator size="small" color={colors.primary} />
                   </View>
                 ) : null}
+                <MatchPairIntro me={profile} partner={partnerProfile} />
                 <View style={chat.encryptionPending ? styles.e2eePendingBanner : styles.e2eeBanner}>
                   <FeatureIcon color={chat.encryptionPending ? '#A15C00' : '#9CA3AF'} name="lock.shield.fill" size={13} />
                   <Text style={chat.encryptionPending ? styles.e2eePendingText : styles.e2eeText}>
@@ -2139,8 +2236,7 @@ export default function ChatRoomScreen() {
             ListEmptyComponent={
               scopedDirectMessages === null ? (
                 <View style={styles.emptyRoom}>
-                  <ActivityIndicator size="small" color={colors.primary} />
-                  <Text style={[styles.emptyText, { marginTop: 8 }]}>กำลังโหลดข้อความ…</Text>
+                  <SkeletonRows count={4} avatarSize={36} label="กำลังโหลดข้อความ" />
                 </View>
               ) : (
                 <View style={styles.emptyRoom}>
@@ -2247,12 +2343,22 @@ export default function ChatRoomScreen() {
             justifyContent: 'center',
           }}>
             <Text style={{ fontSize: 13, color: colors.inkMuted, textAlign: 'center' }}>
-              การจับคู่สิ้นสุดลงแล้ว คุณไม่สามารถส่งข้อความได้อีกต่อไป
+              ไม่สามารถส่งข้อความได้เนื่องจากยกเลิกการแมตช์แล้ว ต้องแมตช์กันใหม่อีกครั้งจึงจะสนทนาต่อได้
             </Text>
           </View>
         ) : (
           <View style={styles.composerWrapper}>
 
+            {/* Chat pet care strip (ระบบเติมไฟ + น้องไฟ) */}
+            <StreakCareBar
+              colors={colors}
+              isDark={isDark}
+              isPlus={isPlus}
+              onAction={handleStreakAction}
+              onOpenPet={() => setPetSheetOpen(true)}
+              partnerName={chat?.name}
+              streak={chat?.streak}
+            />
 
             {/* Live Image Link Preview for URL typed or pasted in inputText */}
             {!selectedImage && inputText ? (() => {
@@ -2441,19 +2547,23 @@ export default function ChatRoomScreen() {
                 })()
               ) : (
                 <View style={styles.inputCapsule}>
-                  <Pressable
-                    accessibilityLabel="เปิดเมนูไฟล์แนบ"
-                    focusable={false}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    onPress={handlePickImage}
-                    style={({ pressed }) => [styles.capsuleSmileyBtn, pressed && styles.pressed]}
-                  >
-                    <FeatureIcon
-                      color={colors.ink}
-                      name="plus"
-                      size={22}
+                  <View collapsable={false} style={styles.capsulePlusLayer}>
+                    <ChatPlusMenuButton
+                      colors={colors}
+                      onPhotos={handlePickImage}
+                      onGif={() => {
+                        Keyboard.dismiss();
+                        setIsMediaPickerOpen(false);
+                        setIsGiphyPickerOpen(true);
+                      }}
+                      onMusic={canUseSpotify ? () => {
+                        Keyboard.dismiss();
+                        stopActiveTrackPlayback();
+                        setIsSpotifyPickerOpen(true);
+                      } : undefined}
+                      style={styles.capsuleSmileyBtn}
                     />
-                  </Pressable>
+                  </View>
 
                   <TextInput
                     accessibilityLabel="พิมพ์ข้อความ"
@@ -2647,6 +2757,14 @@ export default function ChatRoomScreen() {
         onUnsend={handleUnsend}
         palette={{ accent: colors.primary, colors, isDark }}
       />
+      <ChatPetSheet
+        isPlus={isPlus}
+        onAction={handleStreakAction}
+        onClose={() => setPetSheetOpen(false)}
+        partnerName={chat?.name}
+        streak={chat?.streak}
+        visible={petSheetOpen}
+      />
       <ReportModal
         colors={colors}
         isMessageReport={reportTarget.isMessageReport}
@@ -2791,6 +2909,7 @@ const ChatMessageItem = React.memo(function ChatMessageItem({
   otherReadAt,
   otherUnread,
   otherUserId,
+  hasReadReceipts = false,
   showAllMessageTimes,
   showDay,
   styles,
@@ -2817,7 +2936,7 @@ const ChatMessageItem = React.memo(function ChatMessageItem({
     mine && isLatest && isProtectedMedia(item) && !item.pendingSync,
   );
   const { retryFailedMessage } = useAppActions();
-  const statusText = formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaViewedAt);
+  const statusText = formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaViewedAt, hasReadReceipts);
   const { count: reactionCount, uniqueEmojis } = useMemo(
     () => getMessageReactionSummary(item.reactions),
     [item.reactions]
@@ -3002,15 +3121,21 @@ const ChatMessageItem = React.memo(function ChatMessageItem({
                 onPressIn={() => {
                   longPressRef.current = false;
                 }}
-                style={({ pressed }) => [
-                  styles.bubble,
-                  mine ? styles.myBubble : styles.theirBubble,
-                  (item.mediaUrl && (item.mediaType === 'image' || item.mediaType === 'gif' || item.mediaType === 'video' || !item.mediaType)) && styles.imageBubble,
-                  (Array.isArray(item.mediaUrls) && item.mediaUrls.length > 1) && styles.stackedImageBubble,
-                  item.mediaType === 'call' && styles.callBubbleWrapper,
-                  item.mediaType === 'track' && [styles.trackBubbleWrapper, mine && styles.trackBubbleWrapperMine],
-                  pressed && styles.pressed,
-                ]}
+                style={({ pressed }) => {
+                  const hasImageMedia = Boolean(
+                    (item.mediaUrl || (Array.isArray(item.mediaUrls) && item.mediaUrls.length > 0)) &&
+                    (item.mediaType === 'image' || item.mediaType === 'gif' || item.mediaType === 'video' || !item.mediaType)
+                  );
+                  return [
+                    styles.bubble,
+                    mine ? styles.myBubble : styles.theirBubble,
+                    hasImageMedia && styles.imageBubble,
+                    (Array.isArray(item.mediaUrls) && item.mediaUrls.length > 1) && styles.stackedImageBubble,
+                    item.mediaType === 'call' && styles.callBubbleWrapper,
+                    item.mediaType === 'track' && [styles.trackBubbleWrapper, mine && styles.trackBubbleWrapperMine],
+                    pressed && styles.pressed,
+                  ];
+                }}
               >
                 {item.forwarded ? <Text style={[styles.forwardedBubbleLabel, mine && styles.forwardedBubbleLabelMine]}>ส่งต่อ</Text> : null}
                 {item.replyTo ? (
@@ -3231,7 +3356,9 @@ function areChatMessageItemPropsEqual(previous, next) {
     || previousProfile?.updatedAt !== nextProfile?.updatedAt
   ) return false;
 
-  if (previous.isLatest || next.isLatest) {
+  if (previous.hasReadReceipts !== next.hasReadReceipts) return false;
+
+  if (previous.isLatest || next.isLatest || next.hasReadReceipts) {
     const previousReadAt = toDate(previous.otherReadAt)?.getTime() || 0;
     const nextReadAt = toDate(next.otherReadAt)?.getTime() || 0;
     if (previousReadAt !== nextReadAt) return false;
@@ -3359,7 +3486,7 @@ function ResolvedAvatar({ avatarColor, colors, emoji, size, uri }) {
   );
 }
 
-const createStyles = (colors) => StyleSheet.create({
+const createStyles = (colors, isDark = false) => StyleSheet.create({
   headerRightActions: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -3411,11 +3538,11 @@ const createStyles = (colors) => StyleSheet.create({
     width: 38,
   },
   bubble: {
-    borderRadius: 16,
-    maxWidth: 260,
+    borderRadius: 18,
+    maxWidth: '100%',
     minWidth: 0,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
   },
   callBubbleWrapper: {
     backgroundColor: 'transparent',
@@ -3428,22 +3555,22 @@ const createStyles = (colors) => StyleSheet.create({
   trackBubbleWrapperMine: { alignSelf: 'flex-end' },
   bubbleText: {
     color: colors.ink,
-    fontSize: 13.5,
+    fontSize: 14.5,
     includeFontPadding: false,
     maxWidth: '100%',
     flexShrink: 1,
-    lineHeight: 18.5,
+    lineHeight: 20,
   },
   composerWrapper: {
-    backgroundColor: colors.canvas,
-    borderTopColor: colors.line,
-    borderTopWidth: 1,
+    backgroundColor: 'transparent',
+    borderTopWidth: 0,
     width: '100%',
   },
   composer: {
     paddingHorizontal: 0,
     paddingVertical: 0,
     width: '100%',
+    backgroundColor: 'transparent',
   },
   dayDivider: { ...type.caption2, color: colors.inkSoft, marginVertical: spacing.md, textAlign: 'center' },
   emptyRoom: { alignItems: 'center', flex: 1, justifyContent: 'center', paddingVertical: spacing.xxxl },
@@ -3458,7 +3585,7 @@ const createStyles = (colors) => StyleSheet.create({
   reactionLayer: { minHeight: 22, position: 'relative', zIndex: 2 },
   reactionLayerMine: { alignSelf: 'flex-start', marginLeft: 8, marginTop: 1 },
   reactionLayerOther: { alignSelf: 'flex-end', marginRight: 8, marginTop: 1 },
-  messageGroup: { flexGrow: 0, flexShrink: 1, gap: 2, maxWidth: 300, minWidth: 0 },
+  messageGroup: { flexGrow: 0, flexShrink: 1, gap: 2, maxWidth: '78%', minWidth: 0 },
   messageGroupMine: { alignItems: 'flex-end' },
   messageListWrapper: {
     flex: 1,
@@ -3503,7 +3630,7 @@ const createStyles = (colors) => StyleSheet.create({
     textAlign: 'center',
   },
   messageList: { alignSelf: 'center', maxWidth: 760, paddingBottom: 16, paddingHorizontal: 16, paddingTop: 16, width: '100%' },
-  messageRow: { alignItems: 'flex-end', flexDirection: 'row', gap: 7, marginBottom: 10, position: 'relative', width: '100%' },
+  messageRow: { alignItems: 'flex-end', flexDirection: 'row', gap: 7, marginBottom: 8, position: 'relative', width: '100%' },
   messageRowMine: { justifyContent: 'flex-end' },
   dragTimeGutter: {
     alignItems: 'flex-end',
@@ -3529,7 +3656,7 @@ const createStyles = (colors) => StyleSheet.create({
   forwardedBubbleLabelMine: { color: 'rgba(255,255,255,0.72)' },
   replyBubble: { backgroundColor: colors.canvas, borderRadius: 10, marginBottom: 6, paddingHorizontal: 9, paddingVertical: 6 },
   replyBubbleMine: { backgroundColor: 'rgba(255,255,255,0.16)' },
-  replyBubbleText: { color: colors.inkSoft, fontSize: 11.5, maxWidth: 220 },
+  replyBubbleText: { color: colors.inkSoft, fontSize: 11.5, maxWidth: 280 },
   replyBubbleTextMine: { color: 'rgba(255,255,255,0.76)' },
   replyComposer: { alignItems: 'center', backgroundColor: colors.canvas, borderTopColor: colors.line, borderTopWidth: 1, flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
   replyComposerClose: { alignItems: 'center', backgroundColor: colors.card, borderRadius: 15, height: 30, justifyContent: 'center', width: 30 },
@@ -3572,8 +3699,9 @@ const createStyles = (colors) => StyleSheet.create({
   roomHeader: { alignItems: 'center', borderBottomColor: colors.line, borderBottomWidth: 1, flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   headerPartnerPressable: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: spacing.sm },
   roomIdentity: { flex: 1 },
+  headerNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   roomName: { ...type.headline, color: colors.ink },
-  roomSubtitle: { ...type.caption, color: colors.inkSoft },
+  roomSubtitle: { fontSize: 11, lineHeight: 14, marginTop: -1, color: colors.inkSoft },
   inputCapsule: {
     minHeight: 46,
     maxHeight: 110,
@@ -3583,18 +3711,33 @@ const createStyles = (colors) => StyleSheet.create({
     marginHorizontal: 16,
     marginBottom: 8,
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.card,
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : colors.line,
+    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.92)',
     overflow: 'hidden',
   },
   capsuleTrailingContainer: {
     alignItems: 'center',
+    alignSelf: 'flex-end',
     flexDirection: 'row',
     flexShrink: 0,
+    height: 36,
     justifyContent: 'center',
+    marginBottom: 0,
     minHeight: 36,
+  },
+  capsulePlusLayer: {
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    borderRadius: 18,
+    flexShrink: 0,
+    height: 36,
+    justifyContent: 'center',
+    marginBottom: 0,
+    marginRight: 4,
+    position: 'relative',
+    width: 36,
   },
   capsuleSmileyBtn: {
     alignItems: 'center',
@@ -3701,7 +3844,7 @@ const createStyles = (colors) => StyleSheet.create({
     textAlign: 'center',
   },
   reactionBadgeCountPill: { alignItems: 'center', borderRadius: 9, height: 18, justifyContent: 'center', minWidth: 18, paddingHorizontal: 3 },
-  theirBubble: { backgroundColor: colors.card, borderBottomLeftRadius: 4 },
+  theirBubble: { backgroundColor: colors.card, borderBottomLeftRadius: 4, borderWidth: 1, borderColor: colors.line },
   pinnedMeetupContainer: {
     backgroundColor: colors.canvas,
     borderBottomColor: colors.line,
@@ -3972,7 +4115,7 @@ const createStyles = (colors) => StyleSheet.create({
   imageBubble: {
     backgroundColor: 'transparent',
     borderColor: 'transparent',
-    borderRadius: 14,
+    borderRadius: 18,
     borderWidth: 0,
     elevation: 0,
     overflow: 'hidden',

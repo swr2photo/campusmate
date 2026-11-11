@@ -64,7 +64,7 @@ import {
 } from '../utils/messageReactions';
 import { showAlert } from '../utils/appAlert';
 import { showInAppNotification } from './InAppNotificationBanner';
-import { GlassBackground, useLiquidGlass, useSheetGlassTint } from './LiquidGlassSurface';
+import { useLiquidGlass } from './LiquidGlassSurface';
 
 export const QUICK_REACTIONS = DEFAULT_QUICK_REACTIONS;
 export const DEFAULT_MESSAGE_REACTION = DEFAULT_QUICK_REACTIONS[0];
@@ -197,45 +197,12 @@ function ForwardAvatar({ conversation, fallbackColor }) {
   );
 }
 
-function GlassSurface({ children, intensity = 85, isDark = false, style }) {
-  const glass = useLiquidGlass();
-  const glassTint = useSheetGlassTint();
-  const surfaceStyle = [
-    styles.glassSurface,
-    style,
-  ];
-  if (glass) {
-    const flat = StyleSheet.flatten(style) || {};
-    const radius = flat.borderRadius ?? 22;
-    return (
-      <View style={[...surfaceStyle, styles.glassSurfaceClear]}>
-        <GlassBackground
-          style={{
-            borderRadius: radius,
-            borderTopLeftRadius: flat.borderTopLeftRadius ?? radius,
-            borderTopRightRadius: flat.borderTopRightRadius ?? radius,
-            borderBottomLeftRadius: flat.borderBottomLeftRadius ?? radius,
-            borderBottomRightRadius: flat.borderBottomRightRadius ?? radius,
-          }}
-          tintColor={glassTint}
-        />
-        {children}
-      </View>
-    );
-  }
-  if (Platform.OS === 'ios') {
-    return (
-      <BlurView
-        intensity={intensity}
-        tint={isDark ? 'dark' : 'light'}
-        style={[...surfaceStyle, isDark ? styles.glassSurfaceIOSDark : styles.glassSurfaceIOSLight]}
-      >
-        {children}
-      </BlurView>
-    );
-  }
+// The overlay's full-screen backdrop already blurs the chat. Surfaces on top
+// of it stay solid: a second blur or glass layer smeared the message's own
+// colours into the menu and stacked one translucent sheet on another.
+function SolidSurface({ children, isDark = false, style }) {
   return (
-    <View style={[...surfaceStyle, isDark ? styles.glassSurfaceFallbackDark : styles.glassSurfaceFallbackLight]}>
+    <View style={[styles.glassSurface, style, isDark ? styles.glassSurfaceFallbackDark : styles.glassSurfaceFallbackLight]}>
       {children}
     </View>
   );
@@ -1477,7 +1444,7 @@ export default function InstagramMessageOverlay({
   const bubbleWidth = resolvedBubbleWidth;
 
   const REACTION_PILL_HEIGHT = 46;
-  const GAP = 8;
+  const GAP = 12;
   const PILL_WIDTH = 246;
   const CARD_WIDTH = panel === 'reactions'
     ? Math.min(320, screenWidth - 24)
@@ -1560,12 +1527,14 @@ export default function InstagramMessageOverlay({
     ]).start(() => callback?.());
   };
 
+  // Send at once: both chat screens close the overlay in onReact. Waiting for
+  // the close animation first made every reaction feel late.
   const chooseReaction = (emoji) => {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (_) {}
     void recordReactionUsage(emoji);
-    animateClose(() => onReact?.(item, emoji));
+    onReact?.(item, emoji);
   };
   const handleLongPressEmoji = (idx) => {
     setEditingSlotIndex(idx);
@@ -1665,7 +1634,7 @@ export default function InstagramMessageOverlay({
       <GestureHandlerRootView style={styles.modalRoot}>
         {/* Root-sized backdrop never moves with the focused message/menu. */}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: fadeAnim }]}>
-          {Platform.OS === 'ios' ? (
+          {Platform.OS === 'ios' && backdropBlur ? (
             <BlurView intensity={isDark ? 65 : 55} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
           ) : null}
           <View style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.16)' }]} />
@@ -1711,7 +1680,7 @@ export default function InstagramMessageOverlay({
               ],
             }}
           >
-            <GlassSurface intensity={70} isDark={isDark} style={[styles.reactionPill, isDark ? styles.reactionPillDark : styles.reactionPillLight]}>
+            <SolidSurface isDark={isDark} style={[styles.reactionPill, isDark ? styles.reactionPillDark : styles.reactionPillLight]}>
               {quickReactions.slice(0, 6).map((emoji, idx) => (
                 <ReactionItem
                   emoji={emoji}
@@ -1734,7 +1703,7 @@ export default function InstagramMessageOverlay({
                   setPanel(panel === 'reactions' ? 'actions' : 'reactions');
                 }}
               />
-            </GlassSurface>
+            </SolidSurface>
           </Animated.View>
 
           {/* 2. Elevated Message Bubble - Lifts from chat with scale and shadow */}
@@ -1888,7 +1857,7 @@ export default function InstagramMessageOverlay({
               }}
             >
               {panel === 'actions' ? (
-                <GlassSurface intensity={74} isDark={isDark} style={[styles.actionCard, isDark ? styles.actionCardDark : styles.actionCardLight, { maxHeight: '100%' }]}>
+                <SolidSurface isDark={isDark} style={[styles.actionCard, isDark ? styles.actionCardDark : styles.actionCardLight, { maxHeight: '100%' }]}>
                   <ScrollView
                     bounces={false}
                     contentContainerStyle={{ flexGrow: 0 }}
@@ -1931,11 +1900,11 @@ export default function InstagramMessageOverlay({
                       />
                     ) : null}
                   </ScrollView>
-                </GlassSurface>
+                </SolidSurface>
               ) : null}
 
             {panel === 'forward' ? (
-              <GlassSurface intensity={74} isDark={isDark} style={[styles.secondaryCard, isDark ? styles.secondaryCardDark : styles.secondaryCardLight]}>
+              <SolidSurface isDark={isDark} style={[styles.secondaryCard, isDark ? styles.secondaryCardDark : styles.secondaryCardLight]}>
                 <View style={styles.panelHeader}>
                   <Text style={[styles.panelTitle, isDark ? styles.textDark : styles.textLight]}>ส่งต่อไปยัง</Text>
                   <Pressable
@@ -1976,11 +1945,11 @@ export default function InstagramMessageOverlay({
                 ) : (
                   <Text style={[styles.emptyForward, isDark ? styles.subtextDark : styles.subtextLight]}>ยังไม่มีห้องสนทนาอื่นสำหรับส่งต่อ</Text>
                 )}
-              </GlassSurface>
+              </SolidSurface>
             ) : null}
 
             {panel === 'more' ? (
-              <GlassSurface intensity={74} isDark={isDark} style={[styles.secondaryCard, isDark ? styles.secondaryCardDark : styles.secondaryCardLight]}>
+              <SolidSurface isDark={isDark} style={[styles.secondaryCard, isDark ? styles.secondaryCardDark : styles.secondaryCardLight]}>
                 <View style={styles.panelHeader}>
                   <Text style={[styles.panelTitle, isDark ? styles.textDark : styles.textLight]}>เพิ่มเติม</Text>
                   <Pressable
@@ -1994,7 +1963,7 @@ export default function InstagramMessageOverlay({
                     <FeatureIcon color={isDark ? '#FFFFFF' : '#25272B'} name="chevron.left" size={14} />
                   </Pressable>
                 </View>
-              </GlassSurface>
+              </SolidSurface>
             ) : null}
           </Animated.View>
         ) : null}

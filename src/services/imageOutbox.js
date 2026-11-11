@@ -1,6 +1,6 @@
 // Platform-independent queue. Dependencies own storage, network and identity.
 // A task keeps the same message ID across retries and process restarts.
-export function createImageOutbox({ initial = [], prepare, upload, prepareSend, send, persist, isCurrent, onComplete, concurrency = 2 }) {
+export function createImageOutbox({ initial = [], prepare, upload, prepareSend, send, persist, isCurrent, onComplete, concurrency = 2, retryDelays = [1000, 3000, 8000] }) {
   let tasks = initial.map(task => ({ ...task, status: task.status === 'failed' ? 'failed' : 'queued', progress: null }));
   let active = true, online = true, running = 0, timer, writes = Promise.resolve();
   const listeners = new Set(), turnWaiters = new Set();
@@ -60,6 +60,11 @@ export function createImageOutbox({ initial = [], prepare, upload, prepareSend, 
       if (!tasks.includes(task)) return;
       if (error?.code === 'ACCOUNT_CHANGED') {
         task.status = 'queued';
+      } else if (!error?.resetUpload && !error?.isModerationViolation && (task.attempts || 0) < retryDelays.length) {
+        const delay = retryDelays[task.attempts || 0];
+        task.attempts = (task.attempts || 0) + 1;
+        update(task, { status: 'queued', stage: 'retrying', progress: null, error: null, nextAttemptAt: Date.now() + delay });
+        setTimeout(schedule, delay);
       } else {
         if (error?.resetUpload) { delete task.downloadUrl; delete task.mediaEpoch; delete task.groupEncrypted; delete task.directEncrypted; }
         update(task, { status: 'failed', progress: null, error: /[ก-๙]/.test(error?.message || '') ? error.message : 'ส่งรูปภาพไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง',
@@ -71,9 +76,9 @@ export function createImageOutbox({ initial = [], prepare, upload, prepareSend, 
   const pump = () => {
     if (!active || !isCurrent()) return;
     while (running < concurrency) {
-      const task = tasks.find(entry => entry.status === 'queued' && (online || !entry.prepared));
+      const task = tasks.find(entry => entry.status === 'queued' && (online || !entry.prepared) && (entry.nextAttemptAt || 0) <= Date.now());
       if (!task) break;
-      running++; update(task, { status: 'uploading', stage: task.downloadUrl ? 'sending' : 'preparing', error: null });
+      running++; update(task, { status: 'uploading', stage: task.downloadUrl ? 'sending' : 'preparing', error: null, nextAttemptAt: null });
       void run(task);
     }
   };
@@ -94,7 +99,7 @@ export function createImageOutbox({ initial = [], prepare, upload, prepareSend, 
     retry(id) {
       assertCurrent(); const task = tasks.find(entry => entry.id === id);
       if (!task || task.status !== 'failed' || task.retryable === false) return;
-      update(task, { status: 'queued', error: null, progress: null }); schedule();
+      update(task, { status: 'queued', error: null, progress: null, attempts: 0 }); schedule();
     },
     async remove(id) {
       assertCurrent();

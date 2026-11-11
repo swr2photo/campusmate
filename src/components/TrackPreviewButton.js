@@ -61,6 +61,7 @@ function NativePreview({ track, onStop, onReady, onFail }) {
 }
 
 export default function TrackPreviewButton(props) {
+  const isPreview = Boolean(props.isPreview);
   const source = props.track || {};
   const track = {
     ...source,
@@ -73,10 +74,10 @@ export default function TrackPreviewButton(props) {
   };
   // A recycled row must discard its old resolved video and pending requests.
   const identity = JSON.stringify([track.id, track.name, track.artists, track.previewUrl, track.youtubeVideoId, track.previewStartMs, track.previewEndMs]);
-  return <PreviewButton key={identity} {...props} track={track} />;
+  return <PreviewButton key={identity} {...props} isPreview={isPreview} track={track} />;
 }
 
-function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = false, size = 48, track, onStatusChange, nativeGestureSurface = false }) {
+function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = false, size = 48, track, onStatusChange, nativeGestureSurface = false, isPreview = false }) {
   // No sound within this window means the file host is stalling; switch source.
   const NATIVE_START_TIMEOUT_MS = 6000;
   const LOADING_TIMEOUT_MS = 15000;
@@ -160,7 +161,7 @@ function PreviewButton({ backgroundColor = '#2869C7', color = '#FFFFFF', fill = 
   }, [active, playUri]);
   // Warm the Apple preview while the row is on screen so a tap starts at once.
   useEffect(() => {
-    if (isReliablePreviewUrl(track.previewUrl) || !canResolve) return undefined;
+    if (isPreview || isReliablePreviewUrl(track.previewUrl) || !canResolve) return undefined;
     let cancelled = false;
     resolvePlayablePreview({ ...track, previewUrl: '' }, { priority: 'background' })
       .then((hit) => { if (!cancelled && hit?.previewUrl) setResolvedUri(hit.previewUrl); })

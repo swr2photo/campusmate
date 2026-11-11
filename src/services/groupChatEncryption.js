@@ -120,8 +120,10 @@ export async function getGroupKeys(partyId, userId, epochSnapshots) {
   return keys;
 }
 
-export function encryptGroupText(text, key) {
-  const record = encryptMessageRecord({ text, senderId: '', id: '' }, key);
+export function encryptGroupText(text, key, options = {}) {
+  const payload = { text, senderId: '', id: '' };
+  if (options.replyTo) payload.replyTo = options.replyTo;
+  const record = encryptMessageRecord(payload, key);
   return { nonce: record.nonce, ciphertext: record.ciphertext };
 }
 

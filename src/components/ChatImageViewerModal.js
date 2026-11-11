@@ -44,6 +44,7 @@ export default function ChatImageViewerModal({
   initialIndex = 0,
   conversationId,
   currentUserId,
+  conversationKey = null,
   onClose,
   onSendMessage,
   partnerName = '',
@@ -140,10 +141,11 @@ export default function ChatImageViewerModal({
     let uriToCopy = currentImageUri;
     try {
       uriToCopy =
-        getSyncCachedMediaUri(currentImageUri, 'image') ||
+        getSyncCachedMediaUri(currentImageUri, 'image', conversationKey) ||
         (await getDecryptedMediaUri(currentImageUri, {
           conversationId,
           currentUserId,
+          conversationKey,
           mediaType: 'image',
         })) ||
         currentImageUri;
@@ -155,7 +157,7 @@ export default function ChatImageViewerModal({
       setCopyToast(true);
       setTimeout(() => setCopyToast(false), 2200);
     }
-  }, [currentImageUri, conversationId, currentUserId, protectedMedia]);
+  }, [currentImageUri, conversationId, currentUserId, conversationKey, protectedMedia]);
 
   const handleSaveCurrentImage = useCallback(async () => {
     if (protectedMedia) return;
@@ -164,10 +166,11 @@ export default function ChatImageViewerModal({
     let uriToSave = currentImageUri;
     try {
       uriToSave =
-        getSyncCachedMediaUri(currentImageUri, 'image') ||
+        getSyncCachedMediaUri(currentImageUri, 'image', conversationKey) ||
         (await getDecryptedMediaUri(currentImageUri, {
           conversationId,
           currentUserId,
+          conversationKey,
           mediaType: 'image',
         })) ||
         currentImageUri;
@@ -184,7 +187,7 @@ export default function ChatImageViewerModal({
     } else {
       showAlert('บันทึกรูปไม่สำเร็จ', 'เกิดข้อผิดพลาดในการบันทึกรูปภาพ กรุณาลองใหม่อีกครั้ง', { tone: 'danger' });
     }
-  }, [currentImageUri, conversationId, currentUserId, isSaving, protectedMedia]);
+  }, [currentImageUri, conversationId, currentUserId, conversationKey, isSaving, protectedMedia]);
 
   // Optimal floating card dimensions: leaves margins on left/right and safe bounds between bars
   // so the photo is not edge-to-edge ("ไม่ต้องเต็มจอ") and has rounded corners ("ให้โค้งมน")
@@ -623,6 +626,7 @@ export default function ChatImageViewerModal({
                 <DecryptedChatImage
                   conversationId={conversationId}
                   currentUserId={currentUserId}
+                  conversationKey={conversationKey}
                   mediaUrl={currentImageUri}
                   onAspectRatioMeasured={(ratio) => {
                     if (ratio && ratio > 0) setImageRatio(ratio);

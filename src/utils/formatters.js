@@ -1,6 +1,6 @@
-import { formatPersonDistance } from './distance';
-import { SELECTABLE_ACTIVITY_CATEGORIES } from '../data/activityCategories';
-import { genderOptionLabel } from '../data/genders';
+import { formatPersonDistance } from './distance.js';
+import { SELECTABLE_ACTIVITY_CATEGORIES } from '../data/activityCategories.js';
+import { genderOptionLabel } from '../data/genders.js';
 
 export const ACTIVITY_LABELS = {
   ...Object.fromEntries(SELECTABLE_ACTIVITY_CATEGORIES.map((category) => [category.id, category.label])),
@@ -24,8 +24,8 @@ export function genderLabel(gender) {
   return genderOptionLabel(gender);
 }
 
-export function formatDistance(distKm) {
-  return formatPersonDistance(distKm);
+export function formatDistance(distKm, options = {}) {
+  return formatPersonDistance(distKm, options);
 }
 
 export function formatAvailabilitySlots(slots, options = {}) {

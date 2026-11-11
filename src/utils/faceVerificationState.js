@@ -1,5 +1,5 @@
 // Only the server's existing values may survive a general profile replacement.
-export const FACE_VERIFICATION_FIELDS = ['isFaceVerified', 'faceVerifiedAt', 'faceMatchScore', 'faceVerificationStatus'];
+export const FACE_VERIFICATION_FIELDS = ['isFaceVerified', 'faceVerifiedAt', 'faceMatchScore', 'faceVerificationStatus', 'isAdminVerified', 'faceVerifiedByAdmin'];
 
 export function withServerFaceVerification(profile, serverProfile = {}) {
   const result = { ...profile };

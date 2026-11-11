@@ -29,7 +29,11 @@ export function subscribeToCall(callId, onUpdate) {
 export function subscribeToIncomingCalls(userId, onIncomingCall) {
   if (!userId) return () => {};
   return liveQuery('calls', () => rpc('getIncomingCall'), (result) => onIncomingCall(callJson(result?.call)),
-    (error) => console.warn('[callSignaling] subscribeToIncomingCalls error:', error), { debounceMs: 50 });
+    (error) => {
+      const msg = String(error?.message || '');
+      if (msg.includes('กรุณาเข้าสู่ระบบ') || msg.includes('ต้องเข้าสู่ระบบ') || error?.code === 'unauthenticated') return;
+      console.warn('[callSignaling] subscribeToIncomingCalls error:', error);
+    }, { debounceMs: 50 });
 }
 
 export async function sendIceCandidate() {}

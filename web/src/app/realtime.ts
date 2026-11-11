@@ -7,6 +7,8 @@ type ChangeSignal = { topic: RealtimeTopic; id?: string };
 const RECONNECT_MIN_MS = 5_000;
 const RECONNECT_MAX_MS = 120_000;
 
+let eventsUnavailable = false;
+
 function parseEventBlock(block: string): { event: string; data: string } | null {
   let event = 'message';
   const dataLines: string[] = [];
@@ -39,7 +41,7 @@ export function subscribeRealtime(onChange: (signal: ChangeSignal) => void): () 
   let timer: number | null = null;
 
   const schedule = () => {
-    if (stopped) return;
+    if (stopped || eventsUnavailable) return;
     timer = window.setTimeout(() => void connect(), delay);
     delay = Math.min(delay * 2, RECONNECT_MAX_MS);
   };
@@ -57,6 +59,10 @@ export function subscribeRealtime(onChange: (signal: ChangeSignal) => void): () 
         signal: controller.signal,
         headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` },
       });
+      if (response.status === 503) {
+        eventsUnavailable = true;
+        throw new Error('events 503');
+      }
       if (!response.ok || !response.body) throw new Error(`events ${response.status}`);
       delay = RECONNECT_MIN_MS;
       const reader = response.body.getReader();

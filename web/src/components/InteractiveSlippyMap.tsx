@@ -60,8 +60,9 @@ function getTileUrl(style: TileStyle, z: number, x: number, y: number): string {
     const sub = ['a', 'b', 'c'][Math.abs(wrappedX + y) % 3];
     return `https://${sub}.tile.openstreetmap.org/${z}/${wrappedX}/${y}.png`;
   }
-  const sub = ['a', 'b', 'c', 'd'][Math.abs(wrappedX + y) % 4];
-  return `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${wrappedX}/${y}.png`;
+  // Carto's public basemaps now return an "API KEY REQUIRED" watermark, so the
+  // default street layer comes from Esri, which the hosting CSP already allows.
+  return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${wrappedX}`;
 }
 
 export function InteractiveSlippyMap({
@@ -560,10 +561,12 @@ export function InteractiveSlippyMap({
         }}
       >
         <span>
-          💡 คลิกบนแผนที่เพื่อดึงชื่อสถานที่และพิกัดจากแผนที่โดยตรง · ลากเพื่อเลื่อนแผนที่
+          {onMapClick
+            ? '💡 คลิกบนแผนที่เพื่อดึงชื่อสถานที่และพิกัดจากแผนที่โดยตรง · ลากเพื่อเลื่อนแผนที่'
+            : 'ลากเพื่อเลื่อนแผนที่ · แตะหมุดเพื่อดูสถานที่'}
         </span>
         <span style={{ color: '#475569' }}>
-          Zoom {zoom} · © OpenStreetMap
+          Zoom {zoom} · {tileStyle === 'osm' ? '© OpenStreetMap' : '© Esri'}
         </span>
       </div>
     </div>

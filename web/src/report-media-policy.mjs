@@ -3,6 +3,7 @@ const MEDIA_HOSTS = new Set([
   'pub-73287d4af57d4e788f89d95e71d2ea70.r2.dev',
   'firebasestorage.googleapis.com',
   'storage.googleapis.com',
+  'images.getcampusmate.app',
   'media.getcampusmate.app',
   'cdn.getcampusmate.app',
   'campusmate-7f1ab.web.app',

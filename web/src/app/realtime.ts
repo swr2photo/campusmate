@@ -1,6 +1,6 @@
 import { isStreamUnauthorized, streamAuth } from './api';
 
-export type RealtimeTopic = 'conversations' | 'messages' | 'decisions' | 'notifications' | 'parties' | 'group-messages' | 'calls' | 'profile' | 'account' | 'membership' | 'appointments' | 'blocks' | 'mfa' | 'resync';
+export type RealtimeTopic = 'conversations' | 'messages' | 'decisions' | 'notifications' | 'parties' | 'group-messages' | 'calls' | 'profile' | 'account' | 'membership' | 'appointments' | 'blocks' | 'mfa' | 'presence' | 'preferences' | 'resync';
 
 type ChangeSignal = { topic: RealtimeTopic; id?: string };
 
@@ -39,6 +39,8 @@ export function subscribeRealtime(onChange: (signal: ChangeSignal) => void): () 
   let controller: AbortController | null = null;
   let delay = RECONNECT_MIN_MS;
   let timer: number | null = null;
+
+  if (eventsUnavailable) return () => {};
 
   const schedule = () => {
     if (stopped || eventsUnavailable) return;

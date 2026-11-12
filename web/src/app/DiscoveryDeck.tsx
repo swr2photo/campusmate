@@ -18,6 +18,7 @@ import {
   GraduationCap,
   Heart,
   Keyboard,
+  LocateFixed,
   MapPin,
   MessageCircle,
   Music,
@@ -26,7 +27,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { errorMessage, getEducationCatalog, rpc, type Principal } from './api';
+import { errorMessage, getEducationCatalog, isPlusRequired, requestPlus, rpc, subscribePlusChanges, type Principal } from './api';
 import {
   buildIcebreakers,
   facultyColor,
@@ -44,6 +45,11 @@ import {
   type DiscoveryFilterState,
   type EducationCatalogRow,
 } from './MatchingFiltersPanel';
+import { TrackPlayButton } from './TrackPlayButton';
+import { stopTrack, type PlayableTrack } from './trackPreview';
+import { presenceView, useProfilePresence, type PresenceView } from './presence';
+import type { LocationPermission } from './location';
+import { formatPersonDistance } from '../../../src/utils/distance.js';
 
 export type Candidate = {
   id: string;
@@ -62,7 +68,9 @@ export type Candidate = {
   activities?: string[];
   meetup?: { name?: string } | null;
   interestCards?: Record<string, unknown[]>;
-  favoriteTracks?: { name?: string }[];
+  favoriteTracks?: PlayableTrack[];
+  /** Kilometres, set by the server only when both people share location. */
+  distance?: number;
 };
 
 type ActionKind = 'like' | 'skip' | 'super_like';
@@ -75,7 +83,7 @@ const SWIPE_UP = 130;
 const EXIT_MS = 260;
 const HINTS_STORAGE_KEY = 'campusmate_deck_hints_hidden';
 
-function getCandidatePhotos(candidate: Candidate): string[] {
+export function getCandidatePhotos(candidate: Candidate): string[] {
   const list: string[] = [];
   if (candidate.avatarUri) list.push(candidate.avatarUri);
   if (candidate.photoURL) list.push(candidate.photoURL);
@@ -88,7 +96,7 @@ function getCandidatePhotos(candidate: Candidate): string[] {
   return Array.from(new Set(resolved));
 }
 
-function displayName(candidate: Candidate) {
+export function displayName(candidate: Candidate) {
   return candidate.nickname || candidate.name || 'นักศึกษา';
 }
 
@@ -122,7 +130,12 @@ type InfoChip = { text: string; color?: string };
 type InfoSlot =
   | { key: string; kind: 'about'; text: string }
   | { key: string; kind: 'chips'; title?: string; chips: InfoChip[] }
-  | { key: string; kind: 'music'; text: string };
+  | { key: string; kind: 'music'; text: string; track: PlayableTrack };
+
+/** "< 1 กม." / "2.5 กม." like the app; empty when either person keeps location private. */
+function distanceLabel(candidate: Candidate): string {
+  return typeof candidate.distance === 'number' ? (formatPersonDistance(candidate.distance) as string) : '';
+}
 
 // Same idea as the mobile card: each photo pages through one group of info.
 function buildInfoSlots(candidate: Candidate): InfoSlot[] {
@@ -131,6 +144,8 @@ function buildInfoSlots(candidate: Candidate): InfoSlot[] {
   if (bio) slots.push({ key: 'about', kind: 'about', text: bio });
   const study: InfoChip[] = [];
   if (candidate.faculty) study.push({ text: facultyLabel(candidate.faculty), color: facultyColor(candidate.faculty) });
+  const distance = distanceLabel(candidate);
+  if (distance) study.push({ text: `ห่าง ${distance}` });
   if (candidate.year) study.push({ text: candidate.year });
   if (candidate.university) study.push({ text: candidate.university });
   if (study.length) slots.push({ key: 'study', kind: 'chips', chips: study });
@@ -143,8 +158,10 @@ function buildInfoSlots(candidate: Candidate): InfoSlot[] {
       chips: labels.map((text) => ({ text })),
     });
   }
-  const track = candidate.favoriteTracks?.find((t) => t?.name)?.name;
-  if (track) slots.push({ key: 'music', kind: 'music', text: track });
+  const track = candidate.favoriteTracks?.find((t) => t?.name);
+  if (track?.name) {
+    slots.push({ key: 'music', kind: 'music', text: track.artists ? `${track.name} · ${track.artists}` : track.name, track });
+  }
   return slots;
 }
 
@@ -162,12 +179,32 @@ function readHintsHidden() {
   }
 }
 
+export type DeckLocation = {
+  permission: LocationPermission | null;
+  enabled: boolean;
+  busy: boolean;
+  error: string;
+  onEnable: () => void;
+};
+
+const LOCATION_BANNER_KEY = 'campusmate_location_banner_hidden';
+
+function readLocationBannerHidden() {
+  try {
+    return localStorage.getItem(LOCATION_BANNER_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function DiscoveryDeck({
   user,
   myAvatar,
   onOpenChat,
   onActionComplete,
   active = true,
+  refreshKey = 0,
+  location,
 }: {
   user: Principal;
   myAvatar?: string;
@@ -175,6 +212,9 @@ export function DiscoveryDeck({
   onActionComplete?: () => void;
   /** False while the deck stays mounted behind another page: keeps the queue, ignores shortcuts. */
   active?: boolean;
+  /** Bumped when something the server ranks by changes (e.g. your location). */
+  refreshKey?: number;
+  location?: DeckLocation;
 }) {
   const [queue, setQueue] = useState<Candidate[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -192,6 +232,7 @@ export function DiscoveryDeck({
   const [filters, setFilters] = useState<DiscoveryFilterState>(EMPTY_DISCOVERY_FILTERS);
   const [catalog, setCatalog] = useState<EducationCatalogRow[]>([]);
   const [canAdvanced, setCanAdvanced] = useState(false);
+  const [serverCanRewind, setServerCanRewind] = useState(false);
   const [hintsHidden, setHintsHidden] = useState(readHintsHidden);
   const [busyFlag, setBusyFlag] = useState(false);
   const busy = useRef(false);
@@ -212,6 +253,16 @@ export function DiscoveryDeck({
   }, []);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  useEffect(
+    () =>
+      subscribePlusChanges(() => {
+        void rpc<{ plus?: boolean }>('getMembershipState', {})
+          .then((state) => setCanAdvanced(state.plus === true))
+          .catch(() => undefined);
+      }),
+    [],
+  );
 
   const loadMore = useCallback(
     async (fromCursor: string | null) => {
@@ -247,11 +298,42 @@ export function DiscoveryDeck({
     setFilters(next);
   }, []);
 
+  // A new saved location changes distances, so the deck reloads (same filters).
+  useEffect(() => {
+    if (!refreshKey) return;
+    setQueue([]);
+    setCursor(null);
+    setHasMore(true);
+    setFilters((current) => ({ ...current }));
+  }, [refreshKey]);
+
+  const [locationBannerHidden, setLocationBannerHidden] = useState(readLocationBannerHidden);
+  const locationReady = Boolean(location?.enabled && location.permission === 'granted');
+  const showLocationBanner =
+    Boolean(location) &&
+    !locationBannerHidden &&
+    location?.permission !== null &&
+    location?.permission !== 'unsupported' &&
+    !locationReady;
+
   useEffect(() => {
     let active = true;
     void getEducationCatalog()
       .then((rows) => {
         if (active) setCatalog(rows);
+      })
+      .catch(() => undefined);
+    void rpc<{ canRewind?: boolean; skippedProfiles?: Candidate[] }>('getMyDecisionState', {})
+      .then((state) => {
+        if (!active) return;
+        setServerCanRewind(state.canRewind === true);
+        const skipped = [...(state.skippedProfiles ?? [])].reverse();
+        if (skipped.length > 0) {
+          setHistory((current) => {
+            const known = new Set(current.map((c) => c.id));
+            return [...skipped.filter((c) => !known.has(c.id)), ...current].slice(-20);
+          });
+        }
       })
       .catch(() => undefined);
     void rpc<{ plus?: boolean }>('getMembershipState', {})
@@ -263,18 +345,6 @@ export function DiscoveryDeck({
       active = false;
     };
   }, []);
-
-  const ownInstitutionId = useMemo(() => {
-    const domain = user.email.split('@')[1]?.toLowerCase() ?? '';
-    return (
-      catalog.find((row) =>
-        row.domains.some((d) => {
-          const suffix = d.toLowerCase();
-          return domain === suffix || domain.endsWith(`.${suffix}`);
-        }),
-      )?.id ?? null
-    );
-  }, [catalog, user.email]);
 
   useEffect(() => {
     if (queue.length <= 3 && hasMore && !loading && cursor) void loadMore(cursor);
@@ -294,13 +364,27 @@ export function DiscoveryDeck({
   }, [queue, selectedActivity]);
 
   const top = filteredQueue[0] ?? null;
+  // Online status for the next few cards (privacy-filtered by the server).
+  const presence = useProfilePresence(useMemo(() => filteredQueue.slice(0, 12).map((c) => c.id), [filteredQueue]));
+  const topStatus = top ? presenceView(presence.records[top.id], presence.offset) : undefined;
   const next = filteredQueue[1] ?? null;
   const topPhotos = useMemo(() => (top ? getCandidatePhotos(top) : []), [top]);
 
   useEffect(() => {
+    stopTrack();
     setPhotoIndex(0);
     setExpanded(false);
   }, [top?.id]);
+
+  const changePhotoIndex = useCallback<typeof setPhotoIndex>((next) => {
+    stopTrack();
+    setPhotoIndex(next);
+  }, []);
+
+  const changeExpanded = useCallback((next: boolean) => {
+    stopTrack();
+    setExpanded(next);
+  }, []);
 
   const commit = useCallback(
     async (target: Candidate, kind: ActionKind, message: string) => {
@@ -339,7 +423,7 @@ export function DiscoveryDeck({
       const target = top;
       if (!target || busy.current) return false;
       if (kind === 'super_like' && !canSuperLike) {
-        flashNotice('Super Like ใช้ได้กับสมาชิก CampusMate Plus — อัปเกรดได้ในแอปมือถือ');
+        requestPlus('superLike');
         return false;
       }
       setBusy(true);
@@ -357,7 +441,7 @@ export function DiscoveryDeck({
   );
 
   const rewind = useCallback(async () => {
-    if (busy.current || history.length === 0) return;
+    if (busy.current || (history.length === 0 && !serverCanRewind)) return;
     setBusy(true);
     try {
       let result: ActionResult;
@@ -370,13 +454,16 @@ export function DiscoveryDeck({
         setQueue((current) => [restored, ...current.filter((c) => c.id !== restored.id)]);
         setHistory((current) => current.filter((c) => c.id !== restored.id));
       }
+      void rpc<{ canRewind?: boolean }>('getMyDecisionState', {})
+        .then((state) => setServerCanRewind(state.canRewind === true))
+        .catch(() => undefined);
       onActionComplete?.();
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (!isPlusRequired(failure)) setError(errorMessage(failure));
     } finally {
       setBusy(false);
     }
-  }, [history.length, onActionComplete]);
+  }, [history.length, serverCanRewind, onActionComplete]);
 
   const removeAfterSafetyAction = useCallback(
     (target: Candidate, action: 'blocked' | 'unmatched' | 'reported') => {
@@ -406,16 +493,16 @@ export function DiscoveryDeck({
           break;
         case 'ArrowUp':
           event.preventDefault();
-          setExpanded(true);
+          changeExpanded(true);
           break;
         case 'ArrowDown':
           event.preventDefault();
-          setExpanded(false);
+          changeExpanded(false);
           break;
         case ' ':
           if (onControl) return;
           event.preventDefault();
-          if (topPhotos.length > 1) setPhotoIndex((i) => (i + 1) % topPhotos.length);
+          if (topPhotos.length > 1) changePhotoIndex((i) => (i + 1) % topPhotos.length);
           break;
         case 'Enter':
           if (onControl) return;
@@ -450,7 +537,7 @@ export function DiscoveryDeck({
   return (
     <section
       hidden={!active}
-      className="cm-deck relative flex w-full flex-1 flex-col items-center gap-3 px-3 pt-2 md:justify-center md:gap-4 md:px-6 md:py-5"
+      className={`cm-deck ${showLocationBanner ? 'cm-deck--banner' : ''} relative flex w-full flex-1 flex-col items-center gap-3 px-3 pt-2 md:justify-center md:gap-4 md:px-6 md:py-5`}
       aria-label="ค้นหาเพื่อน"
     >
       {/* Soft brand glow behind the deck */}
@@ -464,8 +551,8 @@ export function DiscoveryDeck({
           value={filters}
           onApply={applyFilters}
           catalog={catalog}
-          ownInstitutionId={ownInstitutionId}
           canAdvanced={canAdvanced}
+          locationReady={locationReady}
         />
         {QUICK_ACTIVITIES.map((actItem) => {
           const active = selectedActivity === actItem.id;
@@ -496,6 +583,49 @@ export function DiscoveryDeck({
         </p>
       )}
 
+      {showLocationBanner && location && (
+        <div className="relative z-10 w-full max-w-[420px] rounded-[20px] bg-card p-3 shadow-[0_6px_20px_-12px_rgba(15,23,42,0.35)] ring-1 ring-border/60">
+          <div className="flex items-start gap-3 sm:items-center">
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-coral/15 text-coral">
+              <LocateFixed size={19} />
+            </span>
+            <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
+              <p className="text-[13px] leading-snug text-foreground sm:flex-1">
+                {location.permission === 'denied' ? (
+                  <>เบราว์เซอร์ปิดการใช้ตำแหน่งไว้ · เปิดได้ที่การตั้งค่าเว็บไซต์ แล้วลองอีกครั้ง</>
+                ) : (
+                  <>
+                    <span className="font-bold">เปิดตำแหน่ง</span> เพื่อดูระยะห่างและเจอเพื่อนใกล้คุณ
+                  </>
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={location.onEnable}
+                disabled={location.busy}
+                className="mt-2 shrink-0 rounded-full bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground shadow-sm shadow-primary/30 disabled:opacity-60 sm:mt-0"
+              >
+                {location.busy ? 'กำลังระบุ…' : location.permission === 'denied' ? 'ลองอีกครั้ง' : 'เปิดตำแหน่ง'}
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label="ซ่อน"
+              onClick={() => {
+                setLocationBannerHidden(true);
+                try {
+                  localStorage.setItem(LOCATION_BANNER_KEY, 'true');
+                } catch {}
+              }}
+              className="grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-muted"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          {location.error && <p className="mt-2 pl-[52px] text-xs text-destructive">{location.error}</p>}
+        </div>
+      )}
+
       {notice && (
         <p
           role="status"
@@ -515,10 +645,11 @@ export function DiscoveryDeck({
                 candidate={top}
                 photos={topPhotos}
                 photoIndex={photoIndex}
-                onPhotoIndex={setPhotoIndex}
-                onCollapse={() => setExpanded(false)}
+                onPhotoIndex={changePhotoIndex}
+                onCollapse={() => changeExpanded(false)}
                 onGreet={(text) => setGreeting({ candidate: top, text })}
                 onSafetyDone={(action) => removeAfterSafetyAction(top, action)}
+                presence={topStatus}
               />
             ) : (
               <SwipeCard
@@ -526,17 +657,18 @@ export function DiscoveryDeck({
                 candidate={top}
                 photos={topPhotos}
                 photoIndex={photoIndex}
-                onPhotoIndex={setPhotoIndex}
-                onExpand={() => setExpanded(true)}
+                onPhotoIndex={changePhotoIndex}
+                onExpand={() => changeExpanded(true)}
                 onDecide={decide}
                 exitDir={exit?.id === top.id ? exit.dir : null}
                 deckRef={deckRef}
+                presence={topStatus}
               />
             )}
           </div>
 
           <ActionBar
-            canRewind={history.length > 0}
+            canRewind={history.length > 0 || serverCanRewind}
             disabled={busyFlag}
             superLocked={!canSuperLike}
             onRewind={() => void rewind()}
@@ -556,6 +688,9 @@ export function DiscoveryDeck({
           onRetry={() => void loadMore(cursor)}
           hasFilter={selectedActivity !== 'all'}
           onResetFilter={() => setSelectedActivity('all')}
+          canRewind={history.length > 0 || serverCanRewind}
+          rewindBusy={busyFlag}
+          onRewind={() => void rewind()}
         />
       )}
 
@@ -659,7 +794,7 @@ function PhotoArrows({ count, onPrev, onNext }: { count: number; onPrev: () => v
   );
 }
 
-function PeekCard({ candidate }: { candidate: Candidate }) {
+export function PeekCard({ candidate }: { candidate: Candidate }) {
   const photo = useMemo(() => getCandidatePhotos(candidate)[0], [candidate]);
   return (
     <div
@@ -681,6 +816,7 @@ function SwipeCard({
   onDecide,
   exitDir,
   deckRef,
+  presence,
 }: {
   candidate: Candidate;
   photos: string[];
@@ -690,6 +826,7 @@ function SwipeCard({
   onDecide: (kind: ActionKind) => boolean;
   exitDir: ExitDirection | null;
   deckRef: RefObject<HTMLDivElement | null>;
+  presence?: PresenceView;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; y: number; id: number; onInfo: boolean } | null>(null);
@@ -754,7 +891,11 @@ function SwipeCard({
       onInfo: Boolean(target.closest('[data-card-info]')),
     };
     moved.current = false;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // The pointer may already be gone (e.g. a synthetic event); dragging still works without capture.
+    }
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -858,6 +999,9 @@ function SwipeCard({
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
+              {presence?.isOnline && (
+                <span className="size-3 shrink-0 rounded-full bg-[#45D1A1] shadow-[0_0_0_3px_rgba(69,209,161,0.35)]" role="img" aria-label="ออนไลน์" title="ออนไลน์" />
+              )}
               <h2 className="truncate text-[28px] font-extrabold leading-tight tracking-tight drop-shadow-sm">
                 {name}
                 {candidate.age ? <span className="ml-2 font-normal">{candidate.age}</span> : null}
@@ -901,7 +1045,8 @@ function InfoSlotView({ slot }: { slot: InfoSlot }) {
   }
   if (slot.kind === 'music') {
     return (
-      <p className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md">
+      <p className="inline-flex max-w-full items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-3 text-xs font-semibold text-white backdrop-blur-md">
+        <TrackPlayButton track={slot.track} size={26} tone="glass" />
         <Music size={13} className="shrink-0" />
         <span className="truncate">{slot.text}</span>
       </p>
@@ -935,6 +1080,7 @@ function ExpandedCard({
   onCollapse,
   onGreet,
   onSafetyDone,
+  presence,
 }: {
   candidate: Candidate;
   photos: string[];
@@ -943,12 +1089,14 @@ function ExpandedCard({
   onCollapse: () => void;
   onGreet: (text: string) => void;
   onSafetyDone: (action: 'blocked' | 'unmatched' | 'reported') => void;
+  presence?: PresenceView;
 }) {
   const name = displayName(candidate);
+  const distance = distanceLabel(candidate);
   const safeIndex = photos.length ? Math.min(photoIndex, photos.length - 1) : 0;
   const cards = interestEntries(candidate);
   const icebreakers = useMemo(() => buildIcebreakers(candidate), [candidate]);
-  const tracks = (candidate.favoriteTracks || []).map((t) => t?.name).filter((n): n is string => Boolean(n));
+  const tracks = (candidate.favoriteTracks || []).filter((t) => Boolean(t?.name));
   const status = statusFor(candidate);
   const prevPhoto = () => onPhotoIndex((i) => (photos.length > 1 ? (i - 1 + photos.length) % photos.length : 0));
   const nextPhoto = () => onPhotoIndex((i) => (photos.length > 1 ? (i + 1) % photos.length : 0));
@@ -1019,9 +1167,21 @@ function ExpandedCard({
                     <span className="truncate">{candidate.university}</span>
                   </p>
                 )}
+                {distance && (
+                  <p className="flex items-center gap-2">
+                    <LocateFixed size={16} className="shrink-0 text-primary" />
+                    <span className="truncate">ห่างจากคุณ {distance}</span>
+                  </p>
+                )}
+                {presence?.isOnline && (
+                  <p className="flex items-center gap-2 font-semibold text-green">
+                    <span className="ml-1 size-2 shrink-0 rounded-full bg-[#45D1A1]" />
+                    <span className="truncate">{presence.label}</span>
+                  </p>
+                )}
                 {status && (
                   <p className="flex items-center gap-2">
-                    <span className="ml-1 size-2 shrink-0 rounded-full bg-green" />
+                    <span className="ml-1 size-2 shrink-0 rounded-full bg-amber" />
                     <span className="truncate">{status}</span>
                   </p>
                 )}
@@ -1057,11 +1217,19 @@ function ExpandedCard({
             <ProfileSection title="เพลงโปรด">
               <ul className="space-y-1.5">
                 {tracks.map((track, i) => (
-                  <li key={`${track}-${i}`} className="flex items-center gap-2 text-sm text-foreground">
-                    <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-green-soft text-green">
-                      <Music size={14} />
+                  <li key={`${track.id || track.name}-${i}`} className="flex items-center gap-2.5 text-sm text-foreground">
+                    {track.albumArt ? (
+                      <img src={track.albumArt} alt="" className="size-9 shrink-0 rounded-lg object-cover" />
+                    ) : (
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-green-soft text-green">
+                        <Music size={15} />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold">{track.name}</span>
+                      {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
                     </span>
-                    <span className="truncate">{track}</span>
+                    <TrackPlayButton track={track} size={32} />
                   </li>
                 ))}
               </ul>
@@ -1268,6 +1436,9 @@ function EmptyState({
   onRetry,
   hasFilter,
   onResetFilter,
+  canRewind,
+  rewindBusy,
+  onRewind,
 }: {
   avatar?: string;
   loading: boolean;
@@ -1275,6 +1446,9 @@ function EmptyState({
   onRetry: () => void;
   hasFilter?: boolean;
   onResetFilter?: () => void;
+  canRewind: boolean;
+  rewindBusy: boolean;
+  onRewind: () => void;
 }) {
   const [avatarFailed, setAvatarFailed] = useState(false);
   return (
@@ -1326,6 +1500,17 @@ function EmptyState({
           className="rounded-full border border-border bg-card px-5 py-2 text-xs font-bold shadow-xs active:scale-95"
         >
           โหลดอีกครั้ง
+        </button>
+      )}
+      {!loading && canRewind && (
+        <button
+          type="button"
+          onClick={onRewind}
+          disabled={rewindBusy}
+          className="inline-flex items-center gap-2 rounded-full border border-amber/40 bg-card px-5 py-2 text-xs font-bold text-amber shadow-xs hover:bg-amber/10 active:scale-95 disabled:opacity-40"
+        >
+          <RotateCcw size={14} strokeWidth={2.4} />
+          ย้อนกลับโปรไฟล์ก่อนหน้า (Rewind)
         </button>
       )}
     </div>

@@ -490,11 +490,7 @@ export function AdminWaitlist({ api, busy, refreshKey, onNotice, onError }: Prop
               {loading && rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} style={{ textAlign: 'center', padding: '40px 16px', color: '#64748b' }}>
-                    <RefreshCw
-                      size={20}
-                      className="animate-spin"
-                      style={{ display: 'block', margin: '0 auto 8px', color: '#0f172a' }}
-                    />
+                    <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังโหลดรายการรอ</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
                     กำลังโหลดข้อมูลผู้ลงทะเบียน...
                   </td>
                 </tr>

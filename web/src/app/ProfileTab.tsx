@@ -1,31 +1,46 @@
-import { useEffect, useState } from 'react';
+import { SkeletonLines } from '@/components/ui/skeleton';
+import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  BadgeCheck,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
   Film,
   Gamepad2,
   GraduationCap,
   Music,
   Crown,
   Heart,
-  MessageCircle,
+  Pencil,
   Plus,
+  Quote,
   Search,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Trophy,
   Tv,
   User,
+  Users,
   Utensils,
   X,
 } from 'lucide-react';
-import { errorMessage, rpc } from './api';
+import { errorMessage, rpc, subscribePlusChanges } from './api';
 import { AccountSettingsSection } from './AccountSettingsSection';
 import { BlockedUsersSection } from './BlockedUsersSection';
+import { FaceVerificationDialog } from './FaceVerificationDialog';
 import { ProfileSecuritySection } from './ProfileSecuritySection';
 import { addGalleryPhoto, saveGallery } from './gallery';
+import { TrackPlayButton } from './TrackPlayButton';
+import { PhotoGridEditor, PHOTO_SLOTS } from './PhotoGridEditor';
+import { setShowOnlineStatus } from './presence';
 import { facultyColor, getInterestCard, profileImageUrl } from './shared';
 
-const GALLERY_MAX = 8;
+// Main photo + 8 gallery photos (server limit), the app's 3×3 grid.
+const GALLERY_MAX = PHOTO_SLOTS;
+
+type EditFocus = 'photos' | 'info' | 'bio' | 'interests' | 'music' | 'search';
 
 const ACADEMIC_YEARS = [
   'ชั้นปีที่ 1',
@@ -47,7 +62,7 @@ export type InterestItem = {
   previewUrl?: string;
 };
 
-type FavoriteTrack = { id: string; name: string; artists?: string; albumArt?: string; previewUrl?: string };
+export type FavoriteTrack = { id: string; name: string; artists?: string; albumArt?: string; previewUrl?: string };
 
 export type MyProfile = {
   favoriteTracks?: FavoriteTrack[];
@@ -71,6 +86,20 @@ export type MyProfile = {
   };
   isFaceVerified?: boolean;
   interestCards?: Record<string, (string | InterestItem)[]>;
+  locationEnabled?: boolean;
+  latitude?: number;
+  longitude?: number;
+  // Read by the first-run setup wizard (ProfileSetupWizard).
+  isNewUser?: boolean;
+  isAdmin?: boolean;
+  role?: string;
+  email?: string;
+  campusEmail?: string;
+  studentId?: string;
+  activities?: string[];
+  interests?: string[];
+  activityDetails?: Record<string, unknown>;
+  notificationsEnabled?: boolean;
 };
 
 type ProfileResult = { profile: MyProfile | null; revision?: number };
@@ -114,13 +143,23 @@ export function ProfileTab({
   emailVerified,
   onSignOut,
   onProfileSync,
+  onOpenLikes,
+  onOpenChat,
 }: {
   userId: string;
   email: string;
   emailVerified: boolean;
   onSignOut: () => void;
   onProfileSync?: (profile: MyProfile) => void;
+  onOpenLikes?: () => void;
+  onOpenChat?: () => void;
 }) {
+  // Like the app: a profile hub first, editing on its own screen.
+  const [mode, setMode] = useState<'hub' | 'edit'>('hub');
+  const [editFocus, setEditFocus] = useState<EditFocus | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [candidate, setCandidate] = useState<string | null>(null);
   const [profile, setProfile] = useState<MyProfile | null>(null);
   const [draft, setDraft] = useState({
     nickname: '',
@@ -143,10 +182,44 @@ export function ProfileTab({
   const [galleryBusy, setGalleryBusy] = useState(false);
   const [matchingDraft, setMatchingDraft] = useState({ ageMin: '18', ageMax: '35', sameFacultyOnly: false, requirePhoto: false });
   const [privacyDraft, setPrivacyDraft] = useState({ showAge: true, showGender: true, showFaculty: true });
+  const [locationDraft, setLocationDraft] = useState(true);
+  const [onlineStatus, setOnlineStatus] = useState<boolean | null>(null);
+  const [onlineStatusError, setOnlineStatusError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    rpc<{ preferences?: { showOnlineStatus?: boolean } }>('getAppPreferences', {})
+      .then((result) => {
+        if (active) setOnlineStatus(result?.preferences?.showOnlineStatus !== false);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function changeOnlineStatus(value: boolean) {
+    const previous = onlineStatus;
+    setOnlineStatus(value);
+    setOnlineStatusError('');
+    try {
+      await rpc('saveAppPreferences', { settings: { showOnlineStatus: value } });
+      setShowOnlineStatus(value);
+    } catch (failure) {
+      setOnlineStatus(previous);
+      setOnlineStatusError(errorMessage(failure));
+    }
+  }
   const [galleryMessage, setGalleryMessage] = useState('');
   const [plusActive, setPlusActive] = useState(false);
   const [likesCount, setLikesCount] = useState(0);
   const [matchCount, setMatchCount] = useState(0);
+
+  useEffect(() => subscribePlusChanges(() => {
+    void rpc<{ plus?: boolean }>('getMembershipState', {})
+      .then((membership) => setPlusActive(membership?.plus === true))
+      .catch(() => undefined);
+  }), []);
 
   useEffect(() => {
     let active = true;
@@ -182,6 +255,7 @@ export function ProfileTab({
           showGender: loaded.privacy?.showGender !== false,
           showFaculty: loaded.privacy?.showFaculty !== false,
         });
+        setLocationDraft(loaded.locationEnabled !== false);
         setIdentityDraft({
           name: loaded.name ?? '',
           age: loaded.age ? String(loaded.age) : '',
@@ -225,7 +299,12 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
   return cleaned;
 }
 
-  async function save() {
+  function openEditor(focus: EditFocus) {
+    setMode('edit');
+    setEditFocus(focus);
+  }
+
+  async function save(): Promise<boolean> {
     setStatus('saving');
     setMessage('');
     try {
@@ -258,6 +337,7 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
         requirePhoto: matchingDraft.requirePhoto,
       };
       patch.privacy = { ...profile?.privacy, ...privacyDraft };
+      patch.locationEnabled = locationDraft;
       await rpc('saveMyProfile', { patch });
       setProfile((current) => {
         const next = current ? { ...current, ...patch } : patch;
@@ -268,11 +348,21 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
       setTimeout(() => {
         setStatus((s) => (s === 'saved' ? 'ready' : s));
       }, 3000);
+      return true;
     } catch (failure) {
       setMessage(errorMessage(failure));
       setStatus('error');
+      return false;
     }
   }
+
+  // Opening the editor jumps to the section that was tapped on the hub.
+  useEffect(() => {
+    if (mode !== 'edit') return;
+    const target = editFocus ? document.getElementById(`profile-edit-${editFocus}`) : null;
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else window.scrollTo({ top: 0 });
+  }, [mode, editFocus]);
 
   const removeInterestItem = (cardKey: string, indexToRemove: number) => {
     setInterestCards((prev) => {
@@ -323,12 +413,23 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
     }
   }
 
-  async function handleAddPhoto(file: File) {
+  // Saved gallery entries in order, without the main photo or duplicates.
+  const rawGallery = Array.from(
+    new Map((profile?.gallery ?? []).filter(Boolean).map((raw) => [profileImageUrl(raw), raw] as const)).entries(),
+  )
+    .filter(([display]) => display && display !== avatar)
+    .map(([, raw]) => raw);
+
+  async function handleAddPhotos(files: File[]) {
     setGalleryBusy(true);
     setGalleryMessage('');
+    let current = rawGallery;
     try {
-      const next = await addGalleryPhoto(file, profile?.gallery ?? []);
-      setProfile((current) => (current ? { ...current, gallery: next } : current));
+      for (const file of files) {
+        current = await addGalleryPhoto(file, current);
+        const next = current;
+        setProfile((profileNow) => (profileNow ? { ...profileNow, gallery: next } : profileNow));
+      }
     } catch (failure) {
       setGalleryMessage(errorMessage(failure));
     } finally {
@@ -336,616 +437,21 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
     }
   }
 
-  function removeGalleryPhoto(uri: string) {
-    void updateGallery((profile?.gallery ?? []).filter((item) => item !== uri));
+  function removeGalleryPhoto(raw: string) {
+    void updateGallery(rawGallery.filter((item) => item !== raw));
   }
-
-  function moveGalleryPhoto(uri: string, delta: number) {
-    const list = [...(profile?.gallery ?? [])];
-    const from = list.findIndex((item) => profileImageUrl(item) === uri);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= list.length) return;
-    [list[from], list[to]] = [list[to], list[from]];
-    void updateGallery(list);
-  }
-  async function makeMainPhoto(uri: string) {
-    const currentMain = profile?.avatarUri;
-    if (!profile?.isFaceVerified || !currentMain) return;
-    setGalleryBusy(true);
+  function makeMainPhoto(uri: string) {
     setGalleryMessage('');
-    try {
-      const nextGallery = (profile.gallery ?? []).map((item) => (item === uri ? currentMain : item));
-      await rpc('saveMyProfile', { patch: { avatarUri: uri, gallery: nextGallery } });
-      setProfile((current) => (current ? { ...current, avatarUri: uri, gallery: nextGallery } : current));
-    } catch (failure) {
-      setGalleryMessage(errorMessage(failure));
-    } finally {
-      setGalleryBusy(false);
+    if (!profile?.avatarUri) {
+      setGalleryMessage('ยังไม่มีรูปหลักให้เทียบ กรุณาเพิ่มรูปหลักก่อน');
+      return;
     }
+    setCandidate(uri);
+    setVerifyOpen(true);
   }
 
-  return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 pb-28 md:p-6 md:pb-10 lg:px-8 lg:py-6">
-      {/* Top Hero Profile Banner */}
-      <section className="flex flex-col items-center gap-4 rounded-3xl border border-border bg-card p-5 text-center shadow-xs sm:flex-row sm:items-center sm:justify-between sm:p-6 sm:text-left">
-        <div className="flex flex-col items-center gap-4 sm:flex-row">
-          <div className="relative shrink-0">
-            <div className="size-20 overflow-hidden rounded-full border-2 border-card bg-muted shadow-md sm:size-22">
-              {avatar && !avatarFailed ? (
-                <img
-                  src={avatar}
-                  alt="รูปโปรไฟล์"
-                  onError={() => setAvatarFailed(true)}
-                  className="size-full object-cover"
-                />
-              ) : (
-                <div className="flex size-full items-center justify-center text-3xl font-black text-muted-foreground">
-                  {(draft.nickname || email || 'C').slice(0, 1)}
-                </div>
-              )}
-            </div>
-            {profile?.isFaceVerified && (
-              <div className="absolute bottom-0 right-0 rounded-full bg-primary p-1 text-white shadow-md">
-                <ShieldCheck size={15} />
-              </div>
-            )}
-          </div>
-
-          <div className="min-w-0">
-            <h1 className="text-xl font-black text-foreground">
-              {draft.nickname || profile?.name || 'ผู้ใช้ CampusMate'}
-            </h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">{email}</p>
-
-            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
-              {draft.faculty && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs"
-                  style={{ backgroundColor: tagColor }}
-                >
-                  <GraduationCap size={12} />
-                  {draft.faculty}
-                </span>
-              )}
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                  emailVerified
-                    ? 'bg-green-500/10 text-green-600 dark:text-green-400'
-                    : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {emailVerified ? 'ยืนยันอีเมลแล้ว' : 'ยังไม่ได้ยืนยันอีเมล'}
-              </span>
-              {profile?.age ? (
-                <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-bold text-muted-foreground">อายุ {profile.age} ปี</span>
-              ) : null}
-              {profile?.gender && GENDER_LABELS[profile.gender] ? (
-                <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-bold text-muted-foreground">{GENDER_LABELS[profile.gender]}</span>
-              ) : null}
-              {profile?.year ? (
-                <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-bold text-muted-foreground">{profile.year}</span>
-              ) : null}
-              {profile?.isFaceVerified && (
-                <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-bold text-primary">
-                  ยืนยันใบหน้าแล้ว
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="hidden sm:inline-flex shrink-0 rounded-full border border-border bg-background px-5 py-2 text-xs font-bold text-muted-foreground transition hover:border-destructive/40 hover:text-destructive active:scale-95"
-        >
-          ออกจากระบบ
-        </button>
-      </section>
-
-      {/* PLUS banner and stats, mirroring the app's profile hub */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <div className="flex items-center justify-between gap-4 rounded-3xl bg-gradient-to-br from-[#F59E0B] to-[#D97706] p-5 text-white shadow-md dark:from-[#B45309] dark:to-[#78350F]">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Crown size={17} className="text-[#FFEAA7]" />
-              <span className="text-sm font-black tracking-wide">CAMPUSMATE</span>
-              <span className="rounded-full bg-white/25 px-2 py-0.5 text-[10px] font-black">PLUS</span>
-            </div>
-            <p className="mt-1.5 text-xs font-semibold text-white/90">
-              {plusActive ? 'สิทธิ์ Plus ของคุณพร้อมใช้งาน' : 'ดูว่าใครถูกใจ แล้วเริ่มรู้จักกันเร็วขึ้น'}
-            </p>
-          </div>
-          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/20 text-sm font-black">›</span>
-        </div>
-
-        <div className="grid grid-cols-2 divide-x divide-border overflow-hidden rounded-3xl border border-border bg-card shadow-xs">
-          <div className="flex flex-col items-center justify-center gap-1 p-4">
-            <Heart size={20} className="fill-current text-[#8BB2E9]" />
-            <span className="text-2xl font-black text-foreground">{likesCount}</span>
-            <span className="text-[11px] font-semibold text-muted-foreground">ถูกใจคุณ</span>
-          </div>
-          <div className="flex flex-col items-center justify-center gap-1 p-4">
-            <MessageCircle size={20} className="text-[#D995CD]" />
-            <span className="text-2xl font-black text-foreground">{matchCount}</span>
-            <span className="text-[11px] font-semibold text-muted-foreground">จับคู่แล้ว</span>
-          </div>
-        </div>
-      </section>
-      {/* Profile sections matching the app: photos, bio, favourite music, then interests */}
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="flex flex-col gap-5">
-<div className="rounded-3xl border border-border bg-card p-5 shadow-xs">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                รูปภาพของฉัน ({totalPhotos})
-              </h2>
-            </div>
-            {galleryMessage && <p role="alert" className="mb-2 text-xs text-destructive">{galleryMessage}</p>}
-            <div className="grid grid-cols-3 gap-2.5">
-              {avatar && (
-                <div className="relative aspect-square overflow-hidden rounded-2xl border-2 border-primary bg-muted shadow-xs">
-                  <img
-                    src={avatar}
-                    alt=""
-                    className="size-full object-cover"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                  <span className="absolute bottom-1 left-1 rounded-md bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white backdrop-blur-xs">
-                    รูปหลัก
-                  </span>
-                </div>
-              )}
-              {extraGallery.map((uri, idx) => (
-                <div key={uri} className="relative aspect-square overflow-hidden rounded-2xl border border-border/80 bg-muted">
-                  <img
-                    src={uri}
-                    alt=""
-                    className="size-full object-cover"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                  <div className="absolute inset-x-1 bottom-1 flex flex-wrap items-center justify-between gap-1">
-                    <button
-                      type="button"
-                      aria-label="เลื่อนรูปไปก่อนหน้า"
-                      disabled={galleryBusy || idx === 0}
-                      onClick={() => moveGalleryPhoto(uri, -1)}
-                      className="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white disabled:opacity-40"
-                    >
-                      ◀
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="เลื่อนรูปไปถัดไป"
-                      disabled={galleryBusy || idx === extraGallery.length - 1}
-                      onClick={() => moveGalleryPhoto(uri, 1)}
-                      className="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white disabled:opacity-40"
-                    >
-                      ▶
-                    </button>
-                    {profile?.isFaceVerified && avatar && (
-                      <button
-                        type="button"
-                        disabled={galleryBusy}
-                        onClick={() => makeMainPhoto(uri)}
-                        className="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white disabled:opacity-50"
-                      >
-                        ตั้งเป็นรูปหลัก
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={galleryBusy}
-                      onClick={() => removeGalleryPhoto(uri)}
-                      className="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white disabled:opacity-50"
-                    >
-                      ลบ
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {totalPhotos < GALLERY_MAX && (
-                <label className="flex aspect-square cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border text-xs font-bold text-muted-foreground hover:bg-muted">
-                  {galleryBusy ? 'กำลังอัปโหลด…' : '+ เพิ่มรูป'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="sr-only"
-                    disabled={galleryBusy}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (file) void handleAddPhoto(file);
-                    }}
-                  />
-                </label>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-5">
-          <section className="space-y-3 rounded-3xl border border-border bg-card p-5 shadow-xs">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">ประโยคชวนรู้จักของฉัน</h2>
-            <p className={`whitespace-pre-line text-sm leading-relaxed ${profile?.bio?.trim() ? 'text-foreground' : 'text-muted-foreground'}`}>
-              {profile?.bio?.trim() || 'กิจกรรมที่ชอบ เรื่องที่คุยได้ทั้งวัน หรือเพื่อนแบบที่อยากเจอ…'}
-            </p>
-          </section>
-
-          <section className="space-y-3 rounded-3xl border border-border bg-card p-5 shadow-xs">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">เพลงที่ชอบ</h2>
-            {profile?.favoriteTracks?.length ? (
-              <ul className="space-y-2.5">
-                {profile.favoriteTracks.map((track) => (
-                  <li key={track.id} className="flex items-center gap-3">
-                    {track.albumArt ? (
-                      <img src={track.albumArt} alt="" className="size-11 shrink-0 rounded-xl object-cover" />
-                    ) : (
-                      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-                        <Music size={18} />
-                      </span>
-                    )}
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-bold text-foreground">{track.name}</span>
-                      {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-muted-foreground">ยังไม่มีเพลงที่ชอบ เลือกเพลงได้จากแอป CampusMate ในหน้าโปรไฟล์</p>
-            )}
-          </section>
-        </div>
-      </div>
-
-      {/* Main 2-Column Workspace on Desktop */}
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(370px,1fr)]">
-        {/* Left Column: Profile Editor Form */}
-        <div className="flex flex-col gap-5">
-          {status !== 'loading' ? (
-            <form
-              className="flex flex-col gap-5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void save();
-              }}
-            >
-              {/* General Info Card */}
-              <div className="space-y-4 rounded-3xl border border-border bg-card p-5 shadow-xs">
-                <div className="flex items-center gap-1.5">
-                  <User size={16} className="text-primary" />
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    ข้อมูลส่วนตัว
-                  </h2>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    ชื่อจริง
-                    <input
-                      value={identityDraft.name}
-                      maxLength={120}
-                      onChange={(e) => setIdentityDraft({ ...identityDraft, name: e.target.value })}
-                      placeholder="ชื่อ-นามสกุล"
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    อายุ
-                    <select
-                      value={identityDraft.age}
-                      onChange={(e) => setIdentityDraft({ ...identityDraft, age: e.target.value })}
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                    >
-                      <option value="">เลือกอายุ</option>
-                      {ageOptions.map((age) => (
-                        <option key={age} value={age}>{age} ปี</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    เพศ
-                    <select
-                      value={identityDraft.gender}
-                      onChange={(e) => setIdentityDraft({ ...identityDraft, gender: e.target.value })}
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                    >
-                      <option value="">ไม่ระบุ</option>
-                      <option value="male">ชาย</option>
-                      <option value="female">หญิง</option>
-                      <option value="unspecified">ไม่ระบุ (อื่น ๆ)</option>
-                    </select>
-                  </label>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    ชั้นปี
-                    <select
-                      value={identityDraft.year}
-                      disabled={Boolean(profile?.year)}
-                      onChange={(e) => setIdentityDraft({ ...identityDraft, year: e.target.value })}
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary disabled:opacity-60"
-                    >
-                      <option value="">เลือกชั้นปี</option>
-                      {ACADEMIC_YEARS.map((year) => (
-                        <option key={year} value={year}>{year}</option>
-                      ))}
-                    </select>
-                    {profile?.year && <span className="text-[11px] font-normal text-muted-foreground">ล็อกตามที่ตั้งไว้แล้ว</span>}
-                  </label>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    ชื่อเล่น
-                    <input
-                      value={draft.nickname}
-                      maxLength={100}
-                      onChange={(e) => setDraft({ ...draft, nickname: e.target.value })}
-                      placeholder="เช่น เกม, มอส, ฟ้า"
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                    คณะ
-                    <input
-                      value={draft.faculty}
-                      disabled={Boolean(profile?.faculty)}
-                      maxLength={100}
-                      onChange={(e) => setDraft({ ...draft, faculty: e.target.value })}
-                      placeholder="เช่น คณะวิศวกรรมศาสตร์"
-                      className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary disabled:opacity-60"
-                    />
-                    {profile?.faculty && <span className="text-[11px] font-normal text-muted-foreground">ล็อกตามที่ตั้งไว้แล้ว</span>}
-                  </label>
-                </div>
-
-                <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                  แนะนำตัว
-                  <textarea
-                    value={draft.bio}
-                    maxLength={BIO_MAX}
-                    rows={4}
-                    onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
-                    placeholder="เขียนแนะนำตัวเอง สไตล์ กิจกรรมที่ชอบ…"
-                    className="resize-none rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                  />
-                </label>
-              </div>
-
-              {/* Favorite Tracks Section */}
-              <div className="space-y-4 rounded-3xl border border-border bg-card p-5 shadow-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">เพลงโปรด ({favoriteTracks.length}/{MAX_FAVORITE_TRACKS})</h2>
-                  {favoriteTracks.length < MAX_FAVORITE_TRACKS && (
-                    <button
-                      type="button"
-                      onClick={() => setTrackSearchOpen(true)}
-                      className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-bold text-primary transition hover:bg-primary/20 active:scale-95"
-                    >
-                      <Plus size={12} />
-                      เพิ่มเพลง
-                    </button>
-                  )}
-                </div>
-                {favoriteTracks.length === 0 ? (
-                  <p className="text-xs italic text-muted-foreground">ยังไม่ได้เลือกเพลง</p>
-                ) : (
-                  <ul className="space-y-2.5">
-                    {favoriteTracks.map((track) => (
-                      <li key={track.id} className="flex items-center gap-3">
-                        {track.albumArt ? (
-                          <img src={track.albumArt} alt="" className="size-11 shrink-0 rounded-xl object-cover" />
-                        ) : (
-                          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-                            <Music size={18} />
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-bold text-foreground">{track.name}</span>
-                          {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setFavoriteTracks((current) => current.filter((item) => item.id !== track.id))}
-                          className="rounded-full px-2 py-1 text-xs font-bold text-muted-foreground hover:text-destructive"
-                        >
-                          ลบ
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Interest Cards Section */}
-              <div className="space-y-4 rounded-3xl border border-border bg-card p-5 shadow-xs">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles size={16} className="text-primary" />
-                  <div>
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                      Interests ของฉัน
-                    </h2>
-                    <p className="text-[11px] text-muted-foreground">
-                      เลือกศิลปิน เกม หนัง อนิเมะ หรือของกินที่กำลังอิน
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {CARD_CONFIGS.map((cfg) => {
-                    const items = interestCards[cfg.key] || [];
-                    const cardDef = getInterestCard(cfg.key);
-                    const IconComponent = cfg.icon;
-
-                    return (
-                      <div key={cfg.key} className="rounded-2xl border border-border/80 bg-background/50 p-3.5">
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                            <IconComponent size={14} className="text-muted-foreground" />
-                            {cardDef?.title || cfg.title}
-                          </span>
-                          {items.length < 5 && (
-                            <button
-                              type="button"
-                              onClick={() => setAddingCardKey(cfg.key)}
-                              className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-bold text-primary transition hover:bg-primary/20 active:scale-95"
-                            >
-                              <Plus size={12} />
-                              เพิ่ม
-                            </button>
-                          )}
-                        </div>
-
-                        {items.length === 0 ? (
-                          <p className="text-xs italic text-muted-foreground">ยังไม่มีรายการ</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {items.map((it, idx) => {
-                              const label = typeof it === 'string' ? it : it.title;
-                              const subtitle = typeof it === 'object' ? it.subtitle : null;
-
-                              return (
-                                <span
-                                  key={idx}
-                                  className="group flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs"
-                                >
-                                  <span>{label}</span>
-                                  {subtitle && (
-                                    <span className="text-[10px] text-muted-foreground">({subtitle})</span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => removeInterestItem(cfg.key, idx)}
-                                    className="ml-0.5 text-muted-foreground hover:text-destructive active:scale-95"
-                                    aria-label="ลบ"
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {status === 'error' && (
-                <p
-                  role="alert"
-                  className="rounded-2xl bg-destructive/10 p-3 text-center text-xs font-semibold text-destructive"
-                >
-                  {message}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="flex w-full items-center justify-center gap-2 rounded-full bg-primary px-7 py-3.5 text-sm font-bold text-primary-foreground shadow-md transition active:scale-98 disabled:opacity-50 sm:w-auto"
-                >
-                  {status === 'saving' ? (
-                    'กำลังบันทึก…'
-                  ) : status === 'saved' ? (
-                    <>
-                      <Check size={16} /> บันทึกสำเร็จแล้ว
-                    </>
-                  ) : (
-                    'บันทึกโปรไฟล์'
-                  )}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="rounded-3xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
-              กำลังโหลดข้อมูลโปรไฟล์…
-            </div>
-          )}
-        </div>
-
-        {/* Right Column: Gallery & 2FA Security (Strictly outside <form>) */}
-        <div className="flex flex-col gap-5">
-          <section className="space-y-4 rounded-3xl border border-border bg-card p-5 shadow-xs">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">การค้นหาและความเป็นส่วนตัว</h2>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                อายุต่ำสุดที่สนใจ
-                <input
-                  value={matchingDraft.ageMin}
-                  inputMode="numeric"
-                  maxLength={3}
-                  onChange={(e) => setMatchingDraft({ ...matchingDraft, ageMin: e.target.value.replace(/\D/g, '') })}
-                  className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                />
-              </label>
-              <label className="flex flex-col gap-1.5 text-xs font-bold text-foreground">
-                อายุสูงสุดที่สนใจ
-                <input
-                  value={matchingDraft.ageMax}
-                  inputMode="numeric"
-                  maxLength={3}
-                  onChange={(e) => setMatchingDraft({ ...matchingDraft, ageMax: e.target.value.replace(/\D/g, '') })}
-                  className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm font-normal outline-none focus:border-primary"
-                />
-              </label>
-            </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={matchingDraft.sameFacultyOnly}
-                onChange={(e) => setMatchingDraft({ ...matchingDraft, sameFacultyOnly: e.target.checked })}
-              />
-              แสดงเฉพาะคณะเดียวกัน
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={matchingDraft.requirePhoto}
-                onChange={(e) => setMatchingDraft({ ...matchingDraft, requirePhoto: e.target.checked })}
-              />
-              แสดงเฉพาะคนที่มีรูปโปรไฟล์
-            </label>
-            <div className="space-y-2 text-sm">
-              <p className="text-xs font-bold text-muted-foreground">แสดงข้อมูลต่อผู้อื่น</p>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={privacyDraft.showAge} onChange={(e) => setPrivacyDraft({ ...privacyDraft, showAge: e.target.checked })} />
-                อายุ
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={privacyDraft.showGender} onChange={(e) => setPrivacyDraft({ ...privacyDraft, showGender: e.target.checked })} />
-                เพศ
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={privacyDraft.showFaculty} onChange={(e) => setPrivacyDraft({ ...privacyDraft, showFaculty: e.target.checked })} />
-                คณะ
-              </label>
-            </div>
-          </section>
-
-          <ProfileSecuritySection />
-          <BlockedUsersSection />
-          <AccountSettingsSection onSignOut={onSignOut} />
-        </div>
-      </div>
-
-      {/* Mobile Sign Out Button (Desktop has sign out in sidebar & header banner) */}
-      <button
-        type="button"
-        onClick={onSignOut}
-        className="self-center rounded-full border border-border px-6 py-2.5 text-xs font-bold text-muted-foreground hover:text-foreground active:scale-95 sm:hidden"
-      >
-        ออกจากระบบ
-      </button>
-
+  const modals = (
+    <>
       {trackSearchOpen && (
         <TrackSearchModal
           excludeIds={favoriteTracks.map((track) => track.id)}
@@ -970,11 +476,703 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
           }}
         />
       )}
+    </>
+  );
+
+  const photos = [...(avatar ? [avatar] : []), ...extraGallery];
+  const candidateUrl = profileImageUrl(candidate ?? undefined);
+  const previewPhotos = candidateUrl ? [candidateUrl, ...photos.filter((uri) => uri !== candidateUrl)] : photos;
+  const displayName = profile?.nickname || profile?.name || email.split('@')[0] || 'ผู้ใช้ CampusMate';
+  const savedInterests = profile?.interestCards ?? {};
+  const savedTracks = Array.isArray(profile?.favoriteTracks) ? profile.favoriteTracks : [];
+  const hasBio = Boolean(profile?.bio?.trim());
+  const interestCount = Object.values(savedInterests).filter((list) => Array.isArray(list) && list.length > 0).length;
+  const completionSteps = [
+    { done: photos.length >= 2, label: 'เพิ่มรูปอย่างน้อย 2 รูป', focus: 'photos' as const },
+    { done: hasBio, label: 'เขียนประโยคชวนรู้จัก', focus: 'bio' as const },
+    { done: interestCount >= 2, label: 'เพิ่ม Interests 2 หมวด', focus: 'interests' as const },
+    { done: savedTracks.length > 0, label: 'เลือกเพลงโปรด', focus: 'music' as const },
+    { done: Boolean(profile?.isFaceVerified), label: 'ยืนยันใบหน้า', focus: null },
+  ];
+  const completion = Math.round((completionSteps.filter((s) => s.done).length / completionSteps.length) * 100);
+  const nextStep = completionSteps.find((s) => !s.done);
+  const detailChips = [
+    profile?.age ? { label: `${profile.age} ปี`, icon: User } : null,
+    profile?.gender && GENDER_LABELS[profile.gender] ? { label: GENDER_LABELS[profile.gender], icon: User } : null,
+    profile?.year ? { label: profile.year, icon: GraduationCap } : null,
+    profile?.faculty ? { label: profile.faculty, icon: GraduationCap, color: tagColor } : null,
+  ].filter(Boolean) as { label: string; icon: typeof User; color?: string }[];
+
+  const card = 'rounded-[22px] bg-card shadow-[0_1px_3px_rgba(29,41,66,0.07)] ring-1 ring-border/50';
+
+  const verifyDialog = verifyOpen ? (
+    <FaceVerificationDialog
+      avatarUrl={avatar}
+      candidateAvatarUri={candidate}
+      onClose={() => {
+        setVerifyOpen(false);
+        setCandidate(null);
+      }}
+      onVerified={(committed) => {
+        setCandidate(null);
+        if (!committed) return;
+        setProfile(committed);
+        onProfileSync?.(committed);
+      }}
+    />
+  ) : null;
+
+  if (mode === 'edit') {
+    return (
+      <div className="mx-auto w-full max-w-3xl pb-28 md:pb-12">
+        {/* Edit header: back · title · save, like the app's edit screen */}
+        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border/70 bg-background/90 px-4 py-3 backdrop-blur md:top-16 md:px-6">
+          <button
+            type="button"
+            onClick={() => setMode('hub')}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-sm font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <ChevronLeft size={18} />
+            โปรไฟล์
+          </button>
+          <h1 className="text-base font-bold text-foreground">แก้ไขโปรไฟล์</h1>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void save().then((ok) => ok && setMode('hub'))}
+            className="inline-flex min-w-[76px] items-center justify-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground shadow-sm shadow-primary/30 disabled:opacity-50"
+          >
+            {status === 'saving' ? 'กำลังบันทึก…' : status === 'saved' ? <><Check size={15} /> บันทึกแล้ว</> : 'บันทึก'}
+          </button>
+        </div>
+
+        <form
+          className="space-y-7 px-4 pt-5 md:px-6"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save().then((ok) => ok && setMode('hub'));
+          }}
+        >
+          {status === 'error' && (
+            <p role="alert" className="rounded-2xl bg-destructive/10 p-3 text-center text-xs font-semibold text-destructive">
+              {message}
+            </p>
+          )}
+
+          <EditSection
+            id="profile-edit-photos"
+            title={`รูปภาพของฉัน (${totalPhotos}/${GALLERY_MAX})`}
+            hint="รูปแรกคือรูปหลัก · ลากรูปเพื่อจัดลำดับ (บนมือถือกดค้างแล้วลาก) · ลากไฟล์รูปมาวางเพื่อเพิ่ม"
+          >
+            {galleryMessage && <p role="alert" className="mb-2 text-xs text-destructive">{galleryMessage}</p>}
+            <PhotoGridEditor
+              avatar={avatar}
+              gallery={rawGallery}
+              busy={galleryBusy}
+              canPromote={Boolean(profile?.isFaceVerified && profile?.avatarUri)}
+              onAdd={(files) => void handleAddPhotos(files)}
+              onRemove={removeGalleryPhoto}
+              onReorder={(next) => void updateGallery(next)}
+              onPromote={(raw) => void makeMainPhoto(raw)}
+            />
+          </EditSection>
+
+          <EditSection id="profile-edit-info" title="ข้อมูลส่วนตัว">
+            <div className={`${card} divide-y divide-border/70`}>
+              <FieldRow label="ชื่อเล่น">
+                <input value={draft.nickname} maxLength={100} onChange={(e) => setDraft({ ...draft, nickname: e.target.value })} placeholder="เช่น เกม, มอส, ฟ้า" className={fieldInput} />
+              </FieldRow>
+              <FieldRow label="ชื่อจริง">
+                <input value={identityDraft.name} maxLength={120} onChange={(e) => setIdentityDraft({ ...identityDraft, name: e.target.value })} placeholder="ชื่อ-นามสกุล" className={fieldInput} />
+              </FieldRow>
+              <FieldRow label="อายุ">
+                <select value={identityDraft.age} onChange={(e) => setIdentityDraft({ ...identityDraft, age: e.target.value })} className={fieldInput}>
+                  <option value="">เลือกอายุ</option>
+                  {ageOptions.map((age) => (
+                    <option key={age} value={age}>{age} ปี</option>
+                  ))}
+                </select>
+              </FieldRow>
+              <FieldRow label="เพศ">
+                <select value={identityDraft.gender} onChange={(e) => setIdentityDraft({ ...identityDraft, gender: e.target.value })} className={fieldInput}>
+                  <option value="">ไม่ระบุ</option>
+                  <option value="male">ชาย</option>
+                  <option value="female">หญิง</option>
+                  <option value="unspecified">ไม่ระบุ (อื่น ๆ)</option>
+                </select>
+              </FieldRow>
+              <FieldRow label="ชั้นปี" note={profile?.year ? 'ล็อกตามที่ตั้งไว้แล้ว' : undefined}>
+                <select value={identityDraft.year} disabled={Boolean(profile?.year)} onChange={(e) => setIdentityDraft({ ...identityDraft, year: e.target.value })} className={fieldInput}>
+                  <option value="">เลือกชั้นปี</option>
+                  {ACADEMIC_YEARS.map((year) => (
+                    <option key={year} value={year}>{year}</option>
+                  ))}
+                </select>
+              </FieldRow>
+              <FieldRow label="คณะ" note={profile?.faculty ? 'ล็อกตามที่ตั้งไว้แล้ว' : undefined}>
+                <input value={draft.faculty} disabled={Boolean(profile?.faculty)} maxLength={100} onChange={(e) => setDraft({ ...draft, faculty: e.target.value })} placeholder="เช่น คณะวิศวกรรมศาสตร์" className={fieldInput} />
+              </FieldRow>
+            </div>
+          </EditSection>
+
+          <EditSection id="profile-edit-bio" title="ประโยคชวนรู้จักของฉัน" hint="กิจกรรมที่ชอบ เรื่องที่คุยได้ทั้งวัน หรือเพื่อนแบบที่อยากเจอ">
+            <div className={`${card} p-4`}>
+              <textarea
+                value={draft.bio}
+                maxLength={BIO_MAX}
+                rows={5}
+                onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
+                placeholder="เขียนแนะนำตัวเอง สไตล์ กิจกรรมที่ชอบ…"
+                className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              <p className="text-right text-[11px] text-muted-foreground">{draft.bio.length}/{BIO_MAX}</p>
+            </div>
+          </EditSection>
+
+          <EditSection id="profile-edit-interests" title="Interests ของฉัน" hint="เลือกศิลปิน เกม หนัง อนิเมะ หรือของกินที่กำลังอิน (สูงสุด 5 รายการต่อหมวด)">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {CARD_CONFIGS.map((cfg) => {
+                const items = interestCards[cfg.key] || [];
+                const IconComponent = cfg.icon;
+                return (
+                  <div key={cfg.key} className={`${card} p-4`}>
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-sm font-bold text-foreground">
+                        <span className="grid size-8 place-items-center rounded-xl bg-secondary text-secondary-foreground">
+                          <IconComponent size={16} />
+                        </span>
+                        {getInterestCard(cfg.key)?.title || cfg.title}
+                      </span>
+                      {items.length < 5 && (
+                        <button type="button" onClick={() => setAddingCardKey(cfg.key)} className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-xs font-bold text-white active:scale-95">
+                          <Plus size={12} />
+                          เพิ่ม
+                        </button>
+                      )}
+                    </div>
+                    {items.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{cfg.hint}</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {items.map((it, idx) => (
+                          <span key={idx} className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground">
+                            {typeof it === 'string' ? it : it.title}
+                            <button type="button" onClick={() => removeInterestItem(cfg.key, idx)} aria-label="ลบ" className="text-muted-foreground hover:text-destructive">
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </EditSection>
+
+          <EditSection
+            id="profile-edit-music"
+            title={`เพลงโปรด (${favoriteTracks.length}/${MAX_FAVORITE_TRACKS})`}
+            action={
+              favoriteTracks.length < MAX_FAVORITE_TRACKS ? (
+                <button type="button" onClick={() => setTrackSearchOpen(true)} className="inline-flex items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs font-bold text-white active:scale-95">
+                  <Plus size={13} />
+                  เพิ่มเพลง
+                </button>
+              ) : null
+            }
+          >
+            <div className={card}>
+              {favoriteTracks.length === 0 ? (
+                <p className="p-4 text-sm text-muted-foreground">ยังไม่ได้เลือกเพลง</p>
+              ) : (
+                <ul className="divide-y divide-border/70">
+                  {favoriteTracks.map((track) => (
+                    <li key={track.id} className="flex items-center gap-3 px-4 py-2.5">
+                      <TrackArt track={track} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-foreground">{track.name}</span>
+                        {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
+                      </span>
+                      <TrackPlayButton track={track} size={34} />
+                      <button type="button" onClick={() => setFavoriteTracks((current) => current.filter((item) => item.id !== track.id))} aria-label={`ลบ ${track.name}`} className="grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-destructive">
+                        <X size={15} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </EditSection>
+
+          <EditSection id="profile-edit-search" title="การค้นหาและความเป็นส่วนตัว">
+            <div className={`${card} divide-y divide-border/70`}>
+              <FieldRow label="อายุที่สนใจ">
+                <span className="flex items-center gap-2">
+                  <input value={matchingDraft.ageMin} inputMode="numeric" maxLength={3} aria-label="อายุต่ำสุดที่สนใจ" onChange={(e) => setMatchingDraft({ ...matchingDraft, ageMin: e.target.value.replace(/\D/g, '') })} className={`${fieldInput} w-16 text-center`} />
+                  <span className="text-muted-foreground">–</span>
+                  <input value={matchingDraft.ageMax} inputMode="numeric" maxLength={3} aria-label="อายุสูงสุดที่สนใจ" onChange={(e) => setMatchingDraft({ ...matchingDraft, ageMax: e.target.value.replace(/\D/g, '') })} className={`${fieldInput} w-16 text-center`} />
+                  <span className="text-sm text-muted-foreground">ปี</span>
+                </span>
+              </FieldRow>
+              <ToggleRow label="แสดงเฉพาะคณะเดียวกัน" checked={matchingDraft.sameFacultyOnly} onChange={(value) => setMatchingDraft({ ...matchingDraft, sameFacultyOnly: value })} />
+              <ToggleRow label="ต้องมีรูปโปรไฟล์" checked={matchingDraft.requirePhoto} onChange={(value) => setMatchingDraft({ ...matchingDraft, requirePhoto: value })} />
+            </div>
+            <p className="mt-4 px-1 text-[13px] font-bold text-muted-foreground">แสดงข้อมูลต่อผู้อื่น</p>
+            <div className={`${card} mt-2 divide-y divide-border/70`}>
+              <ToggleRow label="อายุ" checked={privacyDraft.showAge} onChange={(value) => setPrivacyDraft({ ...privacyDraft, showAge: value })} />
+              <ToggleRow label="เพศ" checked={privacyDraft.showGender} onChange={(value) => setPrivacyDraft({ ...privacyDraft, showGender: value })} />
+              <ToggleRow label="คณะ" checked={privacyDraft.showFaculty} onChange={(value) => setPrivacyDraft({ ...privacyDraft, showFaculty: value })} />
+              <ToggleRow label="ระยะห่างจากตำแหน่งของฉัน" checked={locationDraft} onChange={setLocationDraft} />
+            </div>
+          </EditSection>
+
+          <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-primary px-7 py-3.5 text-sm font-bold text-primary-foreground shadow-md shadow-primary/25 transition active:scale-[0.99] disabled:opacity-50">
+            {status === 'saving' ? 'กำลังบันทึก…' : status === 'saved' ? <><Check size={16} /> บันทึกสำเร็จแล้ว</> : 'บันทึกโปรไฟล์'}
+          </button>
+        </form>
+        {modals}
+        {verifyDialog}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-3xl space-y-7 px-4 pb-28 pt-5 md:px-6 md:pb-12 md:pt-7">
+      {/* Profile header: stacked photos, name, badges, quick actions (as in the app) */}
+      <section className="space-y-5">
+        <div className="flex items-center gap-5">
+          <button type="button" onClick={() => openEditor('photos')} aria-label="แก้ไขรูปภาพ" className="relative h-[104px] w-[100px] shrink-0">
+            {photos[1] && (
+              <img src={photos[1]} alt="" className="absolute left-0 top-2 h-[88px] w-[72px] -rotate-[8deg] rounded-[20px] object-cover opacity-80 shadow-md ring-2 ring-card" />
+            )}
+            <span className={`absolute bottom-0 right-0 block h-[96px] w-[78px] overflow-hidden rounded-[22px] bg-muted shadow-lg ring-[3px] ${plusActive ? 'ring-amber' : 'ring-card'}`}>
+              {avatar && !avatarFailed ? (
+                <img src={avatar} alt="รูปโปรไฟล์" onError={() => setAvatarFailed(true)} className="size-full object-cover" />
+              ) : (
+                <span className="grid size-full place-items-center text-3xl font-black text-muted-foreground">{displayName.slice(0, 1)}</span>
+              )}
+            </span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h1 className="truncate text-2xl font-extrabold tracking-tight text-foreground">{displayName}</h1>
+              {profile?.isFaceVerified && <BadgeCheck size={21} aria-label="ยืนยันใบหน้าแล้ว" className="shrink-0 fill-[#3B82F6] text-white dark:text-background" />}
+              {plusActive && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber/15 px-2 py-0.5 text-[10px] font-black text-amber">
+                  <Crown size={11} className="fill-current" />
+                  PLUS
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-sm text-muted-foreground">
+              {[profile?.faculty, profile?.year].filter(Boolean).join(' · ') || email}
+            </p>
+            <p className={`mt-1 inline-flex items-center gap-1 text-[11px] font-semibold ${emailVerified ? 'text-green' : 'text-muted-foreground'}`}>
+              <ShieldCheck size={12} />
+              {emailVerified ? 'ยืนยันอีเมลมหาวิทยาลัยแล้ว' : 'ยังไม่ได้ยืนยันอีเมล'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => openEditor('info')} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-foreground px-4 text-sm font-semibold text-background transition hover:opacity-90 active:scale-[0.98]">
+            <Pencil size={15} />
+            แก้ไขโปรไฟล์
+          </button>
+          <button type="button" onClick={() => setPreviewOpen(true)} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-card px-4 text-sm font-semibold text-foreground ring-1 ring-border transition hover:bg-muted active:scale-[0.98]">
+            <Eye size={16} />
+            ดูตัวอย่าง
+          </button>
+          <button type="button" onClick={() => openEditor('search')} aria-label="การค้นหาและความเป็นส่วนตัว" title="การค้นหาและความเป็นส่วนตัว" className="grid size-11 shrink-0 place-items-center rounded-full bg-card text-foreground ring-1 ring-border transition hover:bg-muted">
+            <SlidersHorizontal size={17} />
+          </button>
+        </div>
+
+        {completion < 100 && nextStep && (
+          <button type="button" onClick={() => (nextStep.focus ? openEditor(nextStep.focus) : setVerifyOpen(true))} className={`${card} flex w-full items-center gap-4 p-4 text-left transition hover:bg-muted/40`}>
+            <span className="relative grid size-14 shrink-0 place-items-center">
+              <svg viewBox="0 0 36 36" className="absolute inset-0 -rotate-90">
+                <circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--muted)" strokeWidth="3.5" />
+                <circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--primary)" strokeWidth="3.5" strokeLinecap="round" strokeDasharray={`${(completion / 100) * 97.4} 97.4`} />
+              </svg>
+              <span className="text-sm font-black text-foreground">{completion}%</span>
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] font-bold text-foreground">โปรไฟล์ครบแล้ว {completion}%</span>
+              <span className="block truncate text-[13px] text-muted-foreground">ขั้นถัดไป: {nextStep.label}</span>
+            </span>
+            <ChevronRight size={17} className="shrink-0 text-muted-foreground" />
+          </button>
+        )}
+
+        {detailChips.length > 0 && (
+          <div className="-mx-4 flex gap-2 overflow-x-auto px-4 scrollbar-none md:mx-0 md:flex-wrap md:px-0">
+            {detailChips.map((chip) => (
+              <button key={chip.label} type="button" onClick={() => openEditor('info')} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-card px-3.5 text-[13px] font-semibold text-foreground ring-1 ring-border/70 transition hover:bg-muted">
+                <chip.icon size={14} style={{ color: chip.color || 'var(--muted-foreground)' }} />
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <HubSection title="รูปภาพของฉัน" incomplete={photos.length < 2} hint="รูปที่ชัดและหลากหลายช่วยให้เพื่อนอยากทักมากขึ้น">
+        <div className={`${card} p-4`}>
+          <div className="-mx-1 flex gap-2.5 overflow-x-auto px-1 pb-1 scrollbar-none">
+            {Array.from({ length: Math.max(4, Math.min(photos.length + 1, GALLERY_MAX)) }, (_, index) => {
+              const uri = photos[index];
+              return (
+                <button key={uri || `slot-${index}`} type="button" onClick={() => openEditor('photos')} aria-label={uri ? `รูปที่ ${index + 1}` : 'เพิ่มรูป'} className={`relative aspect-[3/4] w-[92px] shrink-0 overflow-hidden rounded-2xl ${uri ? 'bg-muted' : 'grid place-items-center border-2 border-dashed border-border text-foreground'}`}>
+                  {uri ? <img src={uri} alt="" className="size-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <Plus size={22} />}
+                  {index === 0 && uri && <span className="absolute left-1.5 top-1.5 rounded-full bg-black/55 px-1.5 py-0.5 text-[9px] font-bold text-white">รูปหลัก</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <p className="text-[13px] leading-snug text-foreground">
+              เล่าเรื่องของคุณผ่านรูปภาพ
+              <br />
+              <span className="text-muted-foreground">เพิ่มได้สูงสุด {GALLERY_MAX} รูป</span>
+            </p>
+            <button type="button" onClick={() => openEditor('photos')} className="shrink-0 rounded-full bg-foreground px-5 py-2 text-sm font-semibold text-background">
+              แก้ไข
+            </button>
+          </div>
+        </div>
+      </HubSection>
+
+      <HubSection title="ประโยคชวนรู้จักของฉัน" incomplete={!hasBio}>
+        <button type="button" onClick={() => openEditor('bio')} className={`${card} block w-full p-4 text-left transition hover:bg-muted/40`}>
+          <span className="flex items-center justify-between text-muted-foreground">
+            <Quote size={22} className="fill-current opacity-60" />
+            {hasBio ? <Pencil size={18} className="text-foreground" /> : <Plus size={20} className="text-foreground" />}
+          </span>
+          <span className={`mt-2 line-clamp-4 block whitespace-pre-line text-[15px] leading-relaxed ${hasBio ? 'text-foreground' : 'text-muted-foreground'}`}>
+            {profile?.bio?.trim() || 'กิจกรรมที่ชอบ เรื่องที่คุยได้ทั้งวัน หรือเพื่อนแบบที่อยากเจอ…'}
+          </span>
+          <span className="mt-2 block text-xs text-muted-foreground">{hasBio ? 'แตะเพื่อแก้ไขคำแนะนำตัว' : 'เพิ่มประโยคแรก แล้วให้เพื่อนทักมารู้จักคุณ'}</span>
+        </button>
+      </HubSection>
+
+      <HubSection title="Interests ของฉัน" incomplete={interestCount === 0} hint="เล่าเรื่องที่อินช่วงนี้ ให้เพื่อนมีเรื่องทักมาคุย">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          {CARD_CONFIGS.map((cfg) => {
+            const items = (savedInterests[cfg.key] || []).map((it) => (typeof it === 'string' ? it : it.title)).filter(Boolean);
+            const cover = (savedInterests[cfg.key] || []).find((it): it is InterestItem => typeof it === 'object' && Boolean(it.imageUrl));
+            const IconComponent = cfg.icon;
+            return (
+              <button key={cfg.key} type="button" onClick={() => openEditor('interests')} className={`${card} relative flex min-h-[112px] flex-col justify-between overflow-hidden p-3.5 text-left transition hover:bg-muted/40`}>
+                {cover?.imageUrl && <img src={cover.imageUrl} alt="" className="absolute inset-0 size-full object-cover opacity-20" />}
+                <span className="relative flex items-center justify-between">
+                  <span className="grid size-8 place-items-center rounded-xl bg-secondary text-secondary-foreground">
+                    <IconComponent size={16} />
+                  </span>
+                  {items.length ? <span className="text-[11px] font-bold text-muted-foreground">{items.length}/5</span> : <Plus size={17} className="text-foreground" />}
+                </span>
+                <span className="relative mt-2 block">
+                  <span className="block text-[13px] font-bold text-foreground">{getInterestCard(cfg.key)?.title || cfg.title}</span>
+                  <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">{items.length ? items.slice(0, 3).join(' · ') : 'ยังไม่ได้เพิ่ม'}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </HubSection>
+
+      <HubSection
+        title={savedTracks.length ? `เพลงโปรด (${savedTracks.length}/${MAX_FAVORITE_TRACKS})` : 'เพลงโปรด'}
+        incomplete={savedTracks.length === 0}
+        action={
+          <button type="button" onClick={() => openEditor('music')} className="rounded-full px-3 py-1.5 text-sm font-semibold text-secondary-foreground hover:bg-secondary">
+            {savedTracks.length ? 'แก้ไข' : 'เพิ่มเพลง'}
+          </button>
+        }
+      >
+        <div className={card}>
+          {savedTracks.length ? (
+            <ul className="divide-y divide-border/70">
+              {savedTracks.map((track) => (
+                <li key={track.id} className="flex items-center gap-3 px-4 py-2.5">
+                  <TrackArt track={track} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-foreground">{track.name}</span>
+                    {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
+                  </span>
+                  <TrackPlayButton track={track} size={36} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <button type="button" onClick={() => openEditor('music')} className="flex w-full items-center gap-3 p-4 text-left transition hover:bg-muted/40">
+              <span className="grid size-11 place-items-center rounded-xl bg-green-soft text-green">
+                <Music size={19} />
+              </span>
+              <span className="text-sm text-muted-foreground">เลือกเพลงที่ชอบ ให้เพื่อนรู้จักสไตล์คุณ</span>
+            </button>
+          )}
+        </div>
+      </HubSection>
+
+      {!profile?.isFaceVerified && (
+        <button
+          type="button"
+          onClick={() => setVerifyOpen(true)}
+          disabled={!profile?.avatarUri}
+          className={`${card} flex w-full items-center gap-3.5 p-4 text-left transition hover:bg-muted/40 disabled:opacity-60`}
+        >
+          <BadgeCheck size={28} className="shrink-0 text-coral" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-semibold text-foreground">ยืนยันใบหน้า</span>
+            <span className="block text-[13px] text-muted-foreground">
+              {profile?.avatarUri
+                ? 'สแกนใบหน้าสั้น ๆ เพื่อให้คนอื่นเห็นโปรไฟล์ของคุณ และรู้ว่าเป็นคุณจริง ๆ'
+                : 'เพิ่มรูปหลักก่อน แล้วจึงยืนยันใบหน้าได้'}
+            </span>
+          </span>
+          <ChevronRight size={17} className="shrink-0 text-muted-foreground" />
+        </button>
+      )}
+
+      {/* CampusMate Plus + stats, like the bottom of the app's profile hub */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-4 rounded-[22px] bg-gradient-to-br from-[#F59E0B] to-[#D97706] p-5 text-white shadow-md dark:from-[#B45309] dark:to-[#78350F]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Crown size={17} className="text-[#FFEAA7]" />
+              <span className="text-sm font-black tracking-wide">CAMPUSMATE</span>
+              <span className="rounded-full bg-white/25 px-2 py-0.5 text-[10px] font-black">PLUS</span>
+            </div>
+            <p className="mt-1.5 text-xs font-semibold text-white/90">
+              {plusActive ? 'สิทธิ์ Plus ของคุณพร้อมใช้งาน' : 'ดูว่าใครถูกใจ แล้วเริ่มรู้จักกันเร็วขึ้น'}
+            </p>
+          </div>
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/20">
+            <ChevronRight size={17} />
+          </span>
+        </div>
+        <div className={`${card} grid grid-cols-2 divide-x divide-border/70 overflow-hidden`}>
+          <button type="button" onClick={onOpenLikes} disabled={!onOpenLikes} className="flex flex-col items-center gap-1 p-4 transition hover:bg-muted/40">
+            <Heart size={21} className="fill-current text-[#8BB2E9]" />
+            <span className="text-2xl font-black text-foreground">{likesCount}</span>
+            <span className="text-xs font-semibold text-muted-foreground">ถูกใจคุณ</span>
+          </button>
+          <button type="button" onClick={onOpenChat} disabled={!onOpenChat} className="flex flex-col items-center gap-1 p-4 transition hover:bg-muted/40">
+            <Users size={21} className="text-[#D995CD]" />
+            <span className="text-2xl font-black text-foreground">{matchCount}</span>
+            <span className="text-xs font-semibold text-muted-foreground">จับคู่แล้ว</span>
+          </button>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="px-1 text-[19px] font-extrabold tracking-tight text-foreground">การตั้งค่า</h2>
+        <button type="button" onClick={() => openEditor('search')} className={`${card} flex w-full items-center gap-3 p-4 text-left transition hover:bg-muted/40`}>
+          <span className="grid size-9 place-items-center rounded-xl bg-secondary text-secondary-foreground">
+            <SlidersHorizontal size={17} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-semibold text-foreground">การค้นหาและความเป็นส่วนตัว</span>
+            <span className="block truncate text-[13px] text-muted-foreground">
+              อายุ {matchingDraft.ageMin}–{matchingDraft.ageMax} ปี{matchingDraft.sameFacultyOnly ? ' · คณะเดียวกัน' : ''}
+              {profile?.locationEnabled === false ? ' · ไม่แชร์ตำแหน่ง' : ' · แชร์ระยะห่าง'}
+            </span>
+          </span>
+          <ChevronRight size={17} className="text-muted-foreground" />
+        </button>
+        <div className={`${card} px-4 py-1`}>
+          <ToggleRow
+            label="แสดงสถานะออนไลน์"
+            checked={onlineStatus !== false}
+            onChange={(value) => void changeOnlineStatus(value)}
+          />
+          <p className="-mt-1 pb-2.5 text-[12px] leading-snug text-muted-foreground">
+            ปิดแล้วคุณจะไม่เห็นสถานะออนไลน์ของคนอื่นเช่นกัน
+          </p>
+          {onlineStatusError && <p className="pb-2.5 text-xs text-destructive">{onlineStatusError}</p>}
+        </div>
+        <div className="profile-settings-stack space-y-3">
+          <ProfileSecuritySection />
+          <BlockedUsersSection />
+          <AccountSettingsSection onSignOut={onSignOut} />
+        </div>
+        <button type="button" onClick={onSignOut} className="w-full rounded-[22px] bg-card py-3.5 text-sm font-bold text-destructive ring-1 ring-border/50 transition hover:bg-destructive/5">
+          ออกจากระบบ
+        </button>
+      </section>
+
+      {previewOpen && (
+        <ProfilePreview
+          name={displayName}
+          age={profile?.privacy?.showAge === false ? undefined : profile?.age}
+          faculty={profile?.privacy?.showFaculty === false ? undefined : profile?.faculty}
+          year={profile?.year}
+          bio={profile?.bio}
+          photos={previewPhotos}
+          verified={Boolean(profile?.isFaceVerified) && !candidateUrl}
+          interests={Object.values(savedInterests).flat().map((it) => (typeof it === 'string' ? it : it.title)).filter(Boolean).slice(0, 6)}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
+      {modals}
+      {verifyDialog}
     </div>
   );
 }
 
-function TrackSearchModal({
+const fieldInput =
+  'w-full min-w-0 rounded-xl bg-muted/70 px-3 py-2 text-[15px] text-foreground outline-none ring-1 ring-transparent transition focus:bg-card focus:ring-primary disabled:opacity-60 sm:w-64';
+
+function HubSection({ title, hint, incomplete = false, action, children }: { title: string; hint?: string; incomplete?: boolean; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="space-y-2.5">
+      <div className="flex items-end justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-[19px] font-extrabold tracking-tight text-foreground">
+            {title}
+            {incomplete && <span className="size-2 rounded-full bg-coral" aria-label="ยังไม่ครบ" />}
+          </h2>
+          {hint && <p className="text-[13px] text-muted-foreground">{hint}</p>}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function EditSection({ id, title, hint, action, children }: { id: string; title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section id={id} className="scroll-mt-36 space-y-2.5">
+      <div className="flex items-end justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <h2 className="text-[17px] font-extrabold text-foreground">{title}</h2>
+          {hint && <p className="text-[13px] text-muted-foreground">{hint}</p>}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function FieldRow({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <span className="text-[15px] text-foreground">
+        {label}
+        {note && <span className="ml-2 text-[11px] text-muted-foreground">{note}</span>}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function ToggleRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3">
+      <span className="text-[15px] text-foreground">{label}</span>
+      <span className="relative inline-flex h-[30px] w-[50px] shrink-0">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" />
+        <span className="absolute inset-0 rounded-full bg-muted-foreground/30 transition peer-checked:bg-green peer-focus-visible:ring-2 peer-focus-visible:ring-primary" />
+        <span className="absolute left-[2px] top-[2px] size-[26px] rounded-full bg-white shadow transition peer-checked:translate-x-5" />
+      </span>
+    </label>
+  );
+}
+
+function TrackArt({ track }: { track: { albumArt?: string } }) {
+  const [failed, setFailed] = useState(false);
+  return track.albumArt && !failed ? (
+    <img src={track.albumArt} alt="" onError={() => setFailed(true)} className="size-11 shrink-0 rounded-xl object-cover" />
+  ) : (
+    <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-green-soft text-green">
+      <Music size={18} />
+    </span>
+  );
+}
+
+function ProfilePreview({
+  name,
+  age,
+  faculty,
+  year,
+  bio,
+  photos,
+  verified,
+  interests,
+  onClose,
+}: {
+  name: string;
+  age?: number;
+  faculty?: string;
+  year?: string;
+  bio?: string;
+  photos: string[];
+  verified: boolean;
+  interests: string[];
+  onClose: () => void;
+}) {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const src = photos[index];
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="ตัวอย่างโปรไฟล์" className="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-black/70 p-5 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <p className="text-sm font-semibold text-white/85">เพื่อน ๆ จะเห็นการ์ดของคุณแบบนี้</p>
+      <div
+        className="relative aspect-[2/3] w-full max-w-[360px] overflow-hidden rounded-[26px] bg-muted shadow-2xl"
+        onClick={(e) => {
+          if (photos.length < 2) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          setIndex((i) => (e.clientX - rect.left < rect.width / 2 ? (i - 1 + photos.length) % photos.length : (i + 1) % photos.length));
+        }}
+      >
+        {src ? <img src={src} alt="" className="absolute inset-0 size-full object-cover" /> : <div className="absolute inset-0 grid place-items-center text-7xl font-black text-muted-foreground">{name.slice(0, 1)}</div>}
+        {photos.length > 1 && (
+          <div className="absolute inset-x-3 top-2.5 flex gap-1">
+            {photos.map((p, i) => (
+              <span key={p} className={`h-[3px] flex-1 rounded-full ${i === index ? 'bg-white' : 'bg-white/35'}`} />
+            ))}
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-5 pb-5 pt-24 text-white">
+          <p className="flex items-center gap-2 text-[28px] font-extrabold leading-tight">
+            <span className="truncate">{name}</span>
+            {age ? <span className="font-normal">{age}</span> : null}
+            {verified && <BadgeCheck size={22} className="shrink-0 fill-[#38BDF8] text-white" />}
+          </p>
+          {(faculty || year) && (
+            <p className="mt-1 flex flex-wrap gap-1.5">
+              {faculty && <span className="rounded-full px-2.5 py-1 text-xs font-semibold" style={{ backgroundColor: facultyColor(faculty) }}>{faculty.startsWith('คณะ') ? faculty : `คณะ${faculty}`}</span>}
+              {year && <span className="rounded-full bg-white/15 px-2.5 py-1 text-xs font-semibold backdrop-blur">{year}</span>}
+            </p>
+          )}
+          {index === 0 && bio?.trim() && <p className="mt-2 line-clamp-3 text-sm text-white/90">{bio}</p>}
+          {index > 0 && interests.length > 0 && (
+            <p className="mt-2 flex flex-wrap gap-1.5">
+              {interests.map((label) => (
+                <span key={label} className="rounded-full border border-white/15 bg-white/15 px-2.5 py-1 text-xs font-semibold backdrop-blur">{label}</span>
+              ))}
+            </p>
+          )}
+        </div>
+      </div>
+      <button type="button" onClick={onClose} className="rounded-full bg-white px-6 py-2.5 text-sm font-bold text-gray-900 shadow-lg">
+        ปิดตัวอย่าง
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+export function TrackSearchModal({
   excludeIds,
   onClose,
   onSelect,
@@ -1041,16 +1239,16 @@ function TrackSearchModal({
           className="rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-primary"
         />
         <ul className="flex-1 space-y-2 overflow-y-auto">
-          {searching && <li className="text-xs text-muted-foreground">กำลังค้นหา…</li>}
+          {searching && <li className="p-2"><SkeletonLines lines={2} /></li>}
           {!searching && queryText.trim() && results.length === 0 && (
             <li className="text-xs text-muted-foreground">ไม่พบเพลง</li>
           )}
           {results.filter((track) => !excludeIds.includes(track.id)).map((track) => (
-            <li key={track.id}>
+            <li key={track.id} className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onSelect(track)}
-                className="flex w-full items-center gap-3 rounded-2xl p-2 text-left transition hover:bg-muted"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 text-left transition hover:bg-muted"
               >
                 {track.albumArt ? (
                   <img src={track.albumArt} alt="" className="size-10 shrink-0 rounded-lg object-cover" />
@@ -1064,6 +1262,7 @@ function TrackSearchModal({
                   {track.artists && <span className="block truncate text-xs text-muted-foreground">{track.artists}</span>}
                 </span>
               </button>
+              <TrackPlayButton track={track} size={32} />
             </li>
           ))}
         </ul>
@@ -1179,7 +1378,7 @@ function AddInterestModal({
                 />
               </div>
 
-              {searching && <p className="py-4 text-center text-xs text-muted-foreground">กำลังค้นหา…</p>}
+              {searching && <div className="py-4"><SkeletonLines lines={3} /></div>}
 
               <ul className="flex max-h-64 flex-col divide-y divide-border/60 overflow-y-auto scrollbar-subtle">
                 {results.map((item) => (

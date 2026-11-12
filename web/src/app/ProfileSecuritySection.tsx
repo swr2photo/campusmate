@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { SkeletonLines } from '@/components/ui/skeleton';
 import {
   Check,
   Copy,
@@ -140,7 +141,7 @@ export function ProfileSecuritySection() {
       )}
 
       {loading && !status ? (
-        <p className="text-xs text-muted-foreground">กำลังโหลดข้อมูลความปลอดภัย…</p>
+        <SkeletonLines lines={3} />
       ) : status ? (
         <div className="space-y-3">
           <div className="grid grid-cols-3 gap-2 text-center">

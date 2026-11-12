@@ -227,10 +227,7 @@ export function ResetPage() {
             </CardHeader>
             <CardContent>
               {status === 'loading' ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" />
-                  กำลังตรวจสอบลิงก์...
-                </div>
+                <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังตรวจสอบลิงก์…</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
               ) : status === 'invalid' ? (
                 <Alert variant="destructive">
                   <CircleAlert />

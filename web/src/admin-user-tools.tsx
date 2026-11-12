@@ -1,16 +1,53 @@
-import {useState} from 'react';
-import {Mail, Send, ShieldCheck, UserRound} from 'lucide-react';
+import {useState, useEffect} from 'react';
+import {createPortal} from 'react-dom';
+import {Mail, Send, ShieldCheck, UserRound, X} from 'lucide-react';
 import {reportMediaSource} from './report-media-policy.mjs';
 
 type Account=Record<string, any>;
 export function AdminUserIdentity({account}:{account:Account}){
  const [failed,setFailed]=useState(false),[expanded,setExpanded]=useState(false);
+
+ useEffect(() => {
+  if (!expanded) return;
+  const handleKeyDown = (e: KeyboardEvent) => {
+   if (e.key === 'Escape') setExpanded(false);
+  };
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  window.addEventListener('keydown', handleKeyDown);
+  return () => {
+   document.body.style.overflow = prevOverflow;
+   window.removeEventListener('keydown', handleKeyDown);
+  };
+ }, [expanded]);
+
  const source=reportMediaSource(account.avatarUrl);
  if(source.url&&account.avatarRevision&&!/[?&](token|x-amz-signature|signature|sig)=/i.test(source.url)){
   const imageUrl=new URL(source.url);imageUrl.searchParams.set('v',String(account.avatarRevision));source.url=imageUrl.toString();
  }
  const available=source.state==='image'&&!failed;
- return <div className="admin-user-identity"><button className="admin-avatar" aria-label="ขยายรูปโปรไฟล์ผู้ใช้" disabled={!available} onClick={()=>setExpanded(true)}>{available?<img src={source.url} alt={`รูปโปรไฟล์ ${account.name||account.email}`} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>:<UserRound size={32}/>}</button><div><h2>{account.name||account.email}</h2>{account.nickname&&<p className="muted">{account.nickname}</p>}{account.name&&<h3 className="account-email">{account.email}</h3>}<span className={'badge '+(account.emailVerified?'resolved':'pending')}>{account.emailVerified?'ยืนยันอีเมลแล้ว':'ยังไม่ยืนยันอีเมล'}</span></div>{expanded&&<dialog open className="report-image-dialog" aria-label="รูปโปรไฟล์ผู้ใช้"><div><button autoFocus onClick={()=>setExpanded(false)}>ปิดรูปภาพ</button><img src={source.url} alt={`รูปโปรไฟล์ ${account.name||account.email} ขนาดเต็ม`} referrerPolicy="no-referrer"/></div></dialog>}</div>;
+ return <div className="admin-user-identity">
+  <button className="admin-avatar" aria-label="ขยายรูปโปรไฟล์ผู้ใช้" disabled={!available} onClick={()=>setExpanded(true)}>
+   {available?<img src={source.url} alt={`รูปโปรไฟล์ ${account.name||account.email}`} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>:<UserRound size={32}/>}
+  </button>
+  <div>
+   <h2>{account.name||account.email}</h2>
+   {account.nickname&&<p className="muted">{account.nickname}</p>}
+   {account.name&&<h3 className="account-email">{account.email}</h3>}
+   <span className={'badge '+(account.emailVerified?'resolved':'pending')}>{account.emailVerified?'ยืนยันอีเมลแล้ว':'ยังไม่ยืนยันอีเมล'}</span>
+  </div>
+  {expanded&&typeof document!=='undefined'&&createPortal(
+   <div role="dialog" aria-modal="true" className="report-image-dialog" aria-label="รูปโปรไฟล์ผู้ใช้" onClick={()=>setExpanded(false)}>
+    <div className="report-image-dialog-content" onClick={e=>e.stopPropagation()}>
+     <button type="button" autoFocus className="report-image-close-btn" onClick={()=>setExpanded(false)} aria-label="ปิดรูปภาพ">
+      <X size={18}/> ปิดรูปภาพ
+     </button>
+     <img src={source.url} alt={`รูปโปรไฟล์ ${account.name||account.email} ขนาดเต็ม`} referrerPolicy="no-referrer"/>
+    </div>
+   </div>,
+   document.body
+  )}
+ </div>;
 }
 export function AdminEmailActions({account,busy,onSend,onCheck}:{account:Account;busy:boolean;onSend:(kind:string,requestId:string)=>void;onCheck:()=>void}){
  const [kind,setKind]=useState('verification');

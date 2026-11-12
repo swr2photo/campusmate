@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   MapPin,
   Search,
@@ -2791,19 +2792,28 @@ export function AdminSpots({ api, busy, onNotice, onError }: AdminSpotsProps) {
       )}
 
       {/* Full Image Preview Modal */}
-      {previewImage && (
-        <div className="report-image-dialog" onClick={() => setPreviewImage(null)}>
-          <div>
+      {previewImage && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="report-image-dialog"
+          aria-label="รูปภาพสถานที่"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div className="report-image-dialog-content" onClick={(e) => e.stopPropagation()}>
             <button
-              className="icon-button"
-              style={{ background: 'white', color: '#202a40' }}
+              type="button"
+              autoFocus
+              className="report-image-close-btn"
               onClick={() => setPreviewImage(null)}
+              aria-label="ปิดรูปภาพ"
             >
-              <X size={18} /> ปิด
+              <X size={18} /> ปิดรูปภาพ
             </button>
-            <img src={previewImage} alt="ดูรูปภาพขนาดเต็ม" onClick={(e) => e.stopPropagation()} />
+            <img src={previewImage} alt="ดูรูปภาพขนาดเต็ม" />
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

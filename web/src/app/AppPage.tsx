@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
-import { Users, Heart, MessageCircle, UserRound, MapPin, Moon, Sun, X } from 'lucide-react';
+import { Suspense, lazy, useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Users, Heart, MessageCircle, UserRound, MapPin, Moon, Sun, X, RotateCw, LogOut } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
 import { currentUser, signOut, subscribe, rpc, type Principal } from './api';
 import { AuthScreen } from './AuthScreen';
 import { DiscoveryDeck } from './DiscoveryDeck';
@@ -9,8 +10,49 @@ import { ProfileTab, type MyProfile } from './ProfileTab';
 import { PlacesTab } from './PlacesTab';
 import { AppSidebar, type AppTab } from './AppSidebar';
 import { findInstitutionByEmail, isAllowedInstitutionEmail } from './institutions.mjs';
-import { profileImageUrl } from './shared';
+import { isRoomClosed, profileImageUrl } from './shared';
 import { subscribeRealtime } from './realtime';
+import { startPresenceHeartbeat, useChatPresence } from './presence';
+import { locationPermission, syncLocation, type LocationPermission } from './location';
+import { needsProfileSetup } from './profileSetup';
+import { FaceVerificationGate } from './FaceVerificationGate';
+import { stopTrack } from './trackPreview';
+import { LoadBoundary } from './LoadBoundary';
+import { PlusModal } from './PlusModal';
+
+// Only first-time users need the setup wizard, so it loads on demand.
+const ProfileSetupWizard = lazy(() => import('./ProfileSetupWizard').then((m) => ({ default: m.ProfileSetupWizard })));
+
+function ProfileGateScreen({ failed, onRetry, onSignOut }: { failed: boolean; onRetry: () => void; onSignOut: () => void }) {
+  return (
+    <div className="grid min-h-dvh place-items-center bg-background px-6 text-center text-foreground">
+      <div className="flex max-w-xs flex-col items-center gap-4">
+        <img src="/brand-icon.png" alt="CampusMate" width={56} height={56} className="size-14 rounded-2xl shadow-sm ring-1 ring-black/10" />
+        {failed ? (
+          <>
+            <p className="text-lg font-black">โหลดข้อมูลไม่สำเร็จ</p>
+            <p className="text-sm text-muted-foreground">ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง</p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-bold text-primary-foreground"
+            >
+              <RotateCw size={16} /> ลองอีกครั้ง
+            </button>
+            <button type="button" onClick={onSignOut} className="inline-flex items-center gap-1.5 text-sm font-semibold text-muted-foreground">
+              <LogOut size={15} /> ออกจากระบบ
+            </button>
+          </>
+        ) : (
+          <p className="flex items-center gap-2 text-sm font-semibold text-muted-foreground" role="status">
+            <Skeleton className="size-9 rounded-full" />
+            <Skeleton className="h-4 w-28" />
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 type Tab = AppTab;
 
@@ -48,9 +90,34 @@ export function AppPage() {
   const [conversations, setConversations] = useState<Conversation[] | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [profileSummary, setProfileSummary] = useState<MyProfile | null>(null);
+  const [locationPerm, setLocationPerm] = useState<LocationPermission | null>(null);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationError, setLocationError] = useState('');
+  const [discoveryRefresh, setDiscoveryRefresh] = useState(0);
+  // The app opens only after the profile is known, so a new or unfinished
+  // profile goes to the setup wizard first, as in the phone app.
+  const [profileStatus, setProfileStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [profileAttempt, setProfileAttempt] = useState(0);
 
   useEffect(() => subscribe(setUser), []);
+
+  useEffect(() => {
+    const isTextField = (element: EventTarget | null) =>
+      element instanceof HTMLElement &&
+      (element.isContentEditable || element.matches('input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="password"], input[type="tel"], input[type="url"], input[type="number"], textarea'));
+    const onFocusIn = (event: FocusEvent) => {
+      if (isTextField(event.target)) setKeyboardOpen(true);
+    };
+    const onFocusOut = () => setKeyboardOpen(false);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -99,17 +166,31 @@ export function AppPage() {
     }
   }, [user]);
 
+  const userId = user?.uid;
   useEffect(() => {
-    if (!authorizedUser) {
+    if (!authorizedUser || !userId) {
       setProfileSummary(null);
+      setProfileStatus('loading');
       return;
     }
     let active = true;
+    setProfileStatus((current) => (current === 'ready' ? current : 'loading'));
     rpc<{ profile?: MyProfile | null }>('getMyProfile', {})
       .then((res) => {
-        if (active && res?.profile) setProfileSummary(res.profile);
+        if (!active) return;
+        setProfileSummary(res?.profile ?? null);
+        setProfileStatus('ready');
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setProfileStatus((current) => (current === 'ready' ? current : 'error'));
+      });
+    return () => {
+      active = false;
+    };
+  }, [authorizedUser, userId, profileAttempt]);
+
+  useEffect(() => {
+    if (!authorizedUser) return;
 
     void refreshBadges();
     const interval = setInterval(() => {
@@ -119,11 +200,64 @@ export function AppPage() {
       if (signal.topic === 'conversations' || signal.topic === 'decisions' || signal.topic === 'resync') void refreshBadges();
     });
     return () => {
-      active = false;
       clearInterval(interval);
       stopRealtime();
     };
   }, [authorizedUser, refreshBadges]);
+
+  // Online status: this tab reports itself while visible, like the phone app.
+  useEffect(() => {
+    if (!authorizedUser) return;
+    return startPresenceHeartbeat();
+  }, [authorizedUser]);
+
+  const openRoomIds = useMemo(
+    () => (conversations ?? []).filter((room) => !isRoomClosed(room)).map((room) => room.id),
+    [conversations],
+  );
+  const chatPresence = useChatPresence(authorizedUser ? openRoomIds : []);
+
+  // Location: refresh silently only when the browser already allows it and
+  // the profile shares location; otherwise the deck offers a button.
+  const profileLoaded = Boolean(profileSummary);
+  const locationEnabled = profileSummary?.locationEnabled !== false;
+  useEffect(() => {
+    if (!authorizedUser || !profileLoaded || !user) return;
+    let active = true;
+    void locationPermission().then((perm) => {
+      if (!active) return;
+      setLocationPerm(perm);
+      if (perm === 'granted' && locationEnabled) {
+        void syncLocation(user.uid).then((result) => {
+          if (active && result.saved) setDiscoveryRefresh((n) => n + 1);
+        }).catch(() => undefined);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [authorizedUser, profileLoaded, locationEnabled, user]);
+
+  const enableLocation = useCallback(async () => {
+    if (!user || locationBusy) return;
+    setLocationBusy(true);
+    setLocationError('');
+    try {
+      const result = await syncLocation(user.uid, { enable: true });
+      if (result.error) {
+        setLocationError(result.error);
+        setLocationPerm(await locationPermission());
+        return;
+      }
+      setLocationPerm('granted');
+      setProfileSummary((current) => (current ? { ...current, locationEnabled: true, latitude: result.latitude, longitude: result.longitude } : current));
+      setDiscoveryRefresh((n) => n + 1);
+    } catch {
+      setLocationError('บันทึกตำแหน่งไม่สำเร็จ ลองอีกครั้ง');
+    } finally {
+      setLocationBusy(false);
+    }
+  }, [user, locationBusy]);
 
   const myAvatar = useMemo(
     () =>
@@ -136,8 +270,16 @@ export function AppPage() {
     [profileSummary],
   );
 
+  // Each page opens at its top, on the desktop column and the phone window alike.
+  const mainScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }, [tab]);
+
   const navigate = useCallback(
     (next: Tab) => {
+      stopTrack();
       setTab(next);
       void refreshBadges();
     },
@@ -171,6 +313,38 @@ export function AppPage() {
     );
   }
 
+  if (profileStatus !== 'ready') {
+    return (
+      <ProfileGateScreen
+        failed={profileStatus === 'error'}
+        onRetry={() => setProfileAttempt((n) => n + 1)}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
+
+  // First sign-up, or a profile still missing its name, age or main photo.
+  if (needsProfileSetup(profileSummary)) {
+    return (
+      <LoadBoundary
+        fallback={<ProfileGateScreen failed onRetry={() => window.location.reload()} onSignOut={() => void signOut()} />}
+      >
+        <Suspense fallback={<ProfileGateScreen failed={false} onRetry={() => undefined} onSignOut={() => void signOut()} />}>
+          <ProfileSetupWizard
+            user={user}
+            initialProfile={profileSummary ?? {}}
+            onComplete={(profile) => {
+              setProfileSummary(profile);
+              setTab('home');
+              setDiscoveryRefresh((n) => n + 1);
+            }}
+            onSignOut={() => void signOut()}
+          />
+        </Suspense>
+      </LoadBoundary>
+    );
+  }
+
   const activeTabMeta = TABS.find((t) => t.key === tab) || TABS[0];
   const institution = findInstitutionByEmail(user.email);
   const displayTitle =
@@ -179,162 +353,192 @@ export function AppPage() {
   const showDesktopTitleBar = tab === 'likes' || tab === 'places' || tab === 'profile';
 
   return (
-    <div className="flex min-h-dvh bg-background font-sans text-foreground selection:bg-primary/20 selection:text-primary md:h-dvh md:overflow-hidden">
-      <AppSidebar
-        userId={user.uid}
-        displayTitle={displayTitle}
-        subtitle={sidebarSubtitle}
-        avatar={myAvatar}
-        isFaceVerified={profileSummary?.isFaceVerified}
-        conversations={conversations}
-        likesCount={likesCount}
-        likePreview={likePreview}
-        activeTab={tab}
-        activeRoomId={activeRoomId}
-        darkMode={darkMode}
-        onNavigate={navigate}
-        onOpenRoom={openRoom}
-        onToggleTheme={toggleTheme}
-        onSignOut={() => void signOut()}
-      />
+    <FaceVerificationGate profile={profileSummary ?? {}} onProfileChange={setProfileSummary} onSignOut={() => void signOut()}>
+      <div className="flex min-h-dvh bg-background font-sans text-foreground selection:bg-primary/20 selection:text-primary md:h-dvh md:overflow-hidden">
+        <AppSidebar
+          userId={user.uid}
+          displayTitle={displayTitle}
+          subtitle={sidebarSubtitle}
+          avatar={myAvatar}
+          isFaceVerified={profileSummary?.isFaceVerified}
+          conversations={conversations}
+          likesCount={likesCount}
+          likePreview={likePreview}
+          activeTab={tab}
+          activeRoomId={activeRoomId}
+          darkMode={darkMode}
+          onNavigate={navigate}
+          onOpenRoom={openRoom}
+          onToggleTheme={toggleTheme}
+          onSignOut={() => void signOut()}
+          presence={chatPresence}
+        />
 
-      {/* Main area */}
-      <div className="flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto md:scrollbar-subtle">
-        {/* Mobile Top Header (< md) */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border/80 bg-card/85 px-4 py-3 pt-[calc(env(safe-area-inset-top)+8px)] backdrop-blur-xl transition-colors md:hidden">
-          <div className="flex items-center gap-2.5">
-            <img
-              src="/brand-icon.png"
-              alt="CampusMate"
-              width={36}
-              height={36}
-              className="size-9 rounded-xl shadow-xs ring-1 ring-black/10"
-            />
-            <div>
-              <h1 className="text-base font-extrabold leading-none tracking-tight text-foreground">CampusMate</h1>
-              <span className="text-[11px] font-semibold text-muted-foreground">{activeTabMeta.label}</span>
+        {/* Main area */}
+        <div ref={mainScrollRef} className="flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto md:scrollbar-subtle">
+          {/* Mobile Top Header (< md) */}
+          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border/80 bg-card/85 px-4 py-3 pt-[calc(env(safe-area-inset-top)+8px)] backdrop-blur-xl transition-colors md:hidden">
+            <div className="flex items-center gap-2.5">
+              <img
+                src="/brand-icon.png"
+                alt="CampusMate"
+                width={36}
+                height={36}
+                className="size-9 rounded-xl shadow-xs ring-1 ring-black/10"
+              />
+              <div>
+                <h1 className="text-base font-extrabold leading-none tracking-tight text-foreground">CampusMate</h1>
+                <span className="text-[11px] font-semibold text-muted-foreground">{activeTabMeta.label}</span>
+              </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2">
-            {tab === 'home' && likesCount > 0 && (
+            <div className="flex items-center gap-2">
+              {tab === 'home' && likesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('likes')}
+                  className="flex items-center gap-1.5 rounded-full border border-coral/20 bg-coral/10 px-3 py-1 text-xs font-bold text-coral transition hover:bg-coral/15 active:scale-95"
+                  aria-label={`มี ${likesCount} คนถูกใจคุณ`}
+                >
+                  <Heart size={13} className="fill-current" />
+                  <span>{likesCount} ถูกใจ</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => navigate('likes')}
-                className="flex items-center gap-1.5 rounded-full border border-coral/20 bg-coral/10 px-3 py-1 text-xs font-bold text-coral transition hover:bg-coral/15 active:scale-95"
-                aria-label={`มี ${likesCount} คนถูกใจคุณ`}
+                onClick={toggleTheme}
+                aria-label={darkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
+                className="grid size-8 place-items-center rounded-full border border-border bg-background/70 text-muted-foreground hover:text-foreground"
               >
-                <Heart size={13} className="fill-current" />
-                <span>{likesCount} ถูกใจ</span>
+                {darkMode ? <Sun size={15} /> : <Moon size={15} />}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={darkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
-              className="grid size-8 place-items-center rounded-full border border-border bg-background/70 text-muted-foreground hover:text-foreground"
-            >
-              {darkMode ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-          </div>
-        </header>
-
-        {/* Desktop title bar for the secondary pages (>= md) */}
-        {showDesktopTitleBar && (
-          <header className="sticky top-0 z-20 hidden h-16 shrink-0 items-center justify-between gap-4 border-b border-border/70 bg-card/80 px-6 backdrop-blur-xl md:flex lg:px-8">
-            <div className="min-w-0">
-              <h1 className="text-base font-black leading-tight tracking-tight text-foreground">{activeTabMeta.label}</h1>
-              <p className="truncate text-xs text-muted-foreground">{activeTabMeta.subtitle}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('home')}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
-            >
-              <X size={14} />
-              กลับไปหาเพื่อน
-            </button>
           </header>
-        )}
 
-        <main className="flex min-h-0 flex-1 flex-col pb-[calc(env(safe-area-inset-bottom)+88px)] md:pb-0">
-          {/* Stays mounted so the queue and rewind history survive a trip to chat. */}
-          <DiscoveryDeck
-            user={user}
-            myAvatar={myAvatar}
-            active={tab === 'home'}
-            onOpenChat={(conversationId) => openRoom(conversationId ?? null)}
-            onActionComplete={() => void refreshBadges()}
-          />
-          {tab === 'likes' && (
-            <LikesTab
-              onNavigateToChat={() => {
-                void refreshBadges();
-                openRoom(null);
-              }}
-              onLikesChanged={() => void refreshBadges()}
-            />
-          )}
-          {tab === 'chat' && (
-            <ChatTab
-              userId={user.uid}
-              activeRoomId={activeRoomId}
-              onActiveRoomChange={setActiveRoomId}
-              onBadgesRefresh={() => void refreshBadges()}
-            />
-          )}
-          {tab === 'places' && <PlacesTab />}
-          {tab === 'profile' && (
-            <ProfileTab
-              userId={user.uid}
-              email={user.email}
-              emailVerified={user.emailVerified}
-              onSignOut={() => void signOut()}
-              onProfileSync={setProfileSummary}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Mobile Floating Glass Tab Bar (< md), same as the phone app */}
-      <nav
-        className="pointer-events-none fixed inset-x-0 bottom-4 z-40 mx-auto w-[calc(100%-2rem)] max-w-sm md:hidden"
-        aria-label="แถบนำทางหลัก"
-      >
-        <div className="pointer-events-auto relative flex items-center justify-around rounded-full border border-white/60 bg-card/85 p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.12)] backdrop-blur-xl dark:border-white/10 dark:bg-[#26221E]/85 dark:shadow-[0_8px_32px_rgba(0,0,0,0.4)]">
-          {TABS.map(({ key, label, icon: Icon }) => {
-            const active = tab === key;
-            const badge = key === 'likes' ? likesCount : key === 'chat' ? unreadCount : 0;
-
-            return (
+          {/* Desktop title bar for the secondary pages (>= md) */}
+          {showDesktopTitleBar && (
+            <header className="sticky top-0 z-20 hidden h-16 shrink-0 items-center justify-between gap-4 border-b border-border/70 bg-card/80 px-6 backdrop-blur-xl md:flex lg:px-8">
+              <div className="min-w-0">
+                <h1 className="text-base font-black leading-tight tracking-tight text-foreground">{activeTabMeta.label}</h1>
+                <p className="truncate text-xs text-muted-foreground">{activeTabMeta.subtitle}</p>
+              </div>
               <button
-                key={key}
                 type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  if (key === 'chat') setActiveRoomId(null);
-                  navigate(key);
-                }}
-                className={`relative flex flex-1 flex-col items-center justify-center rounded-full py-1.5 transition-all duration-200 active:scale-95 ${
-                  active
-                    ? 'bg-primary/10 font-bold text-primary dark:bg-primary/20'
-                    : 'font-medium text-muted-foreground hover:text-foreground'
-                }`}
+                onClick={() => navigate('home')}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
               >
-                <div className="relative">
-                  <Icon size={22} className={active ? 'stroke-[2.5]' : 'stroke-2'} />
-                  {badge > 0 && (
-                    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-coral px-1 text-[10px] font-bold text-white shadow-xs">
-                      {badge > 99 ? '99+' : badge}
-                    </span>
-                  )}
-                </div>
-                <span className="mt-0.5 text-[11px] leading-tight">{label}</span>
+                <X size={14} />
+                กลับไปหาเพื่อน
               </button>
-            );
-          })}
+            </header>
+          )}
+
+          <main className="flex min-h-0 flex-1 flex-col pb-[calc(env(safe-area-inset-bottom)+88px)] md:pb-0">
+            {/* Stays mounted so the queue and rewind history survive a trip to chat. */}
+            <DiscoveryDeck
+              user={user}
+              myAvatar={myAvatar}
+              active={tab === 'home'}
+              refreshKey={discoveryRefresh}
+              location={{
+                permission: locationPerm,
+                enabled: locationEnabled,
+                busy: locationBusy,
+                error: locationError,
+                onEnable: () => void enableLocation(),
+              }}
+              onOpenChat={(conversationId) => openRoom(conversationId ?? null)}
+              onActionComplete={() => void refreshBadges()}
+            />
+            {tab === 'likes' && (
+              <LikesTab
+                myAvatar={myAvatar}
+                onNavigateToChat={(conversationId) => {
+                  void refreshBadges();
+                  openRoom(conversationId ?? null);
+                }}
+                onFindFriends={() => navigate('home')}
+                onLikesChanged={() => void refreshBadges()}
+              />
+            )}
+            {tab === 'chat' && (
+              <ChatTab
+                userId={user.uid}
+                activeRoomId={activeRoomId}
+                onActiveRoomChange={setActiveRoomId}
+                onBadgesRefresh={() => void refreshBadges()}
+                presence={chatPresence}
+              />
+            )}
+            {tab === 'places' && (
+              <PlacesTab
+                userPosition={
+                  typeof profileSummary?.latitude === 'number' && typeof profileSummary?.longitude === 'number' && profileSummary.locationEnabled !== false
+                    ? { latitude: profileSummary.latitude, longitude: profileSummary.longitude }
+                    : null
+                }
+                locationPermission={locationPerm}
+                locationBusy={locationBusy}
+                locationError={locationError}
+                onEnableLocation={() => void enableLocation()}
+              />
+            )}
+            {tab === 'profile' && (
+              <ProfileTab
+                userId={user.uid}
+                email={user.email}
+                emailVerified={user.emailVerified}
+                onSignOut={() => void signOut()}
+                onProfileSync={setProfileSummary}
+                onOpenLikes={() => navigate('likes')}
+                onOpenChat={() => openRoom(null)}
+              />
+            )}
+          </main>
         </div>
-      </nav>
-    </div>
+
+        <PlusModal />
+
+        {/* Mobile Floating Glass Tab Bar (< md), same as the phone app */}
+        <nav
+          className={`pointer-events-none fixed inset-x-0 bottom-4 z-40 mx-auto w-[calc(100%-2rem)] max-w-sm transition-transform duration-200 md:hidden ${keyboardOpen || (tab === 'chat' && activeRoomId) ? 'translate-y-[calc(100%+2rem)]' : ''}`}
+          aria-label="แถบนำทางหลัก"
+        >
+          <div className="pointer-events-auto relative flex items-center justify-around rounded-full border border-white/60 bg-card/85 p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.12)] backdrop-blur-xl dark:border-white/10 dark:bg-[#26221E]/85 dark:shadow-[0_8px_32px_rgba(0,0,0,0.4)]">
+            {TABS.map(({ key, label, icon: Icon }) => {
+              const active = tab === key;
+              const badge = key === 'likes' ? likesCount : key === 'chat' ? unreadCount : 0;
+
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => {
+                    if (key === 'chat') setActiveRoomId(null);
+                    navigate(key);
+                  }}
+                  className={`relative flex flex-1 flex-col items-center justify-center rounded-full py-1.5 transition-all duration-200 active:scale-95 ${
+                    active
+                      ? 'bg-primary/10 font-bold text-primary dark:bg-primary/20'
+                      : 'font-medium text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon size={22} className={active ? 'stroke-[2.5]' : 'stroke-2'} />
+                    {badge > 0 && (
+                      <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-coral px-1 text-[10px] font-bold text-white shadow-xs">
+                        {badge > 99 ? '99+' : badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="mt-0.5 text-[11px] leading-tight">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+    </FaceVerificationGate>
   );
 }

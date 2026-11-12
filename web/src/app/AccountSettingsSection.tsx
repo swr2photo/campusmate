@@ -1,8 +1,11 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import { useEffect, useState } from 'react';
 import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { currentUser, errorMessage, rpc } from './api';
 import { getOrCreateWebIdentity } from './crypto';
 import { createWebPinBackup, recoverWebIdentityWithPin } from './keyBackup';
+import { AdminTestControls } from './AdminTestControls';
+import { isSuperAdminEmail } from './testAccess.mjs';
 
 type KeyBackupStatus = { hasBackup?: boolean; isLocked?: boolean; remainingAttempts?: number };
 
@@ -128,7 +131,7 @@ export function AccountSettingsSection({ onSignOut }: { onSignOut: () => void })
             PIN สำรองแชต (กู้คืนข้อความเก่า)
           </div>
           <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-bold text-muted-foreground">
-            {loading ? 'กำลังตรวจสอบ…' : hasBackup ? 'ตั้งค่าแล้ว' : 'ยังไม่ได้ตั้งค่า'}
+            {loading ? <Skeleton className="inline-block h-3 w-16 align-middle" /> : hasBackup ? 'ตั้งค่าแล้ว' : 'ยังไม่ได้ตั้งค่า'}
           </span>
         </div>
         {locked && (
@@ -223,6 +226,8 @@ export function AccountSettingsSection({ onSignOut }: { onSignOut: () => void })
           </form>
         )}
       </div>
+
+      {isSuperAdminEmail(currentUser()?.email ?? '') && <AdminTestControls />}
 
       <div className="border-t border-border pt-4">
         <button

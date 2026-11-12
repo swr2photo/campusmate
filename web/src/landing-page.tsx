@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Heart, LockKeyhole, MapPin, Menu, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { Heart, LockKeyhole, LogIn, MapPin, Menu, ShieldCheck, Smartphone, X } from 'lucide-react';
 import '@fontsource-variable/anuphan';
 import './landing/landing.css';
 import { IosWaitlistModal, PLAY_STORE_URL, type SupportedUniversity } from './landing/ios-waitlist';
@@ -72,6 +72,25 @@ function webglAvailable() {
   }
 }
 
+function hasWebSession() {
+  try {
+    return Boolean(JSON.parse(localStorage.getItem('campusmate_web_session') || 'null')?.accessToken);
+  } catch {
+    return false;
+  }
+}
+
+function AppLoginLink({ variant = 'blue', small = false }: { variant?: 'blue' | 'ghost'; small?: boolean }) {
+  const [signedIn, setSignedIn] = useState(false);
+  useEffect(() => setSignedIn(hasWebSession()), []);
+  return (
+    <a href="/app" className={`lp-btn lp-btn--${variant}${small ? ' lp-btn--sm' : ''}`}>
+      <LogIn size={small ? 16 : 22} aria-hidden />
+      {signedIn ? 'เข้าใช้งานต่อ' : 'เข้าสู่ระบบ'}
+    </a>
+  );
+}
+
 function PlayIcon({ size = 22 }: { size?: number }) {
   return (
     <svg aria-hidden viewBox="0 0 24 24" width={size} height={size} fill="currentColor">
@@ -127,6 +146,7 @@ function SiteHeader({ onWaitlist }: { onWaitlist: () => void }) {
             {NAV.map((item) => <a key={item.href} href={item.href}>{item.label}</a>)}
           </nav>
           <div className="lp-header__cta">
+            <AppLoginLink small />
             <IosButton onClick={onWaitlist} small />
             <PlayButton small />
           </div>
@@ -148,6 +168,7 @@ function SiteHeader({ onWaitlist }: { onWaitlist: () => void }) {
             <a key={item.href} href={item.href} className="lp-mobile-nav__link" onClick={() => setOpen(false)}>{item.label}</a>
           ))}
           <div className="lp-mobile-nav__cta">
+            <AppLoginLink />
             <PlayButton />
             <IosButton onClick={() => { setOpen(false); onWaitlist(); }} />
           </div>
@@ -241,6 +262,7 @@ function Hero({ motion, dark, isIos, showHomeHint, onWaitlist }: { motion: boole
             CampusMate แอปหาเพื่อนสำหรับนักศึกษาไทย ยืนยันด้วยอีเมลมหาวิทยาลัย ปัดหาเพื่อนในแคมปัส แชตแบบเข้ารหัส แล้วนัดเจอกันอย่างปลอดภัย
           </p>
           <div className="lp-hero__cta">
+            <AppLoginLink />
             {isIos ? (
               <>
                 <IosButton onClick={onWaitlist} variant="blue" />

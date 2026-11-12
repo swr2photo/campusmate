@@ -9,21 +9,29 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@aws-amplify/core": "^6.19.3",
+    "@aws-amplify/ui-react-liveness": "^3.7.0",
+    "@fontsource-variable/anuphan": "5.3.0",
     "@radix-ui/react-label": "^2.1.7",
     "@radix-ui/react-slot": "^1.2.3",
+    "aws-amplify": "^6.22.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "echarts": "^6.1.0",
     "firebase": "^12.18.0",
+    "gsap": "3.15.0",
+    "livekit-client": "^2.23.0",
     "lucide-react": "^0.544.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
-    "tailwind-merge": "^3.3.1"
+    "tailwind-merge": "^3.3.1",
+    "three": "0.186.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.13",
     "@types/react": "^19.1.13",
     "@types/react-dom": "^19.1.9",
+    "@types/three": "0.186.0",
     "@vitejs/plugin-react": "^5.0.2",
     "tailwindcss": "^4.1.13",
     "typescript": "^5.9.2",

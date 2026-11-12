@@ -111,6 +111,8 @@ export function AdminUserModal({
   const [actionBusy, setActionBusy] = useState(false);
   const [maintAllowed, setMaintAllowed] = useState(false);
   const [maintLoading, setMaintLoading] = useState(false);
+  const [plusDate, setPlusDate] = useState('');
+  const [plusBusy, setPlusBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -312,7 +314,7 @@ export function AdminUserModal({
               </span>
               {account.isFaceVerified ? (
                 <span className="badge resolved" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <ShieldCheck size={13} /> ยืนยันใบหน้าแล้ว {account.faceMatchScore ? `(${account.faceMatchScore}%)` : ''}
+                  <ShieldCheck size={13} /> ยืนยันใบหน้าแล้ว
                 </span>
               ) : (
                 <span className="badge pending" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -484,14 +486,7 @@ export function AdminUserModal({
                     </div>
                   </div>
                 </div>
-                {typeof account.faceMatchScore === 'number' && (
-                  <div style={{ textAlign: 'right', background: '#ffffff', padding: '6px 14px', borderRadius: 10, border: '1px solid #e2e8f0' }}>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>คะแนนความเหมือนใบหน้า</div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#16a34a' }}>
-                      {account.faceMatchScore}%
-                    </div>
-                  </div>
-                )}
+
               </div>
 
               {/* Student ID -> Faculty & Campus Matching & Editor Card */}
@@ -640,6 +635,61 @@ export function AdminUserModal({
                 </div>
               ) : null}
 
+              <div className="plus-admin-grant" style={{ marginTop: 12, fontSize: 13 }}>
+                <strong>มอบสิทธิ์ CampusMate Plus โดยแอดมิน</strong>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+                  <input type="date" value={plusDate} min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)} onChange={(e) => setPlusDate(e.target.value)} disabled={plusBusy || busy} aria-label="วันหมดอายุสิทธิ์ Plus" />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={!plusDate || plusBusy || busy}
+                    onClick={async () => {
+                      const until = new Date(plusDate + 'T23:59:59+07:00').getTime();
+                      if (!window.confirm(`มอบสิทธิ์ CampusMate Plus ให้ ${account.email || account.uid} ถึง ${plusDate} หรือไม่?`)) return;
+                      setPlusBusy(true);
+                      onError('');
+                      try {
+                        await api('grantPlus', { uid: account.uid, activeUntil: until, note: accountNote });
+                        onNotice('มอบสิทธิ์ CampusMate Plus เรียบร้อยแล้ว');
+                        const fresh = await api('user', { query: account.uid }).catch(() => null);
+                        if (fresh) onUpdateAccount({ ...account, ...fresh });
+                      } catch (err: any) {
+                        onError(err.message || 'มอบสิทธิ์ Plus ไม่สำเร็จ');
+                      } finally {
+                        setPlusBusy(false);
+                      }
+                    }}
+                  >
+                    มอบสิทธิ์ Plus
+                  </button>
+                  {account.membership?.source === 'admin_grant' ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={plusBusy || busy}
+                      onClick={async () => {
+                        if (!window.confirm(`เพิกถอนสิทธิ์ Plus ที่มอบโดยแอดมินของ ${account.email || account.uid} หรือไม่?`)) return;
+                        setPlusBusy(true);
+                        onError('');
+                        try {
+                          await api('revokePlus', { uid: account.uid, note: accountNote });
+                          onNotice('เพิกถอนสิทธิ์ Plus แล้ว');
+                          const fresh = await api('user', { query: account.uid }).catch(() => null);
+                          if (fresh) onUpdateAccount({ ...account, ...fresh });
+                        } catch (err: any) {
+                          onError(err.message || 'เพิกถอนสิทธิ์ Plus ไม่สำเร็จ');
+                        } finally {
+                          setPlusBusy(false);
+                        }
+                      }}
+                    >
+                      เพิกถอนสิทธิ์ที่มอบ
+                    </button>
+                  ) : null}
+                </div>
+                <p className="small muted">ใช้สำหรับผู้ใช้ที่ไม่ได้ซื้อผ่านสโตร์ การมอบสิทธิ์ไม่ถูกเขียนทับโดยการซิงก์ RevenueCat</p>
+              </div>
+
               {/* Profile Details List */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '24px 0 12px' }}>
                 <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -681,7 +731,7 @@ export function AdminUserModal({
               {rawProfile.gallery?.length ? (
                 <div className="profile-gallery">
                   {rawProfile.gallery.map((url: string, i: number) => (
-                    <ReportMedia key={url + i} url={url} />
+                    <ReportMedia key={url + i} url={url} variant="gallery" />
                   ))}
                 </div>
               ) : (
@@ -933,7 +983,7 @@ export function AdminUserModal({
                   </h3>
                   <span className={`badge ${account.isFaceVerified ? 'resolved' : 'pending'}`}>
                     {account.isFaceVerified
-                      ? `✓ ยืนยันแล้ว ${account.faceMatchScore ? `(${account.faceMatchScore}%)` : ''}`
+                      ? `✓ ยืนยันแล้ว`
                       : 'ยังไม่ยืนยันใบหน้า'}
                   </span>
                 </div>
@@ -1086,7 +1136,7 @@ export function AdminUserModal({
                   <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
                     {account.isFaceVerified ? (
                       <span className="badge resolved" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <ShieldCheck size={12} /> ยืนยันแล้ว ({account.faceMatchScore}%)
+                        <ShieldCheck size={12} /> ยืนยันแล้ว
                       </span>
                     ) : (
                       <span className="badge pending" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -1110,8 +1160,6 @@ export function AdminUserModal({
                           <th>เวลาทำรายการ</th>
                           <th>Session ID</th>
                           <th>สถานะ</th>
-                          <th>คะแนนความเหมือน</th>
-                          <th>เหตุผล / ผลการตรวจสอบ</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1120,20 +1168,32 @@ export function AdminUserModal({
                             <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{date(session.createdAt || session.updatedAt)}</td>
                             <td><code style={{ fontSize: 11 }}>{session.id}</code></td>
                             <td>
-                              <span className={'badge ' + (session.status === 'VERIFIED' ? 'resolved' : session.status === 'PENDING' ? 'pending' : 'dismissed')}>
-                                {session.status === 'VERIFIED' ? 'ผ่านการยืนยัน' : session.status === 'PENDING' ? 'กำลังประมวลผล' : session.status || 'ไม่ผ่าน'}
+                              <span
+                                className={
+                                  'badge ' +
+                                  (session.status === 'VERIFIED'
+                                    ? 'resolved'
+                                    : session.status === 'REVIEW_REQUIRED'
+                                    ? 'reviewing'
+                                    : session.status === 'PENDING' ||
+                                      session.status === 'CREATED' ||
+                                      session.status === 'IN_PROGRESS' ||
+                                      session.status === 'PROCESSING'
+                                    ? 'pending'
+                                    : 'dismissed')
+                                }
+                              >
+                                {session.status === 'VERIFIED'
+                                  ? 'ผ่านการยืนยัน'
+                                  : session.status === 'REVIEW_REQUIRED'
+                                  ? 'รอแอดมินตรวจทาน'
+                                  : session.status === 'EXPIRED'
+                                  ? 'หมดอายุ / เริ่มใหม่'
+                                  : session.status === 'FAILED'
+                                  ? 'ไม่ผ่าน'
+                                  : session.status || 'กำลังประมวลผล'}
                               </span>
                             </td>
-                            <td>
-                              {typeof session.similarity === 'number' ? (
-                                <strong style={{ color: session.similarity >= 80 ? '#16a34a' : '#dc2626' }}>
-                                  {session.similarity}%
-                                </strong>
-                              ) : (
-                                '—'
-                              )}
-                            </td>
-                            <td style={{ fontSize: 12, color: '#64748b' }}>{session.reason || '—'}</td>
                           </tr>
                         ))}
                       </tbody>

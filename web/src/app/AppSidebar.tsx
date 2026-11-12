@@ -1,6 +1,8 @@
+import { SkeletonLines } from '@/components/ui/skeleton';
 import { useMemo, useState } from 'react';
 import { Flame, Heart, LogOut, MapPin, MessageCircle, Moon, ShieldCheck, Sparkles, Sun, Users } from 'lucide-react';
 import type { Conversation, Profile } from './ChatTab';
+import { presenceView, type PresenceMap } from './presence';
 import { isRoomClosed, profileImageUrl } from './shared';
 
 export type AppTab = 'home' | 'likes' | 'chat' | 'places' | 'profile';
@@ -48,6 +50,7 @@ export function AppSidebar({
   onOpenRoom,
   onToggleTheme,
   onSignOut,
+  presence,
 }: {
   userId: string;
   displayTitle: string;
@@ -64,7 +67,10 @@ export function AppSidebar({
   onOpenRoom: (roomId: string) => void;
   onToggleTheme: () => void;
   onSignOut: () => void;
+  /** Status of the other person per conversation id. */
+  presence?: PresenceMap;
 }) {
+  const online = (roomId: string) => presenceView(presence?.records[roomId], presence?.offset).isOnline;
   const [pane, setPane] = useState<Pane>('matches');
 
   const { newMatches, chats, unreadTotal } = useMemo(() => {
@@ -235,7 +241,10 @@ export function AppSidebar({
                 >
                   <Photo src={peerPhoto(peer)} name={name} className="absolute inset-0 size-full text-2xl" />
                   <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-6">
-                    <span className="block truncate text-xs font-extrabold text-white">{name}</span>
+                    <span className="flex items-center gap-1 truncate text-xs font-extrabold text-white">
+                      {online(room.id) && <span className="size-2 shrink-0 rounded-full bg-[#45D1A1] ring-2 ring-black/30" aria-label="ออนไลน์" />}
+                      <span className="truncate">{name}</span>
+                    </span>
                   </span>
                   <span className="absolute right-1.5 top-1.5 size-2.5 rounded-full bg-coral ring-2 ring-white" aria-hidden />
                 </button>
@@ -255,7 +264,7 @@ export function AppSidebar({
         ) : (
           <ul className="py-1">
             {conversations === null && (
-              <li className="p-6 text-center text-xs text-muted-foreground">กำลังโหลดข้อความ…</li>
+              <li className="p-4"><SkeletonLines lines={4} /></li>
             )}
             {conversations !== null && chats.length === 0 && (
               <li className="flex flex-col items-center gap-2 p-8 text-center">
@@ -286,6 +295,9 @@ export function AppSidebar({
                     {selected && <span className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-primary" aria-hidden />}
                     <span className="relative shrink-0">
                       <Photo src={peerPhoto(peer)} name={name} className="size-14 rounded-full" />
+                      {online(room.id) && (
+                        <span className="absolute right-0 top-0.5 size-3.5 rounded-full bg-[#45D1A1] ring-[3px] ring-card" aria-label="ออนไลน์" />
+                      )}
                       {peer?.isFaceVerified && (
                         <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-white shadow">
                           <ShieldCheck size={10} />

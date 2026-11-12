@@ -1,16 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   Flame,
+  ImagePlus,
   Lock,
   MessageCircle,
+  Mic,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
+  Reply,
   Search,
   Send,
   ShieldCheck,
+  Smile,
   Sparkles,
+  Square,
   User,
   X,
 } from 'lucide-react';
@@ -22,13 +29,18 @@ import {
   getOrCreateWebIdentity,
   encryptMessage,
   decryptMessage,
+  type MessageContent,
+  type ReplySnapshot,
   type ConversationEncryption,
 } from './crypto';
+import { isAllowedGifUrl, loadDecryptedMedia, MAX_AUDIO_SECONDS, searchGifs, uploadEncryptedMedia } from './chatMedia';
+import { Skeleton } from '@/components/ui/skeleton';
 import { buildIcebreakers, facultyColor, getInterestCard, profileImageUrl } from './shared';
 import { subscribeRealtime } from './realtime';
 import { recoverWebIdentityWithPin } from './keyBackup';
 import { canCancelMeetup, isMeetupExpired, toggleMeetupAcceptance, type Meetup } from './meetup';
 import { SafetyMenu } from './SafetyMenu';
+import { presenceView, type PresenceMap, type PresenceView } from './presence';
 
 export type Profile = {
   id?: string;
@@ -78,7 +90,115 @@ export type Message = {
   ciphertext?: string;
   text?: string;
   decryptionFailed?: boolean;
+  mediaType?: string;
+  mediaUrl?: string;
+  audioDuration?: number;
+  audioMimeType?: string;
+  replyTo?: ReplySnapshot;
+  reactions?: Record<string, string>;
 };
+
+const REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+const MEETUP_COLLAPSE_KEY = 'campusmate_chat_meetup_collapsed';
+const MAX_RECORDING_SECONDS = MAX_AUDIO_SECONDS;
+const MEDIA_PLACEHOLDER_TEXT = new Set(['[รูปภาพ]', '[GIF]', '[ข้อความเสียง]']);
+
+type GifResult = Awaited<ReturnType<typeof searchGifs>>[number];
+
+function isGifMessage(message: Pick<Message, 'mediaType' | 'text'>): boolean {
+  return message.mediaType === 'gif' || message.text?.trim().toUpperCase() === '[GIF]';
+}
+
+function messagePreviewLabel(message: Message): string {
+  if (isGifMessage(message)) return 'GIF';
+  if (message.mediaType === 'image') return 'รูปภาพ';
+  if (message.mediaType === 'audio') return 'ข้อความเสียง';
+  return message.text || 'ข้อความ';
+}
+
+function toReplySnapshot(target: Message): ReplySnapshot {
+  const snapshot: ReplySnapshot = { id: target.id, senderId: target.senderId, text: messagePreviewLabel(target) };
+  if (target.mediaType) snapshot.mediaType = target.mediaType;
+  if (target.mediaUrl) snapshot.mediaUrl = target.mediaUrl;
+  return snapshot;
+}
+
+function toDecryptedMessage(message: Message, conversationKey: Uint8Array | null): Message {
+  const dec = decryptMessage(message, conversationKey);
+  return {
+    ...message,
+    text: dec.text,
+    decryptionFailed: dec.failed,
+    mediaType: dec.content?.mediaType,
+    mediaUrl: dec.content?.mediaUrl,
+    audioDuration: dec.content?.audioDuration,
+    audioMimeType: dec.content?.audioMimeType,
+    replyTo: dec.content?.replyTo,
+  };
+}
+
+function ChatListSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div role="status" aria-busy="true" className="flex flex-col gap-4 p-4">
+      <span className="sr-only">กำลังโหลดแชต…</span>
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="flex items-center gap-3">
+          <Skeleton className="size-11 shrink-0 rounded-full" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Skeleton className="h-3.5 w-1/3" />
+            <Skeleton className="h-3 w-3/4" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function formatRecordTime(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function MessageMedia({ message, conversationKey }: { message: Message; conversationKey: Uint8Array | null }) {
+  const [source, setSource] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const gifUrl = isGifMessage(message) && message.mediaUrl && isAllowedGifUrl(message.mediaUrl) ? message.mediaUrl : null;
+  const blobKind = gifUrl || !message.mediaUrl ? null : message.mediaType === 'audio' ? 'audio' : message.mediaType === 'image' ? 'image' : null;
+
+  useEffect(() => {
+    if (!blobKind || !message.mediaUrl || !conversationKey) return;
+    let active = true;
+    loadDecryptedMedia(message.mediaUrl, blobKind, conversationKey, message.audioMimeType)
+      .then((url) => {
+        if (active) setSource(url);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [blobKind, message.mediaUrl, conversationKey, message.audioMimeType]);
+
+  if (gifUrl) return <img src={gifUrl} alt="GIF" loading="lazy" className="max-h-64 w-full rounded-xl object-contain" />;
+  if (!blobKind) return null;
+  if (failed) return <p className="text-xs opacity-80">ไม่สามารถโหลดสื่อได้</p>;
+  if (!source) return <Skeleton className="h-40 w-full rounded-xl" />;
+  if (blobKind === 'audio') return <audio controls preload="metadata" src={source} className="max-w-full" />;
+  return <img src={source} alt="รูปภาพในแชต" className="max-h-72 w-full rounded-xl object-contain" />;
+}
+
+function MessageActions({ onReply, onReact }: { onReply: () => void; onReact: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+      <button type="button" onClick={onReact} aria-label="แสดงอีโมจิ" className="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-muted">
+        <Smile size={14} />
+      </button>
+      <button type="button" onClick={onReply} aria-label="ตอบกลับ" className="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-muted">
+        <Reply size={14} />
+      </button>
+    </div>
+  );
+}
 
 function formatChatTime(timestamp?: number | null): string {
   if (!timestamp) return '';
@@ -132,13 +252,17 @@ export function ChatTab({
   activeRoomId: controlledRoomId,
   onActiveRoomChange,
   onBadgesRefresh,
+  presence,
 }: {
   userId: string;
   /** Controlled selection: on desktop the app sidebar picks the room. */
   activeRoomId?: string | null;
   onActiveRoomChange?: (roomId: string | null) => void;
   onBadgesRefresh?: () => void;
+  /** The other person's online status per conversation id. */
+  presence?: PresenceMap;
 }) {
+  const statusOf = (roomId: string) => presenceView(presence?.records[roomId], presence?.offset);
   const [rooms, setRooms] = useState<Conversation[] | null>(null);
   const [localRoomId, setLocalRoomId] = useState<string | null>(null);
   const activeRoomId = controlledRoomId !== undefined ? controlledRoomId : localRoomId;
@@ -300,7 +424,7 @@ export function ChatTab({
             </p>
           )}
           {loading && (
-            <p className="p-6 text-center text-sm text-muted-foreground">กำลังโหลดแชตและคู่แมตช์…</p>
+            <ChatListSkeleton />
           )}
 
           {!loading && (
@@ -409,6 +533,9 @@ export function ChatTab({
                                   <ShieldCheck size={11} />
                                 </div>
                               )}
+                              {statusOf(room.id).isOnline && (
+                                <span className="absolute -right-0.5 -top-0.5 size-3.5 rounded-full bg-[#45D1A1] ring-2 ring-background" aria-label="ออนไลน์" />
+                              )}
                             </div>
 
                             <div className="min-w-0 flex-1">
@@ -470,6 +597,7 @@ export function ChatTab({
             key={activeRoom.id}
             userId={userId}
             conversation={activeRoom}
+            status={statusOf(activeRoom.id)}
             onBack={() => {
               setActiveRoomId(null);
               void loadRooms(false);
@@ -580,12 +708,14 @@ function ChatRoom({
   onBack,
   onReadMarked,
   onMessageSent,
+  status,
 }: {
   userId: string;
   conversation: Conversation;
   onBack: () => void;
   onReadMarked?: () => void;
   onMessageSent: (text: string) => void;
+  status?: PresenceView;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
@@ -595,6 +725,56 @@ function ChatRoom({
   const [convKey, setConvKey] = useState<Uint8Array | null>(null);
   const [error, setError] = useState('');
   const [keyRecoveryNonce, setKeyRecoveryNonce] = useState(0);
+  const [pinPromptDismissed, setPinPromptDismissed] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const [reactingId, setReactingId] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [gifOpen, setGifOpen] = useState(false);
+  const [gifQuery, setGifQuery] = useState('');
+  const [gifResults, setGifResults] = useState<GifResult[]>([]);
+  const [gifLoading, setGifLoading] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordStartedAtRef = useRef(0);
+  const recordDiscardRef = useRef(false);
+  const recordTimerRef = useRef<number | null>(null);
+  const sendVoiceRef = useRef<(blob: Blob, seconds: number) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setReactingId(null);
+    setGifOpen(false);
+  }, [conversation.id]);
+
+  useEffect(() => () => {
+    if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
+    recordDiscardRef.current = true;
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+  }, []);
+
+  useEffect(() => {
+    if (!gifOpen) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setGifLoading(true);
+      searchGifs(gifQuery)
+        .then((results) => {
+          if (active) setGifResults(results);
+        })
+        .catch((failure) => {
+          if (active) setError(errorMessage(failure));
+        })
+        .finally(() => {
+          if (active) setGifLoading(false);
+        });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [gifOpen, gifQuery]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const peerId = conversation.participants.find((id) => id !== userId) ?? '';
@@ -626,10 +806,7 @@ function ChatRoom({
 
         if (!active) return;
         const rawMsgs = res.messages ?? [];
-        const decrypted = rawMsgs.map((m) => {
-          const dec = decryptMessage(m, key);
-          return { ...m, text: dec.text, decryptionFailed: dec.failed };
-        });
+        const decrypted = rawMsgs.map((m) => toDecryptedMessage(m, key));
 
         setMessages(decrypted);
       } catch (failure) {
@@ -655,10 +832,7 @@ function ChatRoom({
           limit: 50,
         });
         if (!active) return;
-        setMessages((res.messages ?? []).map((m) => {
-          const dec = decryptMessage(m, convKey);
-          return { ...m, text: dec.text, decryptionFailed: dec.failed };
-        }));
+        setMessages((res.messages ?? []).map((m) => toDecryptedMessage(m, convKey)));
       } catch {
         // Next poll retries
       }
@@ -678,6 +852,73 @@ function ChatRoom({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  const toggleReaction = async (target: Message, emoji: string) => {
+    const mine = target.reactions?.[userId];
+    const desired = mine === emoji ? null : emoji;
+    setReactingId(null);
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== target.id) return m;
+        const next = { ...(m.reactions || {}) };
+        if (desired) next[userId] = desired;
+        else delete next[userId];
+        return { ...m, reactions: next };
+      }),
+    );
+    try {
+      await rpc('chatReact', {
+        conversationId: conversation.id,
+        messageId: target.id,
+        desiredReaction: desired,
+      });
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
+
+  const ensureActiveKey = async (): Promise<Uint8Array> => {
+    if (convKey) return convKey;
+    const key = await ensureConversationKey(conversation, userId, getOrCreateWebIdentity(userId));
+    if (!key) throw new Error('ไม่สามารถสร้างกุญแจเข้ารหัสสำหรับห้องแชตนี้ได้');
+    setConvKey(key);
+    return key;
+  };
+
+  const sendEncrypted = async (content: MessageContent) => {
+    const key = await ensureActiveKey();
+    const replyTarget = replyingTo;
+    const payload: MessageContent = replyTarget ? { ...content, replyTo: toReplySnapshot(replyTarget) } : content;
+    const { nonce, ciphertext } = encryptMessage(payload, key);
+    const messageId = crypto.randomUUID();
+
+    await rpc('chatSend', {
+      conversationId: conversation.id,
+      messageId,
+      encrypted: true,
+      encryptionVersion: 1,
+      nonce,
+      ciphertext,
+      clientSentAt: Date.now(),
+      meta: {},
+    });
+
+    const optimisticMsg: Message = {
+      id: messageId,
+      senderId: userId,
+      createdAt: Date.now(),
+      encrypted: true,
+      text: payload.text,
+      mediaType: payload.mediaType,
+      mediaUrl: payload.mediaUrl,
+      audioDuration: payload.audioDuration,
+      audioMimeType: payload.audioMimeType,
+      replyTo: payload.replyTo,
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+    setReplyingTo(null);
+    onMessageSent(messagePreviewLabel(optimisticMsg));
+  };
+
   const handleSend = async (textToSend: string) => {
     const text = textToSend.trim();
     if (!text || sending || isRoomClosed(conversation)) return;
@@ -685,49 +926,112 @@ function ChatRoom({
     setSending(true);
     setError('');
     try {
-      const identity = getOrCreateWebIdentity(userId);
-      let activeKey = convKey;
-
-      if (!activeKey) {
-        activeKey = await ensureConversationKey(conversation, userId, identity);
-        setConvKey(activeKey);
-      }
-
-      if (!activeKey) {
-        throw new Error('ไม่สามารถสร้างกุญแจเข้ารหัสสำหรับห้องแชตนี้ได้');
-      }
-
-      const { nonce, ciphertext } = encryptMessage(text, activeKey);
-      const messageId = crypto.randomUUID();
-
-      await rpc('chatSend', {
-        conversationId: conversation.id,
-        messageId,
-        encrypted: true,
-        encryptionVersion: 1,
-        nonce,
-        ciphertext,
-        clientSentAt: Date.now(),
-        meta: {},
-      });
-
-      const optimisticMsg: Message = {
-        id: messageId,
-        senderId: userId,
-        createdAt: Date.now(),
-        text,
-        encrypted: true,
-      };
-
-      setMessages((prev) => [...prev, optimisticMsg]);
+      await sendEncrypted({ text });
       setInputText('');
-      onMessageSent(text);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
       setSending(false);
     }
   };
+
+  const sendMediaMessage = async (action: () => Promise<void>) => {
+    if (sending || isRoomClosed(conversation)) return;
+    setSending(true);
+    setError('');
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleImageFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('เลือกไฟล์รูปภาพเท่านั้น');
+      return;
+    }
+    void sendMediaMessage(async () => {
+      const key = await ensureActiveKey();
+      const mediaUrl = await uploadEncryptedMedia(conversation.id, file, 'image', key);
+      await sendEncrypted({ text: '[รูปภาพ]', mediaType: 'image', mediaUrl });
+    });
+  };
+
+  const sendGif = (gif: GifResult) => {
+    if (!isAllowedGifUrl(gif.url)) {
+      setError('ลิงก์ GIF ไม่ปลอดภัย');
+      return;
+    }
+    setGifOpen(false);
+    void sendMediaMessage(() => sendEncrypted({ text: '[GIF]', mediaType: 'gif', mediaUrl: gif.url }));
+  };
+
+  const sendVoice = async (blob: Blob, seconds: number) => {
+    await sendMediaMessage(async () => {
+      const key = await ensureActiveKey();
+      const mediaUrl = await uploadEncryptedMedia(conversation.id, blob, 'audio', key);
+      await sendEncrypted({ text: '[ข้อความเสียง]', mediaType: 'audio', mediaUrl, audioDuration: seconds, audioMimeType: blob.type || 'audio/mp4' });
+    });
+  };
+  sendVoiceRef.current = sendVoice;
+
+  const stopRecording = (discard = false) => {
+    recordDiscardRef.current = discard;
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+  };
+
+  const startRecording = async () => {
+    if (recording || sending || isRoomClosed(conversation)) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('เบราว์เซอร์นี้ไม่รองรับการอัดเสียง');
+      return;
+    }
+    setError('');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError('ไม่สามารถเข้าถึงไมโครโฟนได้');
+      return;
+    }
+    const mimeType = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
+    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    recorderRef.current = recorder;
+    recordChunksRef.current = [];
+    recordDiscardRef.current = false;
+    recordStartedAtRef.current = Date.now();
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) recordChunksRef.current.push(event.data);
+    };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      setRecording(false);
+      setRecordSeconds(0);
+      if (recordDiscardRef.current) return;
+      const seconds = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
+      const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/mp4' });
+      void sendVoiceRef.current(blob, seconds);
+    };
+    recorder.start();
+    setRecording(true);
+    setRecordSeconds(0);
+    recordTimerRef.current = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - recordStartedAtRef.current) / 1000);
+      setRecordSeconds(elapsed);
+      if (elapsed >= MAX_RECORDING_SECONDS) stopRecording();
+    }, 250);
+  };
+
 
   const icebreakers = useMemo(() => buildIcebreakers(peer || {}), [peer]);
 
@@ -766,6 +1070,9 @@ function ChatRoom({
                     <ShieldCheck size={10} />
                   </div>
                 )}
+                {status?.isOnline && (
+                  <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full bg-[#45D1A1] ring-2 ring-card" aria-hidden />
+                )}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -777,9 +1084,15 @@ function ChatRoom({
                     </span>
                   )}
                 </div>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {peer?.faculty ? `${peer.faculty} · ` : ''}คลิกเพื่อดูโปรไฟล์
-                </span>
+                {status?.label ? (
+                  <span className={`block truncate text-[11px] font-semibold ${status.isOnline ? 'text-green' : 'text-muted-foreground'}`}>
+                    {status.label}
+                  </span>
+                ) : (
+                  <span className="block truncate text-[11px] text-muted-foreground">
+                    {peer?.faculty ? `${peer.faculty} · ` : ''}คลิกเพื่อดูโปรไฟล์
+                  </span>
+                )}
               </div>
             </button>
           </div>
@@ -817,6 +1130,10 @@ function ChatRoom({
           </div>
         </header>
 
+        <div className="shrink-0 px-4 pt-3 min-[900px]:px-6 empty:hidden">
+          <MeetupBanner userId={userId} conversation={conversation} peerId={peerId} />
+        </div>
+
         {/* Messages Thread */}
         <div
           role="log"
@@ -829,14 +1146,23 @@ function ChatRoom({
             </div>
           )}
 
-          <MeetupBanner userId={userId} conversation={conversation} peerId={peerId} />
-
-          {messages.some((m) => m.decryptionFailed) && (
-            <KeyRecoveryBanner userId={userId} onRecovered={() => setKeyRecoveryNonce((n) => n + 1)} />
+          {messages.some((m) => m.decryptionFailed) && !pinPromptDismissed && (
+            <div role="dialog" aria-modal="true" aria-label="กู้คืนกุญแจด้วย PIN" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-6">
+              <div className="w-full max-w-md space-y-3">
+                <KeyRecoveryBanner userId={userId} onRecovered={() => setKeyRecoveryNonce((n) => n + 1)} />
+                <button
+                  type="button"
+                  onClick={() => setPinPromptDismissed(true)}
+                  className="mx-auto block rounded-full bg-card px-5 py-2 text-xs font-semibold text-muted-foreground shadow"
+                >
+                  ภายหลัง
+                </button>
+              </div>
+            </div>
           )}
 
           {loading ? (
-            <p className="p-8 text-center text-xs text-muted-foreground">กำลังโหลดข้อความ…</p>
+            <ChatListSkeleton rows={6} />
           ) : messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-10 text-center">
               <div className="relative mb-3">
@@ -877,17 +1203,70 @@ function ChatRoom({
             <div className="mx-auto flex w-full max-w-3xl flex-col space-y-3">
               {messages.map((m) => {
                 const isMe = m.senderId === userId;
+                const quoted = m.replyTo;
+                const reactionEntries = Object.values(m.reactions || {});
                 return (
-                  <div key={m.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
-                    <div
-                      className={`max-w-[78%] min-[900px]:max-w-[68%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
-                        isMe
-                          ? 'rounded-br-sm bg-primary text-primary-foreground'
-                          : 'rounded-bl-sm border border-border bg-card text-foreground'
-                      }`}
-                    >
-                      <p className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
+                  <div key={m.id} className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
+                    <div className="flex items-center gap-1">
+                      {isMe && (
+                        <MessageActions
+                          onReply={() => setReplyingTo(m)}
+                          onReact={() => setReactingId(reactingId === m.id ? null : m.id)}
+                        />
+                      )}
+                      <div
+                        className={`max-w-[78%] min-[900px]:max-w-[68%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
+                          isMe
+                            ? 'rounded-br-sm bg-primary text-primary-foreground'
+                            : 'rounded-bl-sm border border-border bg-card text-foreground'
+                        }`}
+                      >
+                        {quoted && (
+                          <div
+                            className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
+                              isMe ? 'border-primary-foreground/60 bg-primary-foreground/10' : 'border-primary bg-primary/5 text-muted-foreground'
+                            }`}
+                          >
+                            <p className="truncate">{quoted.text || 'ข้อความ'}</p>
+                          </div>
+                        )}
+                        <MessageMedia message={m} conversationKey={convKey} />
+                        {m.text && !(m.mediaUrl && MEDIA_PLACEHOLDER_TEXT.has(m.text.trim().toUpperCase())) && (
+                          <p className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
+                        )}
+                      </div>
+                      {!isMe && (
+                        <MessageActions
+                          onReply={() => setReplyingTo(m)}
+                          onReact={() => setReactingId(reactingId === m.id ? null : m.id)}
+                        />
+                      )}
                     </div>
+                    {reactingId === m.id && (
+                      <div role="menu" aria-label="เลือกอีโมจิ" className="mt-1 flex gap-1 rounded-full border border-border bg-card px-2 py-1 shadow">
+                        {REACTION_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void toggleReaction(m, emoji)}
+                            className="grid size-8 place-items-center rounded-full text-base transition hover:bg-primary/10 active:scale-90"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {reactionEntries.length > 0 && (
+                      <div className="-mt-1 flex flex-wrap gap-1 px-1">
+                        {Array.from(new Set(reactionEntries)).map((emoji) => (
+                          <span key={emoji} className="rounded-full border border-border bg-card px-1.5 py-0.5 text-xs shadow-xs">
+                            {emoji}
+                            {reactionEntries.filter((x) => x === emoji).length > 1 ? ` ${reactionEntries.filter((x) => x === emoji).length}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <span className="mt-1 px-1 text-[10px] text-muted-foreground">
                       {formatChatTime(m.createdAt)}
                     </span>
@@ -906,6 +1285,53 @@ function ChatRoom({
           </footer>
         ) : (
         <footer className="shrink-0 border-t border-border bg-card/95 p-3 pb-[calc(env(safe-area-inset-bottom)+8px)] backdrop-blur min-[900px]:px-6 min-[900px]:py-3.5">
+          {replyingTo && (
+            <div className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 rounded-xl border-l-2 border-primary bg-primary/5 px-3 py-2 text-xs">
+              <Reply size={14} className="shrink-0 text-primary" />
+              <div className="min-w-0 flex-1">
+                <p className="font-bold text-primary">{replyingTo.senderId === userId ? 'ตอบกลับข้อความของคุณ' : `ตอบกลับ ${peerName}`}</p>
+                <p className="truncate text-muted-foreground">{messagePreviewLabel(replyingTo)}</p>
+              </div>
+              <button type="button" onClick={() => setReplyingTo(null)} aria-label="ยกเลิกการตอบกลับ" className="grid size-6 place-items-center rounded-full hover:bg-muted">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          {gifOpen && (
+            <div className="mx-auto mb-2 w-full max-w-3xl rounded-xl border border-border bg-card p-2">
+              <div className="mb-2 flex items-center gap-2">
+                <Search size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                <input
+                  type="search"
+                  value={gifQuery}
+                  onChange={(e) => setGifQuery(e.target.value)}
+                  placeholder="ค้นหา GIF"
+                  aria-label="ค้นหา GIF"
+                  className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                />
+                <button type="button" onClick={() => setGifOpen(false)} aria-label="ปิดตัวเลือก GIF" className="grid size-6 place-items-center rounded-full hover:bg-muted">
+                  <X size={14} />
+                </button>
+              </div>
+              {gifLoading ? (
+                <div role="status" aria-busy="true" className="grid grid-cols-2 gap-2">
+                  <span className="sr-only">กำลังโหลด GIF…</span>
+                  {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-24 w-full rounded-lg" />)}
+                </div>
+              ) : gifResults.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">ไม่พบ GIF</p>
+              ) : (
+                <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto">
+                  {gifResults.map((gif) => (
+                    <button key={gif.id} type="button" onClick={() => sendGif(gif)} aria-label={`ส่ง GIF ${gif.title}`} className="overflow-hidden rounded-lg hover:opacity-90">
+                      <img src={gif.preview} alt={gif.title} loading="lazy" className="h-24 w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -913,16 +1339,46 @@ function ChatRoom({
             }}
             className="mx-auto flex w-full max-w-3xl items-center gap-2.5"
           >
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={sending || recording}
+              aria-label="แนบรูปภาพ"
+              className="grid size-10 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-muted active:scale-95 disabled:opacity-40"
+            >
+              <ImagePlus size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setGifOpen((open) => !open)}
+              disabled={sending || recording}
+              aria-label="เลือก GIF"
+              className="grid h-10 shrink-0 place-items-center rounded-full px-2 text-[11px] font-bold text-muted-foreground transition hover:bg-muted active:scale-95 disabled:opacity-40"
+            >
+              GIF
+            </button>
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder={`ส่งข้อความถึง ${peerName}…`}
-              className="flex-1 rounded-full border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+              disabled={recording}
+              placeholder={recording ? `กำลังอัดเสียง ${formatRecordTime(recordSeconds)}…` : `ส่งข้อความถึง ${peerName}…`}
+              className="min-w-0 flex-1 rounded-full border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60"
             />
             <button
+              type="button"
+              onClick={() => (recording ? stopRecording() : void startRecording())}
+              disabled={sending}
+              aria-label={recording ? 'หยุดและส่งข้อความเสียง' : 'อัดข้อความเสียง'}
+              className={`grid size-10 shrink-0 place-items-center rounded-full transition active:scale-95 disabled:opacity-40 ${
+                recording ? 'bg-destructive text-destructive-foreground' : 'text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              {recording ? <Square size={16} /> : <Mic size={18} />}
+            </button>
+            <button
               type="submit"
-              disabled={!inputText.trim() || sending}
+              disabled={!inputText.trim() || sending || recording}
               className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground shadow transition active:scale-95 disabled:opacity-40"
               aria-label="ส่งข้อความ"
             >
@@ -1165,6 +1621,24 @@ function MeetupBanner({ userId, conversation, peerId }: { userId: string; conver
   const [meetup, setMeetup] = useState<Meetup | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(`${MEETUP_COLLAPSE_KEY}:${userId}`) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = () => {
+    setCollapsed((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(`${MEETUP_COLLAPSE_KEY}:${userId}`, next ? '1' : '0');
+      } catch {
+        /* Storage can be unavailable in private browsing. */
+      }
+      return next;
+    });
+  };
   const accepted = (conversation.meetupAcceptedUsers || []).includes(userId);
 
   const peerMeetup = conversation.participantProfiles?.[peerId]?.meetup ?? null;
@@ -1220,18 +1694,35 @@ function MeetupBanner({ userId, conversation, peerId }: { userId: string; conver
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-2xl border border-primary/30 bg-primary/5 p-3.5 text-sm">
-      <p className="text-[11px] font-bold uppercase tracking-wider text-primary">นัดหมาย</p>
-      <p className="font-bold text-foreground">{meetup.name}</p>
-      {scheduleText && <p className="text-xs text-muted-foreground">{scheduleText}</p>}
-      {error && <p className="text-xs text-destructive">{error}</p>}
-      <button
-        type="button"
-        onClick={() => void onToggle()}
-        disabled={disabled}
-        className={`self-start rounded-full px-4 py-2 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${accepted ? 'border border-border bg-card text-foreground' : 'bg-primary text-primary-foreground'}`}
-      >
-        {busy ? 'กำลังบันทึก…' : accepted ? 'ยกเลิกการตอบรับ' : expired ? 'นัดนี้เลยเวลาแล้ว' : 'ตอบรับนัดหมาย'}
-      </button>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] font-bold uppercase tracking-wider text-primary">นัดหมาย</p>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? 'เปิดการ์ดนัดหมาย' : 'พับการ์ดนัดหมาย'}
+          className="grid size-7 place-items-center rounded-full text-primary transition hover:bg-primary/10 active:scale-95"
+        >
+          {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+        </button>
+      </div>
+      {collapsed ? (
+        <p className="truncate font-bold text-foreground">{meetup.name}</p>
+      ) : (
+        <>
+          <p className="font-bold text-foreground">{meetup.name}</p>
+          {scheduleText && <p className="text-xs text-muted-foreground">{scheduleText}</p>}
+          {error && <p className="text-xs text-destructive">{error}</p>}
+          <button
+            type="button"
+            onClick={() => void onToggle()}
+            disabled={disabled}
+            className={`self-start rounded-full px-4 py-2 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${accepted ? 'border border-border bg-card text-foreground' : 'bg-primary text-primary-foreground'}`}
+          >
+            {busy ? 'กำลังบันทึก…' : accepted ? 'ยกเลิกการตอบรับ' : expired ? 'นัดนี้เลยเวลาแล้ว' : 'ตอบรับนัดหมาย'}
+          </button>
+        </>
+      )}
     </div>
   );
 }

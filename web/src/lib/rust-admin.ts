@@ -82,15 +82,70 @@ async function putRawMedia(path: string, blob: Blob, token: string) {
   return value;
 }
 
+export type MfaCredentialSummary = {
+  id: string;
+  label: string;
+  rpId: string;
+  currentRp: boolean;
+  transports: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+};
+
+export type MfaStatusResponse = {
+  enabled: boolean;
+  available: boolean;
+  credentialCount: number;
+  usableCredentialCount: number;
+  totpEnabled: boolean;
+  activeFactorsCount: number;
+  recoveryCodesRemaining: number;
+  needsReenrollment: boolean;
+  passkeyNeedsReenrollment: boolean;
+  credentials: MfaCredentialSummary[];
+};
+
+export type TotpSetupResponse = {
+  otpauthUrl: string;
+  secretBase32: string;
+  issuer: string;
+  account: string;
+  expiresIn: number;
+};
+
 export const rustAdmin = {
   subscribe: adminAuth.subscribe,
   subscribeMfa: adminAuth.subscribeMfa,
+  subscribeMfaAction: adminAuth.subscribeMfaAction,
   signIn: adminAuth.signIn,
   signInWithGoogle: adminAuth.signInWithGoogle,
   signOut: adminAuth.signOut,
   openMfa: adminAuth.openMfa,
   cancelMfa: adminAuth.cancelMfa,
+  verifyTotp: adminAuth.verifyTotp,
+  requestAppApproval: adminAuth.requestAppApproval,
   recoverMfa: adminAuth.recoverMfa,
+  openMfaActionPopup: adminAuth.openMfaActionPopup,
+  cancelMfaAction: adminAuth.cancelMfaAction,
+  verifyActionTotp: adminAuth.verifyActionTotp,
+  requestActionAppApproval: adminAuth.requestActionAppApproval,
+  recoverMfaAction: adminAuth.recoverMfaAction,
+  getMfaStatus: (): Promise<MfaStatusResponse> => adminAuth.get('/v1/mfa/status'),
+  startMfaEnroll: adminAuth.startMfaEnroll,
+  addMfaPasskey: adminAuth.addMfaPasskey,
+  removeMfaPasskey: (credentialId: string, password = '') =>
+    adminAuth.request('/v1/mfa/passkeys/remove', { credentialId, password }),
+  renameMfaPasskey: (credentialId: string, label: string) =>
+    adminAuth.request('/v1/mfa/passkeys/rename', { credentialId, label }),
+  disableMfa: adminAuth.disableMfa,
+  setupTotp: (password = ''): Promise<TotpSetupResponse> =>
+    adminAuth.request('/v1/mfa/totp/setup', { password }),
+  confirmTotp: (code: string): Promise<{ enabled: boolean; totpEnabled: boolean; recoveryCodes: string[] }> =>
+    adminAuth.request('/v1/mfa/totp/confirm', { code }),
+  disableTotp: (password = ''): Promise<{ enabled: boolean; totpEnabled: boolean }> =>
+    adminAuth.request('/v1/mfa/totp/disable', { password }),
+  regenerateRecoveryCodes: (password = ''): Promise<{ recoveryCodes: string[] }> =>
+    adminAuth.request('/v1/mfa/recovery-codes', { password }),
   async console(op: string, data: Record<string, unknown> = {}) {
     return (await adminAuth.request('/v1/rpc/adminConsole', { data: { op, ...data } })).result;
   },

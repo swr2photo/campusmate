@@ -367,8 +367,7 @@ export function AdminEmails({ api, busy, refreshKey, onNotice, onError }: Props)
               {loading && rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} style={{ textAlign: 'center', padding: '40px 16px', color: '#64748b' }}>
-                    <RefreshCw size={20} className="animate-spin" style={{ display: 'block', margin: '0 auto 8px', color: '#0f172a' }} />
-                    กำลังโหลดข้อมูลประวัติการส่งอีเมล...
+                    <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังโหลดข้อมูลประวัติการส่งอีเมล…</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
                   </td>
                 </tr>
               ) : rows.length === 0 ? (

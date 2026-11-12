@@ -250,12 +250,31 @@ export async function ensureConversationKey(
   return null;
 }
 
+/** Plaintext envelope shared with the mobile client (text, media, reply snapshot). */
+export type MessageContent = {
+  text: string;
+  mediaType?: string;
+  mediaUrl?: string;
+  audioDuration?: number;
+  audioMimeType?: string;
+  replyTo?: ReplySnapshot;
+};
+
+export type ReplySnapshot = {
+  id: string;
+  senderId: string;
+  text: string;
+  mediaType?: string;
+  mediaUrl?: string;
+};
+
 export function encryptMessage(
-  text: string,
+  content: string | MessageContent,
   conversationKey: Uint8Array
 ): { nonce: string; ciphertext: string } {
   const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
-  const payload = new TextEncoder().encode(JSON.stringify({ text }));
+  const envelope: MessageContent = typeof content === 'string' ? { text: content } : content;
+  const payload = new TextEncoder().encode(JSON.stringify(envelope));
   const ciphertext = nacl.secretbox(payload, nonce, conversationKey);
   return {
     nonce: bytesToBase64(nonce),
@@ -266,7 +285,7 @@ export function encryptMessage(
 export function decryptMessage(
   message: { encrypted?: boolean; nonce?: string; ciphertext?: string; text?: string },
   conversationKey: Uint8Array | null
-): { text: string; failed?: boolean } {
+): { text: string; failed?: boolean; content?: MessageContent } {
   if (!message.encrypted) {
     return { text: message.text || '' };
   }
@@ -278,9 +297,31 @@ export function decryptMessage(
     const ciphertext = base64ToBytes(message.ciphertext);
     const plaintext = nacl.secretbox.open(ciphertext, nonce, conversationKey);
     if (!plaintext) throw new Error('Decryption failed');
-    const content = JSON.parse(new TextDecoder().decode(plaintext));
-    return { text: typeof content.text === 'string' ? content.text : '', failed: false };
+    const content = JSON.parse(new TextDecoder().decode(plaintext)) as MessageContent;
+    return {
+      text: typeof content.text === 'string' ? content.text : '',
+      failed: false,
+      content,
+    };
   } catch {
     return { text: 'ไม่สามารถถอดรหัสข้อความได้', failed: true };
   }
+}
+
+/** Media blob layout matches mobile `encryptMediaBytes`: nonce (24 bytes) followed by secretbox ciphertext. */
+export function encryptMediaBytes(bytes: Uint8Array, conversationKey: Uint8Array): Uint8Array {
+  const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
+  const ciphertext = nacl.secretbox(bytes, nonce, conversationKey);
+  const packed = new Uint8Array(nonce.length + ciphertext.length);
+  packed.set(nonce, 0);
+  packed.set(ciphertext, nonce.length);
+  return packed;
+}
+
+export function decryptMediaBytes(packed: Uint8Array, conversationKey: Uint8Array): Uint8Array {
+  if (packed.length <= nacl.secretbox.nonceLength) throw new Error('ข้อมูลไฟล์สื่อที่เข้ารหัสไม่สมบูรณ์');
+  const nonce = packed.slice(0, nacl.secretbox.nonceLength);
+  const plaintext = nacl.secretbox.open(packed.slice(nacl.secretbox.nonceLength), nonce, conversationKey);
+  if (!plaintext) throw new Error('ไม่สามารถถอดรหัสไฟล์สื่อได้');
+  return plaintext;
 }

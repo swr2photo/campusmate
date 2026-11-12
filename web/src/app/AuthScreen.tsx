@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { GoogleAuthProvider, signInWithPopup, signOut as fbSignOut } from 'firebase/auth';
+import { GoogleAuthProvider, getRedirectResult, signInWithPopup, signInWithRedirect, signOut as fbSignOut, type UserCredential } from 'firebase/auth';
 import {
   Building2,
   Check,
@@ -81,6 +81,9 @@ const PASSWORD_CHIPS = [
 ] as const;
 
 const VERIFY_RESEND_SECONDS = 60;
+const GOOGLE_REDIRECT_INSTITUTION_KEY = 'campusmate.googleRedirectInstitution';
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }: AuthScreenProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -264,15 +267,8 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
     clearFeedback();
   }
 
-  async function handleGoogleSignIn() {
-    if (anyBusy) return;
-    setGoogleBusy(true);
-    clearFeedback();
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const result = await signInWithPopup(auth, provider);
-      const googleEmail = String(result.user?.email || '').trim().toLowerCase();
+  async function completeGoogleSignIn(result: UserCredential, selectedUni: SelectableInstitution) {
+    const googleEmail = String(result.user?.email || '').trim().toLowerCase();
       const idToken = GoogleAuthProvider.credentialFromResult(result)?.idToken;
       await fbSignOut(auth).catch(() => {});
 
@@ -299,9 +295,23 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
       }
 
       await signInWithGoogle(idToken, selectedUni);
+  }
+
+  async function handleGoogleSignIn() {
+    if (anyBusy) return;
+    setGoogleBusy(true);
+    clearFeedback();
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      await completeGoogleSignIn(result, selectedUni);
     } catch (failure: unknown) {
       const code = typeof failure === 'object' && failure && 'code' in failure ? String((failure as { code?: unknown }).code) : '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        sessionStorage.setItem(GOOGLE_REDIRECT_INSTITUTION_KEY, selectedUni.id);
+        await signInWithRedirect(auth, googleProvider);
         return;
       }
       setNotice({ tone: 'error', text: errorMessage(failure) });
@@ -309,6 +319,28 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
       setGoogleBusy(false);
     }
   }
+
+  useEffect(() => {
+    let active = true;
+    getRedirectResult(auth)
+      .then((result) => {
+        const redirectInstitutionId = sessionStorage.getItem(GOOGLE_REDIRECT_INSTITUTION_KEY);
+        sessionStorage.removeItem(GOOGLE_REDIRECT_INSTITUTION_KEY);
+        if (!active || !result) return;
+        setGoogleBusy(true);
+        return completeGoogleSignIn(result, findInstitutionById(redirectInstitutionId || 'psu'));
+      })
+      .catch((failure: unknown) => {
+        if (active) setNotice({ tone: 'error', text: errorMessage(failure) });
+      })
+      .finally(() => {
+        if (active) setGoogleBusy(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function handleForgotPassword() {
     if (anyBusy) return;

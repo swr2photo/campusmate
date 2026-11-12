@@ -2,49 +2,67 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
 :root {
-  --background: #f7f8fb;
-  --foreground: #14213a;
+  --background: #f7f7f8;
+  --foreground: #25272b;
   --card: #ffffff;
-  --card-foreground: #14213a;
+  --card-foreground: #25272b;
   --popover: #ffffff;
-  --popover-foreground: #14213a;
+  --popover-foreground: #25272b;
   --primary: #2869c7;
   --primary-foreground: #ffffff;
-  --secondary: #eaf1fb;
-  --secondary-foreground: #245daf;
-  --muted: #eef1f6;
-  --muted-foreground: #60708a;
-  --accent: #eaf1fb;
-  --accent-foreground: #323a4d;
+  --secondary: #eef2f7;
+  --secondary-foreground: #2259a6;
+  --muted: #f0f1f3;
+  --muted-foreground: #676c74;
+  --accent: #eef2f7;
+  --accent-foreground: #25272b;
   --destructive: #d65454;
   --destructive-foreground: #ffffff;
-  --border: #e7ebf2;
-  --input: #dce3ee;
+  --border: #e4e5e8;
+  --input: #d5d8dd;
   --ring: #2869c7;
-  --radius: 0.9rem;
+  --coral: #f47c6b;
+  --coral-soft: #fff0ed;
+  --green: #18a878;
+  --green-soft: #e8f8f1;
+  --amber: #d8901b;
+  --radius: 1.1rem;
 }
 
 .dark {
-  --background: #14171b;
+  --background: #15120f;
   --foreground: #f7f8fa;
-  --card: #20242a;
+  --card: #26221e;
   --card-foreground: #f7f8fa;
-  --popover: #20242a;
+  --popover: #26221e;
   --popover-foreground: #f7f8fa;
-  --primary: #5b9bf0;
-  --primary-foreground: #0b1220;
-  --secondary: rgba(91, 155, 240, 0.16);
-  --secondary-foreground: #f7f8fa;
-  --muted: #292e35;
+  --primary: #2c68c2;
+  --primary-foreground: #ffffff;
+  --secondary: rgba(112, 178, 255, 0.18);
+  --secondary-foreground: #7cb8ff;
+  --muted: #2c2824;
   --muted-foreground: #b6bdc8;
-  --accent: #292e35;
+  --accent: #34302c;
   --accent-foreground: #f7f8fa;
   --destructive: #ff6b6b;
-  --destructive-foreground: #14171b;
-  --border: #3c4450;
-  --input: #3c4450;
-  --ring: #5b9bf0;
+  --destructive-foreground: #15120f;
+  --border: #393c43;
+  --input: #4a4540;
+  --ring: #2c68c2;
+  --coral: #ff7a6b;
+  --coral-soft: rgba(255, 122, 107, 0.16);
+  --green: #45d1a1;
+  --green-soft: rgba(69, 209, 161, 0.16);
+  --amber: #ffc859;
 }
 
 @theme inline {
@@ -67,11 +85,17 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --color-coral: var(--coral);
+  --color-coral-soft: var(--coral-soft);
+  --color-green: var(--green);
+  --color-green-soft: var(--green-soft);
+  --color-amber: var(--amber);
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 3px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: "Leelawadee UI", "Sarabun", "Segoe UI", "Noto Sans Thai", ui-sans-serif, system-ui, sans-serif;
+  --radius-xl: calc(var(--radius) + 6px);
+  --radius-2xl: calc(var(--radius) + 12px);
+  --font-sans: "Anuphan Variable", "Anuphan", "Noto Sans Thai", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 * {
@@ -109,10 +133,43 @@ html {
   animation: campusmate-float 5s ease-in-out 1.6s infinite;
 }
 
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-subtle {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 30%, transparent) transparent;
+}
+
+.scrollbar-subtle::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-subtle::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+}
+
+.scrollbar-subtle::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 /* Discovery deck: one card size drives the card, the action bar and the stack peek */
 .cm-deck {
   --cm-card-h: clamp(380px, calc(100dvh - 228px), 660px);
   --cm-card-w: min(100%, calc(var(--cm-card-h) * 0.7));
+}
+
+/* The location prompt above the deck takes ~60px; the card gives it back. */
+.cm-deck.cm-deck--banner {
+  --cm-card-h: clamp(360px, calc(100dvh - 292px), 620px);
 }
 
 @media (min-width: 768px) {
@@ -177,6 +234,25 @@ html {
 
 .cm-burst {
   animation: cm-burst 520ms ease-out forwards;
+}
+
+/* First-run profile setup: each step slides in from the side it came from. */
+@keyframes setup-step-in-right {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes setup-step-in-left {
+  from { opacity: 0; transform: translateX(-24px); }
+  to { opacity: 1; transform: none; }
+}
+
+.setup-step-in-right {
+  animation: setup-step-in-right 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.setup-step-in-left {
+  animation: setup-step-in-left 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

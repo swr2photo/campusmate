@@ -82,11 +82,49 @@ type Listener = (user: Principal | null) => void;
 export class ApiError extends Error {
   code: string;
   status: number;
-  constructor(message: string, code: string, status: number) {
+  details?: unknown;
+  constructor(message: string, code: string, status: number, details?: unknown) {
     super(message);
     this.code = code;
     this.status = status;
+    this.details = details;
   }
+}
+
+/** Server refused a feature that needs CampusMate Plus (`PLUS_REQUIRED`). */
+export function isPlusRequired(failure: unknown): failure is ApiError {
+  return (
+    failure instanceof ApiError &&
+    (failure.details as { reason?: unknown } | undefined)?.reason === 'PLUS_REQUIRED'
+  );
+}
+
+type PlusRequestListener = (request: { feature: string }) => void;
+const plusRequestListeners = new Set<PlusRequestListener>();
+const plusChangeListeners = new Set<() => void>();
+
+/** Opens the CampusMate Plus modal from any gated control. */
+export function subscribePlusRequests(listener: PlusRequestListener) {
+  plusRequestListeners.add(listener);
+  return () => {
+    plusRequestListeners.delete(listener);
+  };
+}
+
+export function requestPlus(feature: string) {
+  plusRequestListeners.forEach((listener) => listener({ feature }));
+}
+
+/** Fires after membership is re-verified so gated screens can reload. */
+export function subscribePlusChanges(listener: () => void) {
+  plusChangeListeners.add(listener);
+  return () => {
+    plusChangeListeners.delete(listener);
+  };
+}
+
+export function notifyPlusChanged() {
+  plusChangeListeners.forEach((listener) => listener());
 }
 
 const KEY = 'campusmate_web_session';
@@ -105,10 +143,15 @@ const ORIGIN = backendOrigin(import.meta.env.VITE_RUST_BACKEND_URL || 'https://a
 
 function readTokens(): Tokens | null {
   try {
-    const value = JSON.parse(sessionStorage.getItem(KEY) || 'null') as Tokens | null;
+    const legacy = sessionStorage.getItem(KEY);
+    if (legacy) {
+      if (!localStorage.getItem(KEY)) localStorage.setItem(KEY, legacy);
+      sessionStorage.removeItem(KEY);
+    }
+    const value = JSON.parse(localStorage.getItem(KEY) || 'null') as Tokens | null;
     if (!value?.accessToken || !value.refreshToken || !value.user?.uid) return null;
     if (!isAllowedInstitutionEmail(value.user.email)) {
-      sessionStorage.removeItem(KEY);
+      localStorage.removeItem(KEY);
       return null;
     }
     return value;
@@ -119,8 +162,9 @@ function readTokens(): Tokens | null {
 
 function writeTokens(value: Tokens | null) {
   try {
-    if (value) sessionStorage.setItem(KEY, JSON.stringify(value));
-    else sessionStorage.removeItem(KEY);
+    if (value) localStorage.setItem(KEY, JSON.stringify(value));
+    else localStorage.removeItem(KEY);
+    sessionStorage.removeItem(KEY);
   } catch {
     /* Storage can be unavailable in private browsing. */
   }
@@ -158,7 +202,7 @@ async function call<T>(path: string, options: { body?: unknown; token?: string; 
     throw new ApiError('การตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง', 'internal', response.status);
   }
   if (!response.ok) {
-    throw new ApiError(value?.error?.message || 'บริการไม่พร้อมใช้งาน', value?.error?.code || 'internal', response.status);
+    throw new ApiError(value?.error?.message || 'บริการไม่พร้อมใช้งาน', value?.error?.code || 'internal', response.status, value?.error?.details);
   }
   return value as T;
 }
@@ -263,6 +307,12 @@ export async function streamAuth(path: string): Promise<{ url: string; token: st
   return { url: `${ORIGIN}${path}`, token: await accessToken() };
 }
 
+/** Origin and token for the photo-verification client (`/v1/identity/*`). */
+export const BACKEND_ORIGIN = ORIGIN;
+export function identityAccessToken(): Promise<string> {
+  return accessToken();
+}
+
 export function isStreamUnauthorized(failure: unknown): boolean {
   return failure instanceof ApiError && failure.status === 401;
 }
@@ -314,9 +364,15 @@ export async function rpc<T>(name: string, data: Record<string, unknown> = {}): 
   try {
     return await send(await accessToken());
   } catch (failure) {
-    if (!(failure instanceof ApiError) || failure.status !== 401 || !tokens) throw failure;
-    await refreshSession();
-    return send(await accessToken());
+    if (failure instanceof ApiError && failure.status === 401 && tokens) {
+      await refreshSession();
+      return send(await accessToken()).catch((retryFailure) => {
+        if (isPlusRequired(retryFailure)) requestPlus(String((retryFailure.details as { feature?: unknown }).feature ?? name));
+        throw retryFailure;
+      });
+    }
+    if (isPlusRequired(failure)) requestPlus(String((failure.details as { feature?: unknown }).feature ?? name));
+    throw failure;
   }
 }
 
@@ -340,7 +396,7 @@ export async function listBlockedProfiles() {
   return result.profiles ?? [];
 }
 export async function unblockUser(targetUserId: string) {
-  return rpc<{ blocked: boolean }>('unblockUser', { targetUserId });
+  return rpc<{ blocked: boolean; chatRestored?: boolean }>('unblockUser', { targetUserId });
 }
 export async function reloadSession() {
   if (tokens) await refreshSession();

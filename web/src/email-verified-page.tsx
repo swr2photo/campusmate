@@ -1,6 +1,7 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import { useEffect, useMemo, useState } from 'react';
 import { applyActionCode, checkActionCode } from 'firebase/auth';
-import { CircleAlert, Loader2, MailCheck, ShieldCheck } from 'lucide-react';
+import { CircleAlert, MailCheck, ShieldCheck } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -149,7 +150,7 @@ export function EmailVerifiedPage() {
         <CardHeader>
           <div className="flex items-center gap-2 text-muted-foreground">
             {status === 'loading' ? (
-              <Loader2 className="size-4 animate-spin" />
+              <Skeleton className="size-4 rounded-full" />
             ) : isRecover ? (
               <ShieldCheck className="size-4" />
             ) : (
@@ -162,10 +163,7 @@ export function EmailVerifiedPage() {
         </CardHeader>
         <CardContent className="grid gap-5">
           {status === 'loading' ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              กำลังตรวจสอบลิงก์...
-            </div>
+            <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังตรวจสอบลิงก์…</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
           ) : status === 'invalid' ? (
             <Alert variant="destructive">
               <CircleAlert />

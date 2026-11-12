@@ -3,9 +3,10 @@ import NativeCard from './NativeCard';
 import Text, { AppTextInput as TextInput } from './AppText';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Modal, ScrollView, StyleSheet, Switch, useWindowDimensions, View } from 'react-native';
-import { BottomSheet, RNHostView } from '@expo/ui';
+import { BottomSheet, Host, RNHostView } from '@expo/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import FeatureIcon from './FeatureIcon';
+import Constants from 'expo-constants';
 import FaceGestureStage from './FaceGestureStage';
 import { getPhotoVerification } from '../services/photoVerificationService';
 import { resendEmailVerification } from '../services/authService';
@@ -18,9 +19,9 @@ import { useTheme } from '../theme';
 import AnalyticsManager from '../services/analyticsManager';
 
 // Liveness check backed by the Rust server: the server alone decides, this
-// screen only collects consent, runs the Face ID-style gestures and the
-// native AWS camera, and shows the saved decision. It never shows scores and
-// never sets a badge itself.
+// screen only collects consent, runs the native AWS camera (plus the
+// Face ID-style gestures if an older server still asks for them), and shows
+// the saved decision. It never shows scores and never sets a badge itself.
 
 const STAGES = {
   creating: ['กำลังเตรียมกล้องให้นะ', 'ใช้เวลาแค่ไม่กี่วินาที'],
@@ -29,8 +30,10 @@ const STAGES = {
   checking: ['กำลังตรวจสอบให้อยู่นะ', 'ปกติใช้เวลาไม่เกินครึ่งนาที อย่าเพิ่งปิดหน้านี้'],
 };
 
+// The AWS camera opens straight into the check (its own start screen is
+// skipped), so these tiles carry the instructions it would have shown.
 const STEPS = [
-  ['hand.wave.fill', 'ทำท่าตามมาสคอต', 'ภาพท่าทางไม่ถูกเก็บไว้'],
+  ['sun.max.fill', 'จัดหน้าให้อยู่ในกรอบ', 'อยู่ในที่สว่าง มองตรงที่กล้อง'],
   ['camera.viewfinder', 'ตรวจว่าเป็นคนจริง', 'ด้วย Amazon Rekognition'],
   ['person.crop.square.fill', 'เทียบกับรูปหลัก', 'แอปไม่เห็นคะแนนใด ๆ'],
   ['trash.fill', 'ลบภาพเมื่อได้ผล', 'หรือภายใน 14 วัน'],
@@ -193,7 +196,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
       signal: controller.signal,
       performGestures: (options) => performGestures(options, current),
       // Metro / Expo Go testing: gestures work, the AWS step needs a native build.
-      previewWithoutLiveness: __DEV__,
+      previewWithoutLiveness: __DEV__ || Constants.appOwnership === 'expo' || Constants.executionEnvironment === 'storeClient',
       onStage: (value) => { if (generation.current === current) setStage(value); },
     });
     if (generation.current !== current) return;
@@ -283,7 +286,8 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
   const outcome = result?.status;
   const verified = outcome === 'VERIFIED';
   const review = outcome === 'REVIEW_REQUIRED';
-  const failed = step === 'result' && !verified && !review;
+  const bypassed = outcome === 'NOT_REQUIRED';
+  const failed = step === 'result' && !verified && !review && !bypassed;
   const notStarted = failed && NOT_STARTED.has(result?.reason);
   const emailGate = failed && EMAIL_GATES.includes(result?.reason);
   const rateLimited = failed && ['RATE_LIMITED', 'resource-exhausted'].includes(result?.reason);
@@ -291,13 +295,13 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
   const stageCopy = STAGES[stage] || STAGES.creating;
   const title = step === 'alternative' ? 'ขอวิธียืนยันอื่น'
     : step === 'running' ? stageCopy[0]
-      : step === 'result' ? (verified ? 'ยืนยันใบหน้าสำเร็จแล้ว!' : review ? 'ส่งให้เจ้าหน้าที่ช่วยดูแล้ว'
+      : step === 'result' ? (verified ? 'ยืนยันใบหน้าสำเร็จแล้ว!' : bypassed ? 'ไม่ต้องยืนยันใบหน้า' : review ? 'ส่งให้เจ้าหน้าที่ช่วยดูแล้ว'
         : emailGate ? 'ยืนยันอีเมลก่อนนะ' : rateLimited ? 'พักการสแกนสักครู่' : previousRunning ? 'รอบก่อนยังไม่สิ้นสุด'
           : result?.reason === 'DEVICE_MEMORY_LOW' ? 'การสแกนหยุดชั่วคราว'
             : notStarted ? 'ยังเริ่มตรวจใบหน้าไม่ได้' : 'ยังไม่ผ่าน ไม่เป็นไรนะ')
         : 'ยืนยันว่าเป็นคุณจริง';
   const description = step === 'running' ? stageCopy[1]
-    : step === 'result' ? (verified ? result?.message : messageFor(result?.reason || outcome))
+    : step === 'result' ? (verified || bypassed ? result?.message : messageFor(result?.reason || outcome))
       : step === 'alternative' ? 'สำหรับคนที่ใช้การตรวจด้วยกล้องไม่ได้ เจ้าหน้าที่จะช่วยหาวิธีที่เหมาะกับคุณ'
         : 'ใช้เวลาไม่ถึง 1 นาที แล้วเพื่อน ๆ จะเห็นเครื่องหมายยืนยันบนรูปของคุณ';
   const graceDate = formatDate(status?.legacyGraceUntil);
@@ -308,7 +312,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
   const heroArt = Math.round(Math.min(illustration.hero, Math.max(96, height * 0.17)));
   const bigArt = Math.round(Math.min(illustration.hero + 20, Math.max(120, height * 0.26)));
   const art = step === 'running' ? <CheckingScene size={bigArt} />
-    : step === 'result' ? <ResultScene kind={verified ? 'success' : review ? 'review' : 'oops'} size={bigArt} />
+    : step === 'result' ? <ResultScene kind={verified || bypassed ? 'success' : review ? 'review' : 'oops'} size={bigArt} />
       : step === 'alternative' ? <Mascot size={illustration.compact * 0.7} mood="calm" />
         : <FaceScanScene size={heroArt} />;
   const goAlternative = () => { setNotice(''); setStep('alternative'); };
@@ -395,7 +399,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
                 <View style={styles.body}>
                   <Text style={[styles.stepTitle, { color: ink }]}>ตรวจแบบไม่มีแสงกะพริบ</Text>
                   <Text style={[styles.stepCaption, { color: muted }]}>
-                    {noFlash ? 'เจ้าหน้าที่จะช่วยดูผลก่อนให้เครื่องหมาย' : 'การตรวจปกติมีแสงสีกะพริบ เปิดไว้หากคุณไวต่อแสง'}
+                    {noFlash ? 'เจ้าหน้าที่จะช่วยดูผลก่อนให้เครื่องหมาย' : 'การตรวจปกติมีแสงสีกะพริบบนหน้าจอ ระวังหากคุณไวต่อแสงหรือเป็นโรคลมชัก เปิดสวิตช์นี้เพื่อตรวจแบบไม่มีแสงกะพริบ'}
                   </Text>
                 </View>
                 <Switch
@@ -538,19 +542,21 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
             </View>
           ) : null}
         </ScrollView>
-        <BottomSheet isPresented={termsVisible} onDismiss={() => setTermsVisible(false)} snapPoints={['full']} containerColor={canvas} contentPadding={0}>
-          <RNHostView style={{ height: Math.max(240, height * 0.78) }}>
-            <View style={[styles.terms, { backgroundColor: canvas }]}>
-              <Text accessibilityRole="header" style={[styles.sectionTitle, { color: ink }]}>รายละเอียดข้อตกลงการยืนยันรูป</Text>
-              <ScrollView contentContainerStyle={{ gap: 16, paddingBottom: 24 }}>
-                <Text style={[styles.copy, { color: ink }]}>คุณยินยอมให้ใช้ภาพใบหน้าและวิดีโอจากกล้องเพื่อเทียบกับรูปโปรไฟล์หลักและตรวจว่าเป็นคนจริง โดยส่งไปยัง Amazon Rekognition เพื่อประมวลผล</Text>
-                <Text style={[styles.copy, { color: ink }]}>ภาพท่าทางไม่ถูกเก็บไว้ ภาพจากการตรวจคนจริงถูกลบเมื่อได้ผล หรือเก็บไว้ไม่เกิน 14 วันหากต้องให้เจ้าหน้าที่ทบทวน คุณขอลบข้อมูลการยืนยันได้</Text>
-                <Text style={[styles.copy, { color: ink }]}>เครื่องหมายนี้ยืนยันรูปโปรไฟล์เท่านั้น ไม่ใช่การยืนยันตัวตนตามกฎหมายหรือสถานะนักศึกษา การยืนยันไม่บังคับ คุณเลือกไว้ภายหลังหรือขอวิธีอื่นได้</Text>
-              </ScrollView>
-              <NativeButton label="ปิดรายละเอียด" onPress={() => setTermsVisible(false)} color={colors.primary} foregroundColor="#FFFFFF" variant="borderedProminent" style={styles.primary} />
-            </View>
-          </RNHostView>
-        </BottomSheet>
+        <Host colorScheme={colors.scheme} style={styles.sheetHost}>
+          <BottomSheet isPresented={termsVisible} onDismiss={() => setTermsVisible(false)} snapPoints={['full']} containerColor={canvas} contentPadding={0}>
+            <RNHostView style={{ height: Math.max(240, height * 0.78) }}>
+              <View style={[styles.terms, { backgroundColor: canvas }]}>
+                <Text accessibilityRole="header" style={[styles.sectionTitle, { color: ink }]}>รายละเอียดข้อตกลงการยืนยันรูป</Text>
+                <ScrollView contentContainerStyle={{ gap: 16, paddingBottom: 24 }}>
+                  <Text style={[styles.copy, { color: ink }]}>คุณยินยอมให้ใช้ภาพใบหน้าและวิดีโอจากกล้องเพื่อเทียบกับรูปโปรไฟล์หลักและตรวจว่าเป็นคนจริง โดยส่งไปยัง Amazon Rekognition เพื่อประมวลผล</Text>
+                  <Text style={[styles.copy, { color: ink }]}>ภาพท่าทางไม่ถูกเก็บไว้ ภาพจากการตรวจคนจริงถูกลบเมื่อได้ผล หรือเก็บไว้ไม่เกิน 14 วันหากต้องให้เจ้าหน้าที่ทบทวน คุณขอลบข้อมูลการยืนยันได้</Text>
+                  <Text style={[styles.copy, { color: ink }]}>เครื่องหมายนี้ยืนยันรูปโปรไฟล์เท่านั้น ไม่ใช่การยืนยันตัวตนตามกฎหมายหรือสถานะนักศึกษา การยืนยันไม่บังคับ คุณเลือกไว้ภายหลังหรือขอวิธีอื่นได้</Text>
+                </ScrollView>
+                <NativeButton label="ปิดรายละเอียด" onPress={() => setTermsVisible(false)} color={colors.primary} foregroundColor="#FFFFFF" variant="borderedProminent" style={styles.primary} />
+              </View>
+            </RNHostView>
+          </BottomSheet>
+        </Host>
       </SafeAreaView>
       )}
     </Modal>
@@ -558,6 +564,7 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
 }
 
 const styles = StyleSheet.create({
+  sheetHost: { position: 'absolute' },
   page: { flex: 1 },
   screen: { flexGrow: 1, width: '100%', maxWidth: 520, alignSelf: 'center', paddingBottom: 12, gap: 14 },
   topBar: { flexDirection: 'row', justifyContent: 'flex-end', paddingTop: 4 },

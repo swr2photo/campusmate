@@ -1,59 +1,100 @@
-import { Pressable } from './NativePressable';
-import NativeCard from './NativeCard';
 import React, { useMemo, useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Text from './AppText';
 import CachedImage from './CachedImage';
 import FeatureIcon from './FeatureIcon';
 import TrackPreviewButton from './TrackPreviewButton';
 import { useTheme } from '../theme';
-import { useToast } from '../context/ToastContext';
 import { getUniqueProfileTracks } from '../utils/discoveryPresentation';
 
-export default function ProfileMusicList({ tracks, myTracks = [] }) {
+export default function ProfileMusicList({ tracks, myTracks = [], isAdminProfile = false, themePalette }) {
   const { colors } = useTheme();
+  const accent = isAdminProfile ? colors.danger : colors.ink;
   const unique = useMemo(() => getUniqueProfileTracks(tracks), [tracks]);
   const shared = new Set(myTracks.map(track => track?.id).filter(Boolean));
   if (!unique.length) return null;
-  return <NativeCard style={styles.list}>
-    <Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 17, fontWeight: '700' }}>เพลงโปรด</Text>
-    {unique.map(track => <MusicRow key={track.id} track={track} shared={shared.has(track.id)} />)}
-  </NativeCard>;
+  return <View style={styles.list}>
+    {unique.map(track => (
+      <MusicRow
+        key={track.id}
+        accent={accent}
+        isAdminProfile={isAdminProfile}
+        themePalette={themePalette}
+        track={track}
+        shared={shared.has(track.id)}
+      />
+    ))}
+  </View>;
 }
 
-function MusicRow({ track, shared }) {
+function MusicRow({ track, shared, accent, isAdminProfile, themePalette }) {
   const { colors } = useTheme();
-  const { showToast } = useToast();
   const [playback, setPlayback] = useState({ active: false, loading: false, error: '' });
-  const status = playback.error || (playback.loading ? 'กำลังเตรียมเสียง · แตะปุ่มเพื่อยกเลิก' : playback.active ? 'กำลังเล่นตัวอย่าง · แตะเพื่อหยุด' : 'ฟังตัวอย่างเพลง');
-  const start = Number(track.previewStartMs) || 0;
-  const end = Number(track.previewEndMs);
-  const time = ms => `${Math.floor(ms / 60000).toString().padStart(2, '0')}:${Math.floor(ms / 1000 % 60).toString().padStart(2, '0')}`;
-  const open = async () => {
-    try { await Linking.openURL(track.externalUrl); }
-    catch { showToast('เปิด Spotify ไม่สำเร็จ กรุณาลองอีกครั้ง', 'info'); }
-  };
-  return <View style={[styles.row, { backgroundColor: colors.surfaceRaised, borderColor: colors.line }]}>
+  return <View style={[styles.row, { backgroundColor: colors.card, borderColor: themePalette?.cardBorder || colors.line }]}>
+    {themePalette?.cardBg ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: themePalette.cardBg }]} /> : null}
+    {track.albumArt ? (
+      <CachedImage
+        pointerEvents="none"
+        source={{ uri: track.albumArt }}
+        contentFit="cover"
+        blurRadius={28}
+        style={styles.rowBackground}
+      />
+    ) : null}
     <View style={styles.top}>
-      {track.albumArt ? <CachedImage source={{ uri: track.albumArt }} contentFit="cover" style={styles.art} /> : <FeatureIcon name="music.note" color={colors.accentText} size={32} />}
-      <View style={styles.meta}>
-        <Text style={{ color: colors.ink, fontSize: 16, fontWeight: '700' }}>{track.name}</Text>
-        <Text style={{ color: colors.inkMuted, fontSize: 13 }}>{track.artists || 'ไม่ระบุศิลปิน'}</Text>
-        {shared ? <Text style={{ color: colors.accentText, fontSize: 13, fontWeight: '700' }}>ชอบเหมือนกัน</Text> : null}
-        {Number.isFinite(end) && end > start ? <Text style={{ color: colors.inkMuted, fontSize: 12 }}>ท่อนที่เลือก {time(start)}–{time(end)}</Text> : null}
+      <View style={styles.artBox}>
+        {track.albumArt ? (
+          <CachedImage source={{ uri: track.albumArt }} contentFit="cover" style={styles.art} />
+        ) : (
+          <View style={styles.artPlaceholder}>
+            <FeatureIcon name="music.note" color={accent} size={22} />
+          </View>
+        )}
       </View>
-      <TrackPreviewButton track={track} size={48} backgroundColor={colors.primary} color={colors.onPrimary} onStatusChange={setPlayback} />
+      <View style={styles.detailBox}>
+        <View style={styles.meta}>
+          <Text numberOfLines={1} style={{ color: colors.ink, fontSize: 16, fontWeight: '700' }}>{track.name}</Text>
+          <Text numberOfLines={1} style={{ color: colors.inkMuted, fontSize: 13 }}>{track.artists || 'ไม่ระบุศิลปิน'}</Text>
+          {shared ? <Text numberOfLines={1} style={{ color: accent, fontSize: 13, fontWeight: '700' }}>ชอบเหมือนกัน</Text> : null}
+        </View>
+      </View>
+      <View style={styles.actionBox}>
+        <TrackPreviewButton
+          track={track}
+          size={36}
+          backgroundColor={isAdminProfile ? colors.danger : colors.primary}
+          color={colors.onPrimary}
+          onStatusChange={setPlayback}
+        />
+      </View>
     </View>
-    <Text accessibilityLiveRegion="polite" style={{ color: playback.error ? colors.danger : colors.inkMuted, fontSize: 13 }}>{status}</Text>
-    {track.externalUrl ? <Pressable accessibilityRole="link" accessibilityLabel={`เปิดใน Spotify ${track.name}`} onPress={open} style={({ pressed }) => [styles.external, { opacity: pressed ? 0.65 : 1 }]}><FeatureIcon name="arrow.up.right.square" color={colors.accentText} size={16} /><Text style={{ color: colors.accentText, fontSize: 14, fontWeight: '600' }}>เปิดใน Spotify</Text></Pressable> : null}
+    {playback.error ? (
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.danger, fontSize: 13 }}>{playback.error}</Text>
+    ) : null}
   </View>;
 }
 
 const styles = StyleSheet.create({
   list: { width: '100%', gap: 12 },
-  row: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8 },
-  top: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  row: {
+    borderWidth: 1,
+    borderRadius: 18,
+    elevation: 2,
+    overflow: 'hidden',
+    padding: 10,
+    gap: 6,
+    position: 'relative',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+  },
+  rowBackground: { ...StyleSheet.absoluteFillObject, opacity: 0.25 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  artBox: {},
   meta: { flex: 1, minWidth: 0, gap: 3 },
-  art: { width: 44, height: 44, borderRadius: 9 },
-  external: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 48, alignSelf: 'flex-start' },
+  detailBox: { flex: 1, minWidth: 0, paddingHorizontal: 2, paddingVertical: 2 },
+  actionBox: { alignItems: 'center', justifyContent: 'center', minHeight: 36, minWidth: 36 },
+  art: { height: 52, width: 52, borderRadius: 7 },
+  artPlaceholder: { alignItems: 'center', backgroundColor: 'rgba(127,127,127,0.12)', borderRadius: 7, height: 52, justifyContent: 'center', width: 52 },
 });

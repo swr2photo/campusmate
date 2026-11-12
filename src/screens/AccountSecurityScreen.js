@@ -16,10 +16,23 @@ import {
   verifyUserPassword,
 } from '../services/accountSecurityService';
 import * as Clipboard from 'expo-clipboard';
-import { getMfaStatus, enrollMfa, disableMfa, regenerateRecoveryCodes } from '../services/mfaService';
+import {
+  addPasskey,
+  confirmTotp,
+  disableMfa,
+  disableTotp,
+  enrollMfa,
+  getMfaStatus,
+  regenerateRecoveryCodes,
+  removePasskey,
+  renamePasskey,
+  setupTotp,
+} from '../services/mfaService';
 import { getStudentIdFromEmail } from '../utils/studentId';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from '../components/LiquidGlassSurface';
 import AnalyticsManager from '../services/analyticsManager';
+import { SkeletonBox } from '../components/LikesSkeleton';
+import QrCodeBox from '../components/QrCodeBox';
 
 export default function AccountSecurityScreen() {
   const { colors } = useTheme();
@@ -46,17 +59,24 @@ export default function AccountSecurityScreen() {
     });
   }, []);
 
-  // 2FA Passkey (Face ID / Fingerprint) State
+  // 2FA Passkey (Face ID / Fingerprint) & Authenticator App State
   const [mfaStatus, setMfaStatus] = useState({ enabled: false, available: false, unknown: true });
   const [mfaError, setMfaError] = useState('');
   const [mfaLoading, setMfaLoading] = useState(true);
   const [mfaBusy, setMfaBusy] = useState(false);
   const [enrollModalVisible, setEnrollModalVisible] = useState(false);
   const [enrollPassword, setEnrollPassword] = useState('');
+  const [enrollLabel, setEnrollLabel] = useState('');
   const [showEnrollPassword, setShowEnrollPassword] = useState(false);
   const [enrollError, setEnrollError] = useState('');
-  // The password modal confirms either enrolment or a new set of recovery codes.
+  // Purpose: 'enroll' | 'add_passkey' | 'add_passkey_hybrid' | 'remove_passkey' | 'codes' | 'totp_setup' | 'totp_disable'
   const [passwordPurpose, setPasswordPurpose] = useState('enroll');
+  const [pendingCredTarget, setPendingCredTarget] = useState(null);
+  const [totpSetup, setTotpSetup] = useState(null);
+  const [totpConfirmCode, setTotpConfirmCode] = useState('');
+  const [totpConfirmError, setTotpConfirmError] = useState('');
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameLabel, setRenameLabel] = useState('');
   const [recoveryModalVisible, setRecoveryModalVisible] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState([]);
 
@@ -98,7 +118,10 @@ export default function AccountSecurityScreen() {
   useEffect(() => {
     mfaVersion.current++; mfaBusyRef.current = false;
     setMfaBusy(false); setMfaError(''); setMfaStatus({ enabled: false, available: false, unknown: true });
-    setEnrollModalVisible(false); setEnrollPassword(''); setRecoveryModalVisible(false); setRecoveryCodes([]);
+    setEnrollModalVisible(false); setEnrollPassword(''); setEnrollLabel(''); setPendingCredTarget(null);
+    setTotpSetup(null); setTotpConfirmCode(''); setTotpConfirmError('');
+    setRenameTarget(null); setRenameLabel('');
+    setRecoveryModalVisible(false); setRecoveryCodes([]);
     void refreshMfaStatus();
     const subscription = AppState.addEventListener('change', value => {
       if (value === 'active' && !mfaBusyRef.current) void refreshMfaStatus();
@@ -106,49 +129,21 @@ export default function AccountSecurityScreen() {
     return () => { mfaVersion.current++; subscription.remove(); };
   }, [refreshMfaStatus]);
 
-  const handleOpenEnrollModal = () => {
-    setPasswordPurpose('enroll');
+  const openPasswordActionModal = (purpose, target = null) => {
+    setPasswordPurpose(purpose);
+    setPendingCredTarget(target);
     setEnrollPassword('');
+    setEnrollLabel('');
     setShowEnrollPassword(false);
     setEnrollError('');
     setEnrollModalVisible(true);
   };
 
-  const handleOpenCodesModal = () => {
-    setPasswordPurpose('codes');
-    setEnrollPassword('');
-    setShowEnrollPassword(false);
-    setEnrollError('');
-    setEnrollModalVisible(true);
-  };
+  const handleOpenEnrollModal = () => openPasswordActionModal('enroll');
+  const handleOpenAddPasskeyModal = (hybrid = false) => openPasswordActionModal(hybrid ? 'add_passkey_hybrid' : 'add_passkey');
+  const handleOpenCodesModal = () => openPasswordActionModal('codes');
 
-  const handleConfirmCodes = async () => {
-    if (mfaBusyRef.current) return;
-    mfaBusyRef.current = true;
-    mfaStatusRequest.current++; setMfaLoading(false);
-    const version = mfaVersion.current;
-    setMfaBusy(true);
-    setEnrollError('');
-    try {
-      const codes = await regenerateRecoveryCodes({ password: enrollPassword });
-      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
-      setEnrollPassword('');
-      setEnrollModalVisible(false);
-      setRecoveryCodes(codes);
-      setRecoveryModalVisible(true);
-      showToast?.('สร้างรหัสสำรองชุดใหม่แล้ว รหัสชุดเดิมใช้ไม่ได้อีก', 'success');
-    } catch (err) {
-      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
-      const msg = err?.message || 'สร้างรหัสสำรองชุดใหม่ไม่สำเร็จ กรุณาลองใหม่';
-      setEnrollError(msg);
-      showToast?.(msg, 'error');
-    } finally {
-      if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
-      await refreshMfaStatus({ preserveError: true });
-    }
-  };
-
-  const handleConfirmEnroll = async () => {
+  const handleConfirmPasswordAction = async () => {
     if (mfaBusyRef.current) return;
     mfaBusyRef.current = true;
     mfaStatusRequest.current++; setMfaLoading(false);
@@ -156,29 +151,131 @@ export default function AccountSecurityScreen() {
     setMfaBusy(true);
     setEnrollError('');
     const suppliedPassword = enrollPassword;
+    const suppliedLabel = enrollLabel.trim();
+    const purpose = passwordPurpose;
+    const targetCred = pendingCredTarget;
     try {
-      const res = await enrollMfa({ password: suppliedPassword });
-      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
-      setEnrollPassword('');
-      setEnrollModalVisible(false);
-      setMfaStatus({ enabled: true, available: true, credentialCount: 1 });
-      if (res?.recoveryCodes && res.recoveryCodes.length > 0) {
-        setRecoveryCodes(res.recoveryCodes);
+      if (purpose === 'codes') {
+        const codes = await regenerateRecoveryCodes({ password: suppliedPassword });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setEnrollModalVisible(false);
+        setRecoveryCodes(codes);
         setRecoveryModalVisible(true);
+        showToast?.('สร้างรหัสสำรองชุดใหม่แล้ว รหัสชุดเดิมใช้ไม่ได้อีก', 'success');
+      } else if (purpose === 'enroll') {
+        const res = await enrollMfa({ password: suppliedPassword, label: suppliedLabel });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setEnrollLabel('');
+        setEnrollModalVisible(false);
+        setMfaStatus({ enabled: true, available: true, credentialCount: 1, usableCredentialCount: 1 });
+        if (res?.recoveryCodes && res.recoveryCodes.length > 0) {
+          setRecoveryCodes(res.recoveryCodes);
+          setRecoveryModalVisible(true);
+        }
+        showToast?.('เปิดการยืนยันสองชั้นด้วย Face ID / ลายนิ้วมือ สำเร็จแล้ว', 'success');
+      } else if (purpose === 'add_passkey' || purpose === 'add_passkey_hybrid') {
+        await addPasskey({
+          password: suppliedPassword,
+          label: suppliedLabel,
+          mode: purpose === 'add_passkey_hybrid' ? 'hybrid' : undefined,
+        });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setEnrollLabel('');
+        setEnrollModalVisible(false);
+        showToast?.('เพิ่ม Passkey ใหม่เรียบร้อยแล้ว', 'success');
+      } else if (purpose === 'remove_passkey' && targetCred?.id) {
+        await removePasskey(targetCred.id, { password: suppliedPassword });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setPendingCredTarget(null);
+        setEnrollModalVisible(false);
+        showToast?.('ลบ Passkey แล้ว', 'info');
+      } else if (purpose === 'totp_setup') {
+        const setup = await setupTotp({ password: suppliedPassword });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setEnrollModalVisible(false);
+        setTotpConfirmCode('');
+        setTotpConfirmError('');
+        setTotpSetup(setup);
+      } else if (purpose === 'totp_disable') {
+        await disableTotp({ password: suppliedPassword });
+        if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+        setEnrollPassword('');
+        setEnrollModalVisible(false);
+        showToast?.('ปิดการใช้แอป Authenticator แล้ว', 'info');
       }
-      showToast?.('เปิดการยืนยันสองชั้นด้วย Face ID / ลายนิ้วมือ สำเร็จแล้ว', 'success');
+      if (purpose !== 'totp_setup') {
+        await refreshMfaStatus({ preserveError: true });
+      }
     } catch (err) {
       if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
       if (err?.code === 'auth/cancelled') {
         setEnrollModalVisible(false);
         showToast?.('ยกเลิกการลงทะเบียนชีวมิติแล้ว', 'info');
       } else {
-        const msg = err?.message || 'เปิดการยืนยันสองชั้นไม่สำเร็จ กรุณาลองใหม่';
+        const msg = err?.message || 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่';
         setEnrollError(msg);
-        setMfaError(msg);
+        if (purpose === 'enroll' || purpose === 'add_passkey' || purpose === 'add_passkey_hybrid') {
+          setMfaError(msg);
+        }
         showToast?.(msg, 'error');
       }
       await refreshMfaStatus({ preserveError: true });
+    } finally {
+      if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
+    }
+  };
+
+  const handleConfirmTotpSetup = async () => {
+    const clean = totpConfirmCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      setTotpConfirmError('กรุณากรอกรหัส 6 หลักให้ครบ');
+      return;
+    }
+    if (mfaBusyRef.current) return;
+    mfaBusyRef.current = true;
+    const version = mfaVersion.current;
+    setMfaBusy(true);
+    setTotpConfirmError('');
+    try {
+      const res = await confirmTotp(clean);
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      setTotpSetup(null);
+      setTotpConfirmCode('');
+      if (Array.isArray(res?.recoveryCodes) && res.recoveryCodes.length > 0) {
+        setRecoveryCodes(res.recoveryCodes);
+        setRecoveryModalVisible(true);
+      }
+      showToast?.('เปิดใช้แอป Authenticator เรียบร้อยแล้ว', 'success');
+      await refreshMfaStatus({ preserveError: true });
+    } catch (err) {
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      setTotpConfirmError(err?.message || 'รหัส 6 หลักไม่ถูกต้อง กรุณาลองใหม่');
+    } finally {
+      if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
+    }
+  };
+
+  const handleConfirmRename = async () => {
+    const clean = renameLabel.trim();
+    if (!renameTarget?.id || !clean || mfaBusyRef.current) return;
+    mfaBusyRef.current = true;
+    const version = mfaVersion.current;
+    setMfaBusy(true);
+    try {
+      await renamePasskey(renameTarget.id, clean);
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      setRenameTarget(null);
+      setRenameLabel('');
+      showToast?.('เปลี่ยนชื่ออุปกรณ์ Passkey แล้ว', 'success');
+      await refreshMfaStatus({ preserveError: true });
+    } catch (err) {
+      if (mfaVersion.current !== version || mfaScope.current !== mfaOwner) return;
+      showToast?.(err?.message || 'เปลี่ยนชื่อไม่สำเร็จ', 'error');
     } finally {
       if (mfaVersion.current === version) { mfaBusyRef.current = false; setMfaBusy(false); }
     }
@@ -354,138 +451,334 @@ export default function AccountSecurityScreen() {
             <Text style={[styles.value, { color: colors.inkMuted }]}>••••••••</Text>
           </View>
 
-          <View style={[styles.mfaContainer, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
-            <View style={styles.row}>
-              <View style={styles.iconWrap}>
-                <FeatureIcon
-                  color={mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.primary}
-                  name={mfaStatus.enabled ? 'checkmark.shield.fill' : 'shield.lefthalf.filled'}
-                  size={20}
-                />
-              </View>
-              <View style={styles.rowCopy}>
-                <Text style={[styles.label, { color: colors.ink }]}>การยืนยัน 2 ขั้นตอน (2FA)</Text>
-                <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
-                  {mfaStatus.enabled
-                    ? 'ใช้ Face ID / ลายนิ้วมือ ตรวจสอบก่อนเข้าสู่ระบบ'
-                    : 'ใช้ Face ID / ลายนิ้วมือ (Passkey) เพิ่มความปลอดภัย'}
-                </Text>
-              </View>
-              {mfaLoading ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <View
-                  style={[
-                    styles.badgePill,
-                    {
-                      backgroundColor: mfaStatus.enabled
-                        ? (colors.greenSoft || 'rgba(47, 158, 68, 0.15)')
-                        : colors.surfaceRaised,
-                    },
-                  ]}
-                >
+          {(() => {
+            const mfaCredentials = Array.isArray(mfaStatus.credentials) ? mfaStatus.credentials : [];
+            const usablePasskeys = Number.isFinite(mfaStatus.usableCredentialCount)
+              ? mfaStatus.usableCredentialCount
+              : mfaCredentials.filter((cred) => cred?.currentRp !== false).length;
+            const totpEnabled = Boolean(mfaStatus.totpEnabled);
+
+            return (
+              <View style={[styles.mfaContainer, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
+                <View style={styles.row}>
+                  <View style={styles.iconWrap}>
+                    <FeatureIcon
+                      color={mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.primary}
+                      name={mfaStatus.enabled ? 'checkmark.shield.fill' : 'shield.lefthalf.filled'}
+                      size={20}
+                    />
+                  </View>
+                  <View style={styles.rowCopy}>
+                    <Text style={[styles.label, { color: colors.ink }]}>การยืนยัน 2 ขั้นตอน (2FA)</Text>
+                    <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
+                      {mfaStatus.enabled
+                        ? 'รองรับ Passkey หลายอุปกรณ์ แอป Authenticator และอนุมัติผ่านแอป CampusMate'
+                        : 'ใช้ Passkey (Face ID / ลายนิ้วมือ) หรือแอป Authenticator เพิ่มความปลอดภัย'}
+                    </Text>
+                  </View>
+                  {mfaLoading ? (
+                    <SkeletonBox width={72} height={24} borderRadius={12} />
+                  ) : (
+                    <View
+                      style={[
+                        styles.badgePill,
+                        {
+                          backgroundColor: mfaStatus.enabled
+                            ? (colors.greenSoft || 'rgba(47, 158, 68, 0.15)')
+                            : colors.surfaceRaised,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.badgePillText,
+                          { color: mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.inkMuted },
+                        ]}
+                      >
+                        {mfaStatus.unknown ? 'ตรวจสอบไม่ได้' : mfaStatus.enabled ? 'เปิดใช้งานแล้ว' : 'ปิดอยู่'}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {mfaStatus.enabled && !mfaLoading && Number.isFinite(mfaStatus.recoveryCodesRemaining) ? (
                   <Text
                     style={[
-                      styles.badgePillText,
-                      { color: mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.inkMuted },
+                      styles.subLabel,
+                      { color: mfaStatus.recoveryCodesRemaining <= 2 ? colors.danger : colors.inkMuted, paddingHorizontal: 12, paddingBottom: 8 },
                     ]}
                   >
-                    {mfaStatus.unknown ? 'ตรวจสอบไม่ได้' : mfaStatus.enabled ? 'เปิดใช้งานแล้ว' : 'ปิดอยู่'}
+                    {mfaStatus.recoveryCodesRemaining <= 2
+                      ? `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด สร้างชุดใหม่แล้วเก็บไว้ เผื่อใช้ passkey หรือแอปไม่ได้`
+                      : `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด`}
                   </Text>
+                ) : null}
+
+                {mfaStatus.enabled && mfaStatus.needsReenrollment ? (
+                  <Text style={[styles.subLabel, { color: colors.danger, paddingHorizontal: 12, paddingBottom: 8 }]}>
+                    passkey เดิมผูกกับที่อยู่เก่าของระบบ ใช้ยืนยันไม่ได้แล้ว กรุณาปิดแล้วเปิดใหม่ หรือตั้งค่าแอป Authenticator สำรองไว้
+                  </Text>
+                ) : mfaStatus.enabled && mfaStatus.passkeyNeedsReenrollment ? (
+                  <Text style={[styles.subLabel, { color: colors.danger, paddingHorizontal: 12, paddingBottom: 8 }]}>
+                    พบ passkey บางชุดที่ผูกกับโดเมนเดิม แนะนำให้เพิ่ม passkey ใหม่บนอุปกรณ์นี้หรือเปิดใช้แอป Authenticator
+                  </Text>
+                ) : null}
+
+                {!mfaLoading && !mfaStatus.unknown ? (
+                  <View style={[styles.mfaMethodCard, { backgroundColor: colors.surfaceRaised, borderColor: colors.line }]}>
+                    <View style={styles.mfaMethodHeader}>
+                      <Text style={[styles.mfaMethodTitle, { color: colors.ink }]}>
+                        Passkey ที่ตั้งไว้ ({mfaCredentials.length}/10)
+                      </Text>
+                    </View>
+                    {mfaCredentials.length > 0 ? (
+                      mfaCredentials.map((cred, index) => {
+                        const cannotRemove = usablePasskeys <= 1 && !totpEnabled;
+                        return (
+                          <View
+                            key={cred.id || String(index)}
+                            style={[
+                              styles.mfaCredRow,
+                              index > 0 && { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+                            ]}
+                          >
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text numberOfLines={1} style={[styles.mfaCredTitle, { color: colors.ink }]}>
+                                {cred.label || 'Passkey'}{' '}
+                                {cred.currentRp === false ? '(โดเมนเดิม)' : ''}
+                              </Text>
+                              <Text style={[styles.subLabel, { color: cred.currentRp === false ? colors.danger : colors.inkMuted }]}>
+                                {cred.currentRp === false ? 'ใช้ไม่ได้บนที่อยู่ใหม่' : 'พร้อมใช้งานและซิงค์ข้ามอุปกรณ์'}
+                              </Text>
+                            </View>
+                            <View style={styles.mfaCredActions}>
+                              <Pressable
+                                accessibilityLabel={`เปลี่ยนชื่อ ${cred.label || 'Passkey'}`}
+                                accessibilityRole="button"
+                                disabled={mfaBusy}
+                                onPress={() => {
+                                  setRenameTarget(cred);
+                                  setRenameLabel(cred.label || 'Passkey');
+                                }}
+                                style={({ pressed }) => [
+                                  styles.mfaMiniBtn,
+                                  { borderColor: colors.line },
+                                  pressed && styles.pressed,
+                                  mfaBusy && { opacity: 0.5 },
+                                ]}
+                              >
+                                <Text style={[styles.mfaMiniBtnText, { color: colors.ink }]}>เปลี่ยนชื่อ</Text>
+                              </Pressable>
+                              <Pressable
+                                accessibilityLabel={`ลบ ${cred.label || 'Passkey'}`}
+                                accessibilityRole="button"
+                                disabled={mfaBusy || cannotRemove}
+                                onPress={() => openPasswordActionModal('remove_passkey', cred)}
+                                style={({ pressed }) => [
+                                  styles.mfaMiniBtn,
+                                  { borderColor: colors.dangerSoft || '#FFA8A8' },
+                                  pressed && styles.pressed,
+                                  (mfaBusy || cannotRemove) && { opacity: 0.45 },
+                                ]}
+                              >
+                                <Text style={[styles.mfaMiniBtnText, { color: colors.danger }]}>ลบ</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        );
+                      })
+                    ) : (
+                      <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
+                        {mfaStatus.enabled
+                          ? 'ยังไม่ได้ผูก Passkey (กำลังใช้แอป Authenticator หรือวิธีอื่น)'
+                          : 'ยังไม่มี Passkey สามารถสร้างด้วย Face ID / ลายนิ้วมือ หรือสแกน QR ข้ามอุปกรณ์'}
+                      </Text>
+                    )}
+                  </View>
+                ) : null}
+
+                {!mfaLoading && !mfaStatus.unknown ? (
+                  <View style={[styles.mfaMethodCard, { backgroundColor: colors.surfaceRaised, borderColor: colors.line }]}>
+                    <View style={styles.mfaCredRow}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.mfaMethodTitle, { color: colors.ink }]}>
+                          แอป Authenticator (รหัส 6 หลัก)
+                        </Text>
+                        <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
+                          {totpEnabled
+                            ? 'เปิดใช้งานอยู่ — ใช้คู่กับ Google / Apple / Microsoft Authenticator ได้ทุกเครื่อง'
+                            : 'ใช้สแกน QR เพื่อรับรหัส 6 หลักแม้ใช้งานบนเครื่องอื่นที่ไม่มี Passkey'}
+                        </Text>
+                      </View>
+                      {totpEnabled ? (
+                        <Pressable
+                          accessibilityLabel="ปิดการใช้แอป Authenticator"
+                          accessibilityRole="button"
+                          disabled={mfaBusy || usablePasskeys === 0}
+                          onPress={() => openPasswordActionModal('totp_disable')}
+                          style={({ pressed }) => [
+                            styles.mfaMiniBtn,
+                            { borderColor: colors.dangerSoft || '#FFA8A8' },
+                            pressed && styles.pressed,
+                            (mfaBusy || usablePasskeys === 0) && { opacity: 0.45 },
+                          ]}
+                        >
+                          <Text style={[styles.mfaMiniBtnText, { color: colors.danger }]}>ปิดแอป</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          accessibilityLabel="ตั้งค่าแอป Authenticator"
+                          accessibilityRole="button"
+                          disabled={mfaBusy}
+                          onPress={() => openPasswordActionModal('totp_setup')}
+                          style={({ pressed }) => [
+                            styles.mfaMiniBtn,
+                            { borderColor: colors.primary },
+                            pressed && styles.pressed,
+                            mfaBusy && { opacity: 0.5 },
+                          ]}
+                        >
+                          <Text style={[styles.mfaMiniBtnText, { color: colors.primary }]}>ตั้งค่า</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={[styles.mfaActionsRow, { gap: 8 }]}>
+                  {mfaStatus.enabled ? (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="เพิ่ม Passkey อุปกรณ์นี้"
+                        disabled={mfaBusy || mfaLoading || !mfaStatus.available || mfaCredentials.length >= 10}
+                        onPress={() => handleOpenAddPasskeyModal(false)}
+                        style={({ pressed }) => [
+                          styles.mfaBtnPrimary,
+                          { backgroundColor: colors.primary },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading || !mfaStatus.available || mfaCredentials.length >= 10) && { opacity: 0.6 },
+                        ]}
+                      >
+                        <FeatureIcon color="#FFFFFF" name="plus.circle.fill" size={16} />
+                        <Text style={[styles.mfaBtnText, { color: '#FFFFFF' }]}>เพิ่ม Passkey อุปกรณ์นี้</Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="เพิ่ม Passkey ด้วย QR เครื่องอื่น"
+                        disabled={mfaBusy || mfaLoading || !mfaStatus.available || mfaCredentials.length >= 10}
+                        onPress={() => handleOpenAddPasskeyModal(true)}
+                        style={({ pressed }) => [
+                          styles.mfaBtnOutline,
+                          { borderColor: colors.line },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading || !mfaStatus.available || mfaCredentials.length >= 10) && { opacity: 0.6 },
+                        ]}
+                      >
+                        <FeatureIcon color={colors.primary} name="qrcode" size={16} />
+                        <Text style={[styles.mfaBtnText, { color: colors.primary }]}>เพิ่ม Passkey ด้วย QR เครื่องอื่น</Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="สร้างรหัสสำรองชุดใหม่"
+                        disabled={mfaBusy || mfaLoading}
+                        onPress={handleOpenCodesModal}
+                        style={({ pressed }) => [
+                          styles.mfaBtnOutline,
+                          { borderColor: colors.line },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading) && { opacity: 0.6 },
+                        ]}
+                      >
+                        <FeatureIcon color={colors.primary} name="key.fill" size={16} />
+                        <Text style={[styles.mfaBtnText, { color: colors.primary }]}>สร้างรหัสสำรองชุดใหม่</Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="ปิดการยืนยันสองขั้นตอน"
+                        disabled={mfaBusy || mfaLoading || mfaStatus.unknown || (!mfaStatus.available && !totpEnabled)}
+                        onPress={handlePromptDisableMfa}
+                        style={({ pressed }) => [
+                          styles.mfaBtnOutline,
+                          { borderColor: colors.dangerSoft || '#FFA8A8' },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading || mfaStatus.unknown || (!mfaStatus.available && !totpEnabled)) && { opacity: 0.6 },
+                        ]}
+                      >
+                        {mfaBusy ? (
+                          <ActivityIndicator size="small" color={colors.danger} />
+                        ) : (
+                          <>
+                            <FeatureIcon color={colors.danger} name="xmark.circle" size={16} />
+                            <Text style={[styles.mfaBtnText, { color: colors.danger }]}>
+                              ปิดการยืนยันสองชั้น
+                            </Text>
+                          </>
+                        )}
+                      </Pressable>
+                    </>
+                  ) : (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="เปิดใช้งานด้วย Face ID หรือ ลายนิ้วมือ"
+                        disabled={mfaBusy || mfaLoading || !mfaStatus.available}
+                        onPress={handleOpenEnrollModal}
+                        style={({ pressed }) => [
+                          styles.mfaBtnPrimary,
+                          { backgroundColor: colors.primary },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading || !mfaStatus.available) && { opacity: 0.6 },
+                        ]}
+                      >
+                        {mfaBusy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <>
+                            <FeatureIcon color="#FFFFFF" name="lock.shield.fill" size={16} />
+                            <Text style={[styles.mfaBtnText, { color: '#FFFFFF' }]}>
+                              เปิดใช้งานด้วย Face ID / ลายนิ้วมือ
+                            </Text>
+                          </>
+                        )}
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="เปิดใช้ด้วยแอป Authenticator"
+                        disabled={mfaBusy || mfaLoading || mfaStatus.unknown}
+                        onPress={() => openPasswordActionModal('totp_setup')}
+                        style={({ pressed }) => [
+                          styles.mfaBtnOutline,
+                          { borderColor: colors.line },
+                          pressed && styles.pressed,
+                          (mfaBusy || mfaLoading || mfaStatus.unknown) && { opacity: 0.6 },
+                        ]}
+                      >
+                        <FeatureIcon color={colors.primary} name="qrcode" size={16} />
+                        <Text style={[styles.mfaBtnText, { color: colors.primary }]}>
+                          ตั้งค่าแอป Authenticator (Google / Apple / Microsoft)
+                        </Text>
+                      </Pressable>
+                    </>
+                  )}
                 </View>
-              )}
-            </View>
 
-            {mfaStatus.enabled && !mfaLoading && Number.isFinite(mfaStatus.recoveryCodesRemaining) ? (
-              <Text
-                style={[
-                  styles.subLabel,
-                  { color: mfaStatus.recoveryCodesRemaining <= 2 ? colors.danger : colors.inkMuted, paddingHorizontal: 12, paddingBottom: 8 },
-                ]}
-              >
-                {mfaStatus.recoveryCodesRemaining <= 2
-                  ? `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด สร้างชุดใหม่แล้วเก็บไว้ เผื่อใช้ passkey ไม่ได้`
-                  : `รหัสสำรองเหลือ ${mfaStatus.recoveryCodesRemaining} ชุด`}
-              </Text>
-            ) : null}
-            {mfaStatus.enabled && mfaStatus.needsReenrollment ? (
-              <Text style={[styles.subLabel, { color: colors.danger, paddingHorizontal: 12, paddingBottom: 8 }]}>
-                passkey เดิมผูกกับที่อยู่เก่าของระบบ ใช้ยืนยันไม่ได้แล้ว กรุณาปิดแล้วเปิดการยืนยันสองชั้นใหม่
-              </Text>
-            ) : null}
-
-            <View style={[styles.mfaActionsRow, { gap: 8 }]}>
-              {mfaStatus.enabled ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="สร้างรหัสสำรองชุดใหม่"
-                  disabled={mfaBusy || mfaLoading}
-                  onPress={handleOpenCodesModal}
-                  style={({ pressed }) => [
-                    styles.mfaBtnOutline,
-                    { borderColor: colors.line },
-                    pressed && styles.pressed,
-                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
-                  ]}
-                >
-                  <FeatureIcon color={colors.primary} name="key.fill" size={16} />
-                  <Text style={[styles.mfaBtnText, { color: colors.primary }]}>สร้างรหัสสำรองชุดใหม่</Text>
-                </Pressable>
-              ) : null}
-              {mfaStatus.enabled ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="ปิดการยืนยันสองขั้นตอน"
-                  disabled={mfaBusy || mfaLoading || !mfaStatus.available}
-                  onPress={handlePromptDisableMfa}
-                  style={({ pressed }) => [
-                    styles.mfaBtnOutline,
-                    { borderColor: colors.dangerSoft || '#FFA8A8' },
-                    pressed && styles.pressed,
-                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
-                  ]}
-                >
-                  {mfaBusy ? (
-                    <ActivityIndicator size="small" color={colors.danger} />
-                  ) : (
-                    <>
-                      <FeatureIcon color={colors.danger} name="xmark.circle" size={16} />
-                      <Text style={[styles.mfaBtnText, { color: colors.danger }]}>
-                        ปิดการยืนยันสองชั้น
-                      </Text>
-                    </>
-                  )}
-                </Pressable>
-              ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="เปิดใช้งานด้วย Face ID หรือ ลายนิ้วมือ"
-                  disabled={mfaBusy || mfaLoading || !mfaStatus.available}
-                  onPress={handleOpenEnrollModal}
-                  style={({ pressed }) => [
-                    styles.mfaBtnPrimary,
-                    { backgroundColor: colors.primary },
-                    pressed && styles.pressed,
-                    (mfaBusy || mfaLoading) && { opacity: 0.6 },
-                  ]}
-                >
-                  {mfaBusy ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <>
-                      <FeatureIcon color="#FFFFFF" name="lock.shield.fill" size={16} />
-                      <Text style={[styles.mfaBtnText, { color: '#FFFFFF' }]}>
-                        เปิดใช้งานด้วย Face ID / ลายนิ้วมือ
-                      </Text>
-                    </>
-                  )}
-                </Pressable>
-              )}
-            </View>
-            <Text style={[styles.subLabel, { color: colors.inkMuted, padding: 12 }]}>ยืนยันในหน้าต่างของระบบ เครื่องอาจเสนอรหัสปลดล็อกแทนได้ ข้อมูลใบหน้าและลายนิ้วมือไม่ถูกส่งให้แอป</Text>
-            {mfaError ? <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 12 }}>{mfaError}</Text> : null}
-            {!mfaBusy && !mfaLoading && mfaStatus.unknown ? <Pressable accessibilityRole="button" onPress={refreshMfaStatus} style={{ padding: 14 }}><Text style={{ color: colors.primary }}>ตรวจสอบสถานะอีกครั้ง</Text></Pressable> : null}
-          </View>
+                <Text style={[styles.subLabel, { color: colors.inkMuted, padding: 12 }]}>
+                  เมื่อล็อกอินจากเครื่องอื่นที่ยังไม่มี Passkey สามารถสแกน QR ด้วยมือถือ ใช้แอป Authenticator หรือกดอนุมัติบนแอป CampusMate เครื่องนี้ได้
+                </Text>
+                {mfaError ? <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 12 }}>{mfaError}</Text> : null}
+                {!mfaBusy && !mfaLoading && mfaStatus.unknown ? (
+                  <Pressable accessibilityRole="button" onPress={refreshMfaStatus} style={{ padding: 14 }}>
+                    <Text style={{ color: colors.primary }}>ตรวจสอบสถานะอีกครั้ง</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })()}
         </NativeCard>
 
         {/* Section 3: การจัดการบัญชีส่วนลึก (Danger Zone) */}
@@ -682,7 +975,7 @@ export default function AccountSecurityScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* 2FA Password Confirmation Modal before Passkey Biometrics */}
+      {/* 2FA Password Confirmation Modal */}
       <Modal
         animationType="fade"
         onRequestClose={() => !mfaBusy && setEnrollModalVisible(false)}
@@ -703,15 +996,44 @@ export default function AccountSecurityScreen() {
           >
             <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
             <View style={styles.modalHeader}>
-              <View style={[styles.warningIconBadge, { backgroundColor: colors.primarySoft }]}>
-                <FeatureIcon color={colors.primary} name="lock.shield.fill" size={24} />
+              <View
+                style={[
+                  styles.warningIconBadge,
+                  { backgroundColor: passwordPurpose === 'remove_passkey' || passwordPurpose === 'totp_disable' ? colors.dangerSoft : colors.primarySoft },
+                ]}
+              >
+                <FeatureIcon
+                  color={passwordPurpose === 'remove_passkey' || passwordPurpose === 'totp_disable' ? colors.danger : colors.primary}
+                  name="lock.shield.fill"
+                  size={24}
+                />
               </View>
               <Text style={[styles.modalTitle, { color: colors.ink }]}>
-                {passwordPurpose === 'codes' ? 'ยืนยันรหัสผ่านเพื่อสร้างรหัสสำรองใหม่' : 'ยืนยันรหัสผ่านเพื่อตั้งค่า 2FA'}
+                {passwordPurpose === 'codes'
+                  ? 'ยืนยันรหัสผ่านเพื่อสร้างรหัสสำรองใหม่'
+                  : passwordPurpose === 'add_passkey'
+                  ? 'เพิ่ม Passkey อุปกรณ์นี้'
+                  : passwordPurpose === 'add_passkey_hybrid'
+                  ? 'เพิ่ม Passkey ด้วย QR เครื่องอื่น'
+                  : passwordPurpose === 'remove_passkey'
+                  ? 'ยืนยันรหัสผ่านเพื่อลบ Passkey'
+                  : passwordPurpose === 'totp_setup'
+                  ? 'ตั้งค่าแอป Authenticator'
+                  : passwordPurpose === 'totp_disable'
+                  ? 'ปิดการใช้แอป Authenticator'
+                  : 'ยืนยันรหัสผ่านเพื่อตั้งค่า 2FA'}
               </Text>
               <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
                 {passwordPurpose === 'codes'
                   ? 'รหัสสำรองชุดเดิมจะใช้ไม่ได้ทันที หากเพิ่งเข้าสู่ระบบด้วย Google สามารถดำเนินการต่อโดยไม่กรอกรหัสผ่านได้'
+                  : passwordPurpose === 'add_passkey_hybrid'
+                  ? 'ตั้งชื่ออุปกรณ์ (ไม่บังคับ) จากนั้นระบบจะเปิดหน้าต่างสร้าง Passkey เพื่อสแกน QR ข้ามอุปกรณ์'
+                  : passwordPurpose === 'remove_passkey'
+                  ? `คุณกำลังจะลบ "${pendingCredTarget?.label || 'Passkey'}" ออกจากบัญชีนี้`
+                  : passwordPurpose === 'totp_setup'
+                  ? 'ยืนยันตัวตนก่อนสร้าง QR Code สำหรับแอป Google, Apple หรือ Microsoft Authenticator'
+                  : passwordPurpose === 'totp_disable'
+                  ? 'ยืนยันรหัสผ่านก่อนปิดการยืนยันด้วยแอป Authenticator'
                   : 'กรอกรหัสผ่านบัญชีเพื่อยืนยันก่อนสร้าง passkey หากเพิ่งเข้าสู่ระบบด้วย Google สามารถดำเนินการต่อโดยไม่กรอกรหัสผ่านได้'}
               </Text>
             </View>
@@ -720,6 +1042,30 @@ export default function AccountSecurityScreen() {
               <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
                 <FeatureIcon color={colors.danger} name="exclamationmark.circle.fill" size={16} />
                 <Text style={[styles.errorText, { color: colors.danger }]}>{enrollError}</Text>
+              </View>
+            ) : null}
+
+            {(passwordPurpose === 'enroll' || passwordPurpose === 'add_passkey' || passwordPurpose === 'add_passkey_hybrid') ? (
+              <View style={styles.inputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.ink }]}>ชื่ออุปกรณ์ (ไม่บังคับ)</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    { backgroundColor: colors.surfaceRaised, borderColor: colors.line },
+                  ]}
+                >
+                  <TextInput
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                    editable={!mfaBusy}
+                    maxLength={80}
+                    onChangeText={setEnrollLabel}
+                    placeholder="เช่น iPhone 16, MacBook Pro, มือถือสำรอง"
+                    placeholderTextColor={colors.inkSoft}
+                    style={[styles.textInput, { color: colors.ink }]}
+                    value={enrollLabel}
+                  />
+                </View>
               </View>
             ) : null}
 
@@ -761,10 +1107,15 @@ export default function AccountSecurityScreen() {
             <View style={styles.modalActions}>
               <Pressable
                 disabled={mfaBusy}
-                onPress={passwordPurpose === 'codes' ? handleConfirmCodes : handleConfirmEnroll}
+                onPress={handleConfirmPasswordAction}
                 style={({ pressed }) => [
                   styles.confirmDeleteBtn,
-                  { backgroundColor: colors.primary },
+                  {
+                    backgroundColor:
+                      passwordPurpose === 'remove_passkey' || passwordPurpose === 'totp_disable'
+                        ? colors.danger
+                        : colors.primary,
+                  },
                   pressed && styles.pressed,
                   mfaBusy && { opacity: 0.5 },
                 ]}
@@ -773,7 +1124,19 @@ export default function AccountSecurityScreen() {
                   <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
                   <Text style={styles.confirmDeleteBtnText}>
-                    {passwordPurpose === 'codes' ? 'สร้างรหัสสำรองชุดใหม่' : 'ต่อไป (เริ่มสแกน Face ID / ลายนิ้วมือ)'}
+                    {passwordPurpose === 'codes'
+                      ? 'สร้างรหัสสำรองชุดใหม่'
+                      : passwordPurpose === 'add_passkey'
+                      ? 'ต่อไป (เพิ่ม Passkey)'
+                      : passwordPurpose === 'add_passkey_hybrid'
+                      ? 'ต่อไป (เปิดหน้าต่าง QR)'
+                      : passwordPurpose === 'remove_passkey'
+                      ? 'ยืนยันการลบ Passkey'
+                      : passwordPurpose === 'totp_setup'
+                      ? 'สร้าง QR ตั้งค่า Authenticator'
+                      : passwordPurpose === 'totp_disable'
+                      ? 'ยืนยันปิดแอป Authenticator'
+                      : 'ต่อไป (เริ่มสแกน Face ID / ลายนิ้วมือ)'}
                   </Text>
                 )}
               </Pressable>
@@ -781,6 +1144,230 @@ export default function AccountSecurityScreen() {
               <Pressable
                 disabled={mfaBusy}
                 onPress={() => setEnrollModalVisible(false)}
+                style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.inkMuted }]}>ยกเลิก</Text>
+              </Pressable>
+            </View>
+          </NativeCard>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Authenticator App (TOTP) Setup Modal */}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => {
+          if (!mfaBusy) {
+            setTotpSetup(null);
+            setTotpConfirmCode('');
+            setTotpConfirmError('');
+          }
+        }}
+        transparent
+        visible={Boolean(totpSetup)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <NativeCard
+            style={[
+              styles.modalCard,
+              glass
+                ? { backgroundColor: 'transparent', borderColor: 'transparent' }
+                : { backgroundColor: colors.card, borderColor: colors.line },
+            ]}
+          >
+            <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 540 }}>
+              <View style={styles.modalHeader}>
+                <Text style={[styles.modalTitle, { color: colors.ink }]}>ตั้งค่าแอป Authenticator</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
+                  สแกน QR นี้ด้วย Google / Apple / Microsoft Authenticator แล้วกรอกรหัส 6 หลักที่แสดงในแอป
+                </Text>
+              </View>
+
+              {totpSetup?.otpauthUrl ? (
+                <View style={{ alignItems: 'center', marginBottom: 14 }}>
+                  <QrCodeBox size={184} value={totpSetup.otpauthUrl} />
+                </View>
+              ) : null}
+
+              {totpSetup?.secretBase32 ? (
+                <View
+                  style={[
+                    styles.recoveryCard,
+                    { backgroundColor: colors.surfaceRaised, borderColor: colors.line, marginBottom: 12 },
+                  ]}
+                >
+                  <Text style={[styles.subLabel, { color: colors.inkMuted, marginTop: 0 }]}>
+                    หรือกรอกคีย์ด้วยตนเอง:
+                  </Text>
+                  <Text selectable style={[styles.recoveryCodeText, { color: colors.ink }]}>
+                    {totpSetup.secretBase32}
+                  </Text>
+                  <Pressable
+                    onPress={async () => {
+                      try {
+                        await Clipboard.setStringAsync(totpSetup.secretBase32);
+                        showToast?.('คัดลอกคีย์ Authenticator แล้ว', 'success');
+                      } catch {
+                        showToast?.('คัดลอกไม่สำเร็จ กรุณาคัดลอกด้วยตนเอง', 'error');
+                      }
+                    }}
+                    style={({ pressed }) => [styles.mfaMiniBtn, { borderColor: colors.line, alignSelf: 'flex-start', marginTop: 4 }, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.mfaMiniBtnText, { color: colors.primary }]}>คัดลอกคีย์ตั้งค่า</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {totpConfirmError ? (
+                <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
+                  <FeatureIcon color={colors.danger} name="exclamationmark.circle.fill" size={16} />
+                  <Text style={[styles.errorText, { color: colors.danger }]}>{totpConfirmError}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.inputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.ink }]}>รหัส 6 หลักจากแอป</Text>
+                <View
+                  style={[
+                    styles.inputContainer,
+                    { backgroundColor: colors.surfaceRaised, borderColor: colors.line },
+                  ]}
+                >
+                  <TextInput
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!mfaBusy}
+                    keyboardType="number-pad"
+                    maxLength={8}
+                    onChangeText={(text) => {
+                      setTotpConfirmCode(text);
+                      if (totpConfirmError) setTotpConfirmError('');
+                    }}
+                    placeholder="000000"
+                    placeholderTextColor={colors.inkSoft}
+                    style={[styles.textInput, styles.otpTextInput, { color: colors.ink }]}
+                    value={totpConfirmCode}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.modalActions}>
+                <Pressable
+                  disabled={mfaBusy || totpConfirmCode.replace(/\D/g, '').length !== 6}
+                  onPress={handleConfirmTotpSetup}
+                  style={({ pressed }) => [
+                    styles.confirmDeleteBtn,
+                    { backgroundColor: colors.primary },
+                    pressed && styles.pressed,
+                    (mfaBusy || totpConfirmCode.replace(/\D/g, '').length !== 6) && { opacity: 0.5 },
+                  ]}
+                >
+                  {mfaBusy ? (
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                  ) : (
+                    <Text style={styles.confirmDeleteBtnText}>ยืนยันเปิดใช้งาน Authenticator</Text>
+                  )}
+                </Pressable>
+
+                <Pressable
+                  disabled={mfaBusy}
+                  onPress={() => {
+                    setTotpSetup(null);
+                    setTotpConfirmCode('');
+                    setTotpConfirmError('');
+                  }}
+                  style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.cancelBtnText, { color: colors.inkMuted }]}>ยกเลิก</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
+          </NativeCard>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Rename Passkey Modal */}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => {
+          if (!mfaBusy) {
+            setRenameTarget(null);
+            setRenameLabel('');
+          }
+        }}
+        transparent
+        visible={Boolean(renameTarget)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <NativeCard
+            style={[
+              styles.modalCard,
+              glass
+                ? { backgroundColor: 'transparent', borderColor: 'transparent' }
+                : { backgroundColor: colors.card, borderColor: colors.line },
+            ]}
+          >
+            <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.ink }]}>เปลี่ยนชื่ออุปกรณ์ Passkey</Text>
+              <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
+                ตั้งชื่อเพื่อแยกแยะได้ง่ายเมื่อมี Passkey หลายอุปกรณ์ในบัญชีเดียวกัน
+              </Text>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={[styles.inputLabel, { color: colors.ink }]}>ชื่ออุปกรณ์ใหม่</Text>
+              <View
+                style={[
+                  styles.inputContainer,
+                  { backgroundColor: colors.surfaceRaised, borderColor: colors.line },
+                ]}
+              >
+                <TextInput
+                  autoCapitalize="words"
+                  autoCorrect={false}
+                  editable={!mfaBusy}
+                  maxLength={80}
+                  onChangeText={setRenameLabel}
+                  placeholder="เช่น iPhone ของฉัน"
+                  placeholderTextColor={colors.inkSoft}
+                  style={[styles.textInput, { color: colors.ink }]}
+                  value={renameLabel}
+                />
+              </View>
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                disabled={mfaBusy || !renameLabel.trim()}
+                onPress={handleConfirmRename}
+                style={({ pressed }) => [
+                  styles.confirmDeleteBtn,
+                  { backgroundColor: colors.primary },
+                  pressed && styles.pressed,
+                  (mfaBusy || !renameLabel.trim()) && { opacity: 0.5 },
+                ]}
+              >
+                {mfaBusy ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text style={styles.confirmDeleteBtnText}>บันทึกชื่อใหม่</Text>
+                )}
+              </Pressable>
+
+              <Pressable
+                disabled={mfaBusy}
+                onPress={() => {
+                  setRenameTarget(null);
+                  setRenameLabel('');
+                }}
                 style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
               >
                 <Text style={[styles.cancelBtnText, { color: colors.inkMuted }]}>ยกเลิก</Text>
@@ -899,6 +1486,45 @@ const styles = StyleSheet.create({
   },
   mfaContainer: {
     paddingBottom: 12,
+  },
+  mfaMethodCard: {
+    borderRadius: radius.md || 12,
+    borderWidth: 1,
+    marginHorizontal: spacing.md,
+    marginBottom: 10,
+    padding: 12,
+  },
+  mfaMethodHeader: {
+    marginBottom: 6,
+  },
+  mfaMethodTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  mfaCredRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 10,
+    paddingVertical: 8,
+  },
+  mfaCredTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  mfaCredActions: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  mfaMiniBtn: {
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  mfaMiniBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   mfaActionsRow: {
     paddingHorizontal: spacing.md,

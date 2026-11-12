@@ -6,9 +6,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { showInAppNotification } from '../components/InAppNotificationBanner';
 import { useProfileImagePrefetch } from '../utils/useRemoteImage';
 import ExpoImage from '../components/CachedImage';
-import { formatDistance, formatReadableDate, getActivityLabel } from '../utils/formatters';
+import { formatReadableDate } from '../utils/formatters';
 import { dailyPick, getDailySeed, pickDailyProfile } from '../utils/dailyPick';
-import { noteProfileOpened, rewindEligibleProfileId, subscribeRewindEligibility } from '../utils/rewindEligibility';
+import { noteDismissWithoutOpen, noteProfileOpened, rewindEligibleProfileId, subscribeRewindEligibility } from '../utils/rewindEligibility';
 import { useToast } from '../context/ToastContext';
 import { FACULTIES } from '../data/faculties';
 import {
@@ -48,17 +48,21 @@ import { useDiscoveryDeckState } from '../hooks/useDiscoveryDeckState';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import RNText from '../components/AppText';
 import FeatureIcon from '../components/FeatureIcon';
-import { FEATURE_ADVANCED_FILTERS, stripPaidMatchingPreferences } from '../data/plans';
+import { FEATURE_ADVANCED_FILTERS, FEATURE_SUPER_LIKE, stripPaidMatchingPreferences } from '../data/plans';
 import { ContentUnavailableView, Host, HStack, Image, BottomSheet, Form, Section, Slider, Picker, Menu, Toggle, ScrollView, Spacer, VStack, ZStack, RNHostView, useNativeState } from '@expo/ui/swift-ui';
-import { accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, clipped, contentShape, controlSize, disabled, foregroundStyle, frame, labelStyle, lineLimit, multilineTextAlignment, onTapGesture, padding, presentationDetents, presentationDragIndicator, pickerStyle, resizable, scrollClipDisabled, scrollIndicators, scrollPosition, scrollTargetLayout, shadow, shapes, tag, tint } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, glassEffect, clipped, contentShape, controlSize, disabled, foregroundStyle, frame, labelStyle, lineLimit, multilineTextAlignment, onTapGesture, padding, presentationDetents, presentationDragIndicator, pickerStyle, resizable, scrollClipDisabled, scrollIndicators, scrollPosition, scrollTargetLayout, shadow, shapes, tag, tint } from '@expo/ui/swift-ui/modifiers';
 import { useAppActions, useAppBadges, useAppFeed, useAppProfile } from '../context/AppContext';
 import { StyleSheet, View, useColorScheme, Platform, useWindowDimensions } from 'react-native';
 import CampusVibeBanner from '../components/discovery/CampusVibeBanner';
-import SpotifyMiniPlayer from '../components/discovery/SpotifyMiniPlayer';
+import PhotoInfoSwitcher from '../components/discovery/PhotoInfoSwitcher';
 import AnimatedStatusBadge from '../components/status/AnimatedStatusBadge';
 import { useResponsiveSize } from '../hooks/useResponsiveSize';
-import { getDiscoverySummary } from '../utils/discoveryPresentation';
+import { getImageRequestUri } from '../utils/useRemoteImage';
+import GreetingComposerSheet from '../components/GreetingComposerSheet';
+import { getDiscoveryInfoForPhoto, getDiscoveryInfoSlots, getDiscoverySummary, getProfilePhotos, getProfileUniversityLabel } from '../utils/discoveryPresentation';
 import { statusBadgeFor } from '../utils/userStatus';
+import { useProfilePresence, isUserOnline } from '../hooks/useProfilePresence';
+import LiquidGlassSegmentedControl from '../components/LiquidGlassSegmentedControl';
 
 const usePalette = useNativePalette;
 
@@ -108,10 +112,11 @@ export default function HomeScreen() {
     canRewindSkippedProfiles,
   } = useAppFeed();
   const { conversationCount = 0, matchedCount: matchedProfileCount = 0 } = useAppBadges();
-  const { getMeetupStats, loadMoreProfiles, recycleSkippedProfiles, retryDiscovery, saveMatchingPreferences } = useAppActions();
+  const { dismissProfile, getMeetupStats, loadMoreProfiles, matchProfile, recycleSkippedProfiles, retryDiscovery, saveMatchingPreferences } = useAppActions();
   const { profile } = useAppProfile();
   // CampusMate Plus gates (src/data/plans.js).
   const advancedFilters = useEntitlement(FEATURE_ADVANCED_FILTERS);
+  const superLike = useEntitlement(FEATURE_SUPER_LIKE);
   const { showToast } = useToast();
   const rewindingRef = useRef(false);
   const tourScrollPosition = useNativeState(null);
@@ -286,6 +291,10 @@ export default function HomeScreen() {
   }, [activeFacultyFilter, availabilityFilterActive, availabilityPeriods, availableProfiles, profile?.faculty, profile?.id, requireAvailability, requirePhoto, sameFacultyOnly, savedDetailFilters, selectedCategory, weekdays]);
 
   const currentProfile = filteredProfiles[0] || null;
+  const currentCandidateId = currentProfile?.id;
+  const nextCandidateId = filteredProfiles[1]?.id;
+  const presenceRecords = useProfilePresence([currentCandidateId, nextCandidateId]);
+  const isCurrentOnline = Boolean(currentCandidateId && isUserOnline(presenceRecords[currentCandidateId]));
   useProfileImagePrefetch(filteredProfiles.slice(1, 4));
 
   const deck = useDiscoveryDeckState({
@@ -412,6 +421,56 @@ export default function HomeScreen() {
   };
 
   const rewindEligibleId = useRewindEligibleId();
+  const [greetingOpen, setGreetingOpen] = useState(false);
+  const [sendingDecision, setSendingDecision] = useState(false);
+
+  const sendDecision = async (greeting = '', kind = 'like') => {
+    if (!currentProfile || sendingDecision) return;
+    setSendingDecision(true);
+    try {
+      const result = await matchProfile(currentProfile, greeting, kind);
+      if (result?.queued) showToast('บันทึกถูกใจไว้แล้ว จะส่งเมื่อเชื่อมต่ออินเทอร์เน็ต', 'info');
+      else if (kind === 'super_like') showToast('ส่ง Super Like ให้แล้ว! ⭐', 'success');
+      else showToast('ส่งถูกใจให้แล้ว', 'info');
+      if (result?.matched && result?.conversationId) {
+        router.push({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+      }
+    } catch (error) {
+      showToast(error?.discoveryActionCommitted ? 'บันทึกแล้ว แต่เปิดแชตไม่สำเร็จ' : (error?.message || 'ส่งไม่สำเร็จ กรุณาลองอีกครั้ง'), 'error');
+    } finally {
+      setSendingDecision(false);
+    }
+  };
+
+  const sendGreeting = (text, kind) => {
+    setGreetingOpen(false);
+    sendDecision(text, kind === 'super' ? 'super_like' : 'like');
+  };
+
+  const handlePass = async () => {
+    if (!currentProfile || sendingDecision) return;
+    noteDismissWithoutOpen(currentProfile.id);
+    setSendingDecision(true);
+    try {
+      await dismissProfile(currentProfile.id);
+    } catch (error) {
+      console.warn('[HomeScreen.ios] dismissProfile error:', error?.message || error);
+    } finally {
+      setSendingDecision(false);
+    }
+  };
+
+  const handleLike = () => {
+    if (!currentProfile || sendingDecision) return;
+    sendDecision('', 'like');
+  };
+
+  const handleSuperLike = () => {
+    if (!currentProfile || sendingDecision) return;
+    if (!superLike.guard()) return;
+    setGreetingOpen(true);
+  };
+
   const handleRewind = async () => {
     if (rewindingRef.current) return;
     rewindingRef.current = true;
@@ -420,8 +479,6 @@ export default function HomeScreen() {
       if (result?.profile?.id) pinnedDailyRef.current.id = result.profile.id;
       if (!result?.profile && !result?.busy && !result?.plusRequired) {
         showToast('ไม่มีรายการที่ย้อนกลับได้ในขณะนี้', 'info');
-      } else if (result?.profile) {
-        showToast(`ย้อนกลับไปยังโปรไฟล์ของ ${result.profile.name || 'เพื่อน'} แล้ว`, 'success');
       }
     } catch (error) {
       if (error?.details?.reason === 'PLUS_REQUIRED') router.push('/membership');
@@ -467,6 +524,7 @@ export default function HomeScreen() {
 
             <NativeTourTarget id="home.activities" ensureVisible={() => tourScrollPosition.set('home.activities')}>
               <FilterChips
+                categoryWidth={bannerWidth}
                 onOpenLikes={() => router.push('/likes')}
                 onSelectCategory={setSelectedCategory}
                 selectedCategory={selectedCategory}
@@ -492,6 +550,7 @@ export default function HomeScreen() {
                 <NativeTourTarget id="home.deck" ensureVisible={() => tourScrollPosition.set('home.deck')}>
                 <ProfileCard
                   candidate={currentProfile}
+                  isOnline={isCurrentOnline}
                   photoMountEpoch={photoMountEpoch}
                   onPress={() => {
                     noteProfileOpened(currentProfile.id);
@@ -503,7 +562,8 @@ export default function HomeScreen() {
                   onRewind={canRewindSkippedProfiles ? handleRewind : null}
                 />
                 </NativeTourTarget>
-                <DiscoveryShortcuts matchedCount={matchedCount} />
+                <DiscoveryShortcuts matchedCount={matchedCount} onMessage={() => setGreetingOpen(true)} />
+                <DiscoveryActionRow disabled={sendingDecision} onLike={handleLike} onPass={handlePass} onSuperLike={handleSuperLike} />
               </VStack>
             ) : (
               <VStack
@@ -773,6 +833,7 @@ export default function HomeScreen() {
           </Host>
         </BottomSheet>
       </Host>
+      <GreetingComposerSheet visible={greetingOpen} profile={currentProfile} imageUri={currentProfile ? getImageRequestUri(currentProfile.avatarUri, currentProfile.avatarRevision) : null} onCancel={() => setGreetingOpen(false)} onSend={sendGreeting} colors={palette} isDark={colorScheme === 'dark'} />
     </View>
   );
 }
@@ -790,7 +851,7 @@ function HomeTitleBar() {
     tint(palette.text),
   ];
   return (
-    <HStack alignment="center" spacing={8} modifiers={[frame({ maxWidth: Infinity, minHeight: 52 })]}>
+    <HStack alignment="center" spacing={8} modifiers={[frame({ minHeight: 52 }), frame({ maxWidth: Infinity })]}>
       <Text
         modifiers={[
           font({ size: 28, weight: 'bold' }),
@@ -838,28 +899,22 @@ function HomeTitleBar() {
   );
 }
 
-function FilterChips({ onOpenLikes, onSelectCategory, selectedCategory = 'all' }) {
+function FilterChips({ categoryWidth, onOpenLikes, onSelectCategory, selectedCategory = 'all' }) {
+  const tabs = useMemo(
+    () => QUICK_ACTIVITIES.map((cat) => ({ id: cat.id, label: cat.label, icon: cat.symbol })),
+    [],
+  );
   return (
-    <ScrollView
-      axes="horizontal"
-      showsIndicators={false}
-      // Let chips scroll out to the screen edge instead of being cut at the
-      // page's content padding (iOS 17+; older iOS keeps the clipped look).
-      modifiers={[scrollIndicators('never', 'horizontal'), scrollClipDisabled()]}
-    >
-      <HStack spacing={8}>
+    <VStack spacing={8}>
+      <HStack alignment="center" spacing={8}>
         <FilterChip label="ถูกใจ" onPress={onOpenLikes} systemImage="heart.fill" />
-        {QUICK_ACTIVITIES.map((cat) => (
-          <FilterChip
-            active={selectedCategory === cat.id}
-            key={cat.id}
-            label={cat.label}
-            onPress={() => onSelectCategory?.(cat.id)}
-            systemImage={cat.systemImage}
-          />
-        ))}
       </HStack>
-    </ScrollView>
+      <RNHostView matchContents modifiers={[frame({ width: categoryWidth, height: 38 })]} style={{ width: categoryWidth, height: 38 }}>
+        <View collapsable={false} style={{ width: categoryWidth, height: 38 }}>
+          <LiquidGlassSegmentedControl activeTab={selectedCategory} onChangeTab={onSelectCategory} tabs={tabs} style={{ width: categoryWidth, height: 38, marginVertical: 0 }} />
+        </View>
+      </RNHostView>
+    </VStack>
   );
 }
 
@@ -940,15 +995,18 @@ function CompactFilter({ active, label, onPress, systemImage }) {
   );
 }
 
-function ProfileCard({ candidate, photoMountEpoch, onPress, onRewind }) {
+function ProfileCard({ candidate, isOnline, photoMountEpoch, onPress, onRewind }) {
   const palette = usePalette();
   const { width: windowWidth } = useWindowDimensions();
   const cardWidth = Math.min(windowWidth - 40, 620);
   const cardHeight = Math.round(cardWidth * 4 / 3);
-  const footerHeight = Math.min(300, Math.max(200, Math.round(cardHeight * 0.5)));
+  const footerHeight = Math.min(300, Math.max(200, Math.round(cardHeight * 0.40)));
   const status = statusBadgeFor(candidate);
   const summary = getDiscoverySummary(candidate);
-  const track = candidate.favoriteTracks?.[0];
+  const candidateUniversity = getProfileUniversityLabel(candidate);
+  const [photoIndex, setPhotoIndex] = useState(0);
+  const photoCount = getProfilePhotos(candidate, getImageRequestUri).length;
+  const infoForPhoto = getDiscoveryInfoForPhoto(getDiscoveryInfoSlots(candidate, candidateUniversity), photoIndex, photoCount);
 
   return (
     <ZStack
@@ -978,6 +1036,7 @@ function ProfileCard({ candidate, photoMountEpoch, onPress, onRewind }) {
             onPress={onPress}
             swipePhotos
             tapToChangePhotos={false}
+            onSelectedIndexChange={setPhotoIndex}
           >
             <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
               {/* Top: what they're up to and the server's match score, when known. */}
@@ -990,46 +1049,64 @@ function ProfileCard({ candidate, photoMountEpoch, onPress, onRewind }) {
                   </View>
                 ) : null}
               </View>
-              {track?.name ? (
-                <View pointerEvents="box-none" style={{ position: 'absolute', left: 14, right: 82, bottom: 18 }}>
-                  <SpotifyMiniPlayer track={track} />
-                </View>
-              ) : null}
-              <View pointerEvents="none" style={{ position: 'absolute', left: 18, right: 82, bottom: track?.name ? 86 : 24, gap: 6 }}>
+              <View pointerEvents="box-none" style={{ position: 'absolute', left: 18, right: 82, bottom: 24, gap: 6 }}>
                 {candidate.isMatched ? (
                   <View style={{ alignSelf: 'flex-start', borderRadius: 14, paddingHorizontal: 9, paddingVertical: 5, backgroundColor: 'rgba(255,255,255,0.18)', flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                     <FeatureIcon name="person.2.fill" size={12} color="#FFFFFF" />
                     <RNText style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>เพื่อนที่คุณแมตช์แล้ว</RNText>
                   </View>
                 ) : null}
-                <RNText numberOfLines={2} style={{ color: '#FFFFFF', fontSize: 28, fontWeight: '800' }}>
-                  {candidate.name}{candidate.age ? ` ${candidate.age}` : ''}
-                </RNText>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                  {candidate.faculty ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: 'rgba(91,141,239,0.9)' }}>
-                      <FeatureIcon name="building.columns.fill" size={10} color="#FFFFFF" />
-                      <RNText numberOfLines={1} style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>คณะ{candidate.faculty.replace(/^คณะ/, '')}</RNText>
-                    </View>
+                <View pointerEvents="none" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {isOnline ? (
+                    <View
+                      accessibilityLabel="ออนไลน์"
+                      accessible
+                      style={{
+                        backgroundColor: '#10B981',
+                        borderColor: '#FFFFFF',
+                        borderRadius: 99,
+                        borderWidth: 1.5,
+                        height: 11,
+                        width: 11,
+                      }}
+                    />
                   ) : null}
-                  {candidate.year ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: 'rgba(232,115,74,0.9)' }}>
-                      <FeatureIcon name="graduationcap.fill" size={10} color="#FFFFFF" />
-                      <RNText numberOfLines={1} style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>{candidate.year}</RNText>
-                    </View>
+                  <RNText numberOfLines={1} ellipsizeMode="tail" style={{ color: '#FFFFFF', fontSize: (candidate.name || '').length > 20 ? 20 : (candidate.name || '').length > 14 ? 24 : 28, fontWeight: '800', flexShrink: 1 }}>
+                    {candidate.name}{candidate.age ? ` ${candidate.age}` : ''}
+                  </RNText>
+                  {candidate.isFaceVerified ? (
+                    <FeatureIcon
+                      accessibilityLabel="ยืนยันใบหน้าแล้ว"
+                      color="#38BDF8"
+                      name="checkmark.seal.fill"
+                      size={22}
+                    />
                   ) : null}
                 </View>
-                <RNText numberOfLines={1} style={{ color: 'rgba(255,255,255,0.9)', fontSize: 13, fontWeight: '500' }}>
-                  {[getActivityLabel(candidate.activity, candidate.activityLabel, candidate.activities), formatDistance(candidate.distance)].filter(Boolean).join(' · ') || 'แตะเพื่อดูโปรไฟล์'}
-                </RNText>
+                                <PhotoInfoSwitcher slots={infoForPhoto.slots} group={infoForPhoto.group} />
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`ดูรายละเอียดโปรไฟล์เต็มของ ${candidate.name}`}
                 onPress={onPress}
-                style={({ pressed }) => ({ position: 'absolute', right: 18, bottom: 24, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? 'rgba(255,255,255,0.32)' : 'rgba(255,255,255,0.18)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)' })}
+                style={({ pressed }) => ({
+                  position: 'absolute',
+                  right: 18,
+                  bottom: 24,
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#FFFFFF',
+                  shadowColor: '#000000',
+                  shadowOffset: { width: 0, height: 2 },
+                  shadowOpacity: 0.25,
+                  shadowRadius: 5,
+                  opacity: pressed ? 0.85 : 1,
+                })}
               >
-                <FeatureIcon color="#FFFFFF" name="arrow.up" size={23} />
+                <FeatureIcon color="#111827" name="arrow.up" size={20} />
               </Pressable>
               {onRewind ? (
                 <Pressable
@@ -1050,7 +1127,31 @@ function ProfileCard({ candidate, photoMountEpoch, onPress, onRewind }) {
 }
 
 
-function DiscoveryShortcuts({ matchedCount = 0 }) {
+function DiscoveryActionRow({ disabled, onLike, onPass, onSuperLike }) {
+  const palette = usePalette();
+  const circleModifiers = [frame({ width: 58, height: 58 }), glassEffect({ glass: { variant: 'regular' }, shape: 'circle' })];
+  return (
+    <HStack spacing={18} alignment="center" modifiers={[frame({ maxWidth: Infinity, alignment: 'center' }), padding({ vertical: 4 })]}>
+      <Button onPress={disabled ? () => {} : onPass} modifiers={[buttonStyle('plain'), accessibilityLabel('ข้ามคนนี้')]}>
+        <HStack alignment="center" modifiers={circleModifiers}>
+          <Image color="#EF4444" size={22} systemName="xmark" />
+        </HStack>
+      </Button>
+      <Button onPress={disabled ? () => {} : onSuperLike} modifiers={[buttonStyle('plain'), accessibilityLabel('ส่ง Super Like')]}>
+        <HStack alignment="center" modifiers={circleModifiers}>
+          <Image color="#3B82F6" size={20} systemName="star.fill" />
+        </HStack>
+      </Button>
+      <Button onPress={disabled ? () => {} : onLike} modifiers={[buttonStyle('plain'), accessibilityLabel('ถูกใจและขอเชื่อมต่อเป็นเพื่อน')]}>
+        <HStack alignment="center" modifiers={circleModifiers}>
+          <Image color={palette.coral} size={22} systemName="heart.fill" />
+        </HStack>
+      </Button>
+    </HStack>
+  );
+}
+
+function DiscoveryShortcuts({ matchedCount = 0, onMessage }) {
   return (
     <HStack spacing={10} alignment="center" modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
       <ShortcutCircle
@@ -1059,6 +1160,13 @@ function DiscoveryShortcuts({ matchedCount = 0 }) {
         systemImage="flame.fill"
         value={`${matchedCount}`}
       />
+      {onMessage ? (
+        <ShortcutCircle
+          label="ส่งข้อความ..."
+          onPress={onMessage}
+          systemImage="bubble.left.fill"
+        />
+      ) : null}
     </HStack>
   );
 }
@@ -1078,7 +1186,7 @@ function ShortcutCircle({ iconColor, label, onPress, systemImage, value = '' }) 
         spacing={6}
         modifiers={[
           padding({ horizontal: 11, vertical: 7 }),
-          background(palette.circle, shapes.capsule()),
+          glassEffect({ glass: { variant: 'regular' }, shape: 'capsule' }),
         ]}
       >
         <Image color={iconColor || palette.coral} size={12} systemName={systemImage} />

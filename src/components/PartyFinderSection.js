@@ -15,6 +15,8 @@ import { useAppFeed, useAppProfile } from '../context/AppContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { radius, spacing, useTheme } from '../theme';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from './LiquidGlassSurface';
+import { getSpotCampusLabel } from '../utils/placeDetails';
+import { SkeletonRows } from './SkeletonRows';
 
 
 function startMillis(party) {
@@ -112,6 +114,11 @@ export function sortAndRefitMeetups(parties = [], now = new Date()) {
       ...urgency,
     };
   }).sort((a, b) => {
+    const aVip = a.isVip || a.isPinned ? 1 : 0;
+    const bVip = b.isVip || b.isPinned ? 1 : 0;
+    if (aVip !== bVip) {
+      return bVip - aVip;
+    }
     if (a.rank !== b.rank) {
       return a.rank - b.rank;
     }
@@ -204,6 +211,7 @@ function PartyDetailModal({
   const hostName = mine ? (currentProfile?.nickname || currentProfile?.name || party.host?.name || 'ตี้ของคุณ') : (party.host?.name || 'ผู้ใช้ ม.อ.');
   const hostFaculty = mine ? (currentProfile?.faculty || party.host?.faculty) : party.host?.faculty;
   const hostYear = mine ? (currentProfile?.year || party.host?.year) : party.host?.year;
+  const partyCampus = party.campusName || getSpotCampusLabel(spot);
 
   return (
     <Modal visible={visible} animationType={Platform.OS === 'ios' ? 'slide' : 'none'} transparent onRequestClose={onClose} onDismiss={flushAction}>
@@ -249,7 +257,7 @@ function PartyDetailModal({
                   </View>
                 </View>
                 <Text style={[styles.modalHostFaculty, { color: colors.inkMuted }]}>
-                  {[hostFaculty, hostYear].filter(Boolean).join(' · ') || 'นักศึกษา ม.อ.'}
+                  {[partyCampus, hostFaculty, hostYear].filter(Boolean).join(' · ') || 'นักศึกษา'}
                 </Text>
               </View>
             </NativeCard>
@@ -484,6 +492,7 @@ function PartyCard({ party, spot, colors, busy, onSelect, onJoin, onWithdraw, on
   const hostName = mine ? (currentProfile?.nickname || currentProfile?.name || party.host?.name || 'ตี้ของคุณ') : (party.host?.name || 'เพื่อน ม.อ.');
   const hostFaculty = mine ? (currentProfile?.faculty || party.host?.faculty) : party.host?.faculty;
   const hostYear = mine ? (currentProfile?.year || party.host?.year) : party.host?.year;
+  const cardCampus = party.campusName || getSpotCampusLabel(spot);
   const members = Number(party.acceptedCount || party.memberCount || party.memberIds?.length || 1);
   const capacity = Number(party.maxPeople || 2);
   const remaining = Math.max(0, capacity - members);
@@ -497,6 +506,12 @@ function PartyCard({ party, spot, colors, busy, onSelect, onJoin, onWithdraw, on
       <View>
         <PartyPhoto spot={spot} party={party} colors={colors} />
         <View pointerEvents="none" style={styles.photoOverlayTop}>
+          {(party.isVip || party.isPinned) ? (
+            <View style={[styles.overlayBadge, { backgroundColor: '#F59E0B' }]}>
+              <FeatureIcon name="crown.fill" size={11} color="#FFFFFF" />
+              <Text style={[styles.overlayBadgeText, { color: '#FFFFFF', fontWeight: '700' }]}>VIP HOST</Text>
+            </View>
+          ) : null}
           <View style={styles.overlayBadge}>
             <View style={[styles.overlayDot, { backgroundColor: status.color === colors.inkMuted ? '#C9CED6' : status.color }]} />
             <Text style={styles.overlayBadgeText}>{status.text}</Text>
@@ -517,7 +532,7 @@ function PartyCard({ party, spot, colors, busy, onSelect, onJoin, onWithdraw, on
           <HostAvatar uri={hostAvatarUri} name={hostName} size={34} colors={colors} />
           <View style={styles.hostMeta}>
             <Text style={[styles.hostName, { color: colors.ink }]} numberOfLines={1}>{hostName}</Text>
-            <Text style={[styles.hostSub, { color: colors.inkMuted }]} numberOfLines={1}>{[hostFaculty, hostYear].filter(Boolean).join(' · ') || 'นักศึกษา ม.อ.'}</Text>
+            <Text style={[styles.hostSub, { color: colors.inkMuted }]} numberOfLines={1}>{[cardCampus, hostFaculty, hostYear].filter(Boolean).join(' · ') || 'นักศึกษา'}</Text>
           </View>
           <View style={[styles.capacityPill, { backgroundColor: colors.primarySoft }]}>
             <FeatureIcon name="person.2.fill" size={13} color={colors.primary} />
@@ -731,7 +746,7 @@ export default function PartyFinderSection({
   const empty = (
       loading ? (
         <NativeCard style={[styles.stateCard, { borderColor: colors.line, backgroundColor: colors.card }]}>
-          <ActivityIndicator color={colors.primary} />
+          <SkeletonRows count={3} label="กำลังโหลดรายการตี้" />
           <Text style={[styles.stateText, { color: colors.inkMuted }]}>กำลังโหลดรายการตี้...</Text>
         </NativeCard>
       ) : !visible.length && !error ? (

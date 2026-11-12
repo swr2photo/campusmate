@@ -10,6 +10,7 @@ import FeatureIcon from './FeatureIcon';
 import PlacePhoto from './PlacePhoto';
 import { CAMPUS_CENTER, externalMapUrl, getSpotCoordinates } from '../utils/mapCoordinates';
 import { useTheme } from '../theme';
+import { SkeletonBox } from './LikesSkeleton';
 
 export function openInExternalMaps(spot) {
   return Linking.openURL(externalMapUrl(spot)).catch(() => {});
@@ -73,7 +74,7 @@ export default function CampusMapView({ spots = [], selectedSpot, onSelectSpot, 
       </Pressable>
     </View>}
     {configured && !loaded && !error ? <View pointerEvents="none" style={[styles.loading, { backgroundColor: colors.card }]}>
-      <ActivityIndicator color={colors.primary} /><Text style={{ color: colors.ink }}>กำลังโหลดแผนที่...</Text>
+      <SkeletonBox width="100%" height="100%" borderRadius={0} />
     </View> : null}
     {configured ? <Pressable accessibilityRole="button" accessibilityLabel="ไปยังตำแหน่งของฉัน" disabled={locating}
       onPress={recenter} style={[styles.recenter, { backgroundColor: colors.card }]}>

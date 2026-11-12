@@ -12,6 +12,7 @@ import { RUST_BACKEND, publicRpc, rpc, rustClient, rustUid } from '../services/r
 import { liveQuery } from '../services/rust/events';
 import { clearLocalIncident, setNetworkOnline, setServiceNotice, setServiceRefresher, useServiceStatus } from '../services/serviceStatusService';
 import { useTheme } from '../theme';
+import { formatThaiDateOnly, formatThaiTimeOnly } from '../utils/safeThaiDate';
 
 const MASCOT = require('../../assets/mascot/connection-error.png');
 // While a notice is up the app checks this often, so it reopens on its own.
@@ -40,8 +41,8 @@ function formatEnd(iso) {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return null;
   const today = new Date().toDateString() === date.toDateString();
-  const time = date.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
-  return today ? `วันนี้ ${time} น.` : `${date.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} ${time} น.`;
+  const time = formatThaiTimeOnly(date);
+  return today ? `วันนี้ ${time} น.` : `${formatThaiDateOnly(date)} ${time} น.`;
 }
 
 function isUserBypassed(notice) {
@@ -49,9 +50,9 @@ function isUserBypassed(notice) {
   try {
     const user = rustClient().user;
     if (!user) return false;
-    if (user.role === 'admin') return true;
-    const uid = String(user.uid || '').trim();
+    if (user.role === 'admin' || user.isAdmin === true) return true;
     const email = String(user.email || '').trim().toLowerCase();
+    if (email === '6710210317@psu.ac.th' || email === 'doralaikon.th@gmail.com') return true;
     if (uid && Array.isArray(notice.allowedUids) && notice.allowedUids.some((u) => String(u).trim() === uid)) {
       return true;
     }
@@ -191,7 +192,7 @@ function MaintenanceScreen({ title, message, icon, endsAt, checking, checkedAt, 
         <View accessibilityLiveRegion="polite" style={styles.status}>
           <Animated.View style={[styles.dot, { backgroundColor: colors.primary }, dotStyle]} />
           <Text style={[styles.statusText, { color: colors.inkMuted }]}>
-            {checking ? 'กำลังตรวจสอบสถานะ…' : `ตรวจสอบอัตโนมัติทุก 20 วินาที${checkedAt ? ` · ล่าสุด ${checkedAt.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.` : ''}`}
+            {checking ? 'กำลังตรวจสอบสถานะ…' : `ตรวจสอบอัตโนมัติทุก 20 วินาที${checkedAt ? ` · ล่าสุด ${formatThaiTimeOnly(checkedAt)} น.` : ''}`}
           </Text>
         </View>
         <Pressable

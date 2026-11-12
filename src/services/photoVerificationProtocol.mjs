@@ -35,6 +35,8 @@ const MESSAGES = {
   'resource-exhausted': 'ลองหลายครั้งติดกันเกินไป กรุณารอสักครู่แล้วลองใหม่',
   AWAITING_RESULT: 'ยังไม่ได้รับผลการตรวจ กรุณาลองอีกครั้ง',
   SESSION_EXPIRED: 'หมดเวลาการตรวจ กรุณาเริ่มใหม่',
+  SUPERSEDED: 'มีการเริ่มยืนยันใบหน้ารอบใหม่แล้ว กรุณาใช้รอบล่าสุดหรือเริ่มใหม่',
+  ACCOUNT_DELETED: 'บัญชีนี้ถูกลบแล้ว ไม่สามารถยืนยันใบหน้าได้',
   IMAGE_CHANGED: 'รูปโปรไฟล์เปลี่ยนระหว่างตรวจ กรุณาเริ่มใหม่',
   LIVENESS_NOT_CONFIRMED: 'ยืนยันใบหน้าจริงไม่สำเร็จ กรุณาอยู่ในที่สว่าง มองกล้องตรง แล้วลองใหม่',
   FACE_NOT_MATCHED: 'ใบหน้าไม่ตรงกับรูปโปรไฟล์หลัก กรุณาใช้รูปหลักที่เห็นใบหน้าตนเองชัดเจน',
@@ -206,8 +208,8 @@ export function createPhotoVerification({ client, bridge, consentVersion, syncBa
      * server passed the last step; `submit(step, base64Jpeg)` sends a frame,
      * or an array of up to three recent frames.
      * `previewWithoutLiveness` (development builds only) lets a build without
-     * the AWS module run the gestures, then stops before the AWS check; the
-     * server never grants a badge without that check.
+     * the AWS module run the gestures for UI testing, then returns
+     * LIVENESS_PREVIEW_ONLY; it never grants a badge.
      */
     async run({
       consent, noFlash = false, candidateAvatarUri = null, onStage = () => {}, performGestures = null,
@@ -229,6 +231,8 @@ export function createPhotoVerification({ client, bridge, consentVersion, syncBa
         return failure(codeOf(error));
       }
       if (signal?.aborted) return failure('CANCELLED');
+      // The server skips the check for admin accounts; no camera or attempt is created.
+      if (session?.status === 'NOT_REQUIRED') return { status: 'NOT_REQUIRED', badge: null, reason: 'ADMIN_BYPASS', message: 'บัญชีผู้ดูแลระบบไม่ต้องยืนยันใบหน้า' };
       if (!UUID.test(session?.verificationId || '') || typeof session?.sessionId !== 'string') {
         return failure('SERVICE_UNAVAILABLE');
       }
@@ -259,7 +263,11 @@ export function createPhotoVerification({ client, bridge, consentVersion, syncBa
         }
       }
       if (signal?.aborted) return failure('CANCELLED');
-      if (!livenessReady) return failure(gestures ? 'LIVENESS_PREVIEW_ONLY' : 'NATIVE_UNAVAILABLE');
+      if (!livenessReady) {
+        // Completing the gesture preview is not an AWS liveness decision.
+        // Never return VERIFIED without the native stream and server /complete.
+        return failure(gestures ? 'LIVENESS_PREVIEW_ONLY' : 'NATIVE_UNAVAILABLE');
+      }
       onStage('capturing');
       let streamed;
       try {

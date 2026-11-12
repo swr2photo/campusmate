@@ -7,7 +7,7 @@ import { useIsTabPreview } from '../context/TabPreviewContext';
 import FilterSegment from '../components/FilterSegment';
 import AvatarStatusRing from '../components/status/AvatarStatusRing';
 import { presenceStatus } from '../utils/userStatus';
-import { compareConversationsByActivity } from '../utils/conversationOrder';
+import { compareConversationsByActivity, compareConversationsForInbox } from '../utils/conversationOrder';
 
 import { chatMemberSettings, chatUnreadState, latestChatSnippet, formatInboxTimestamp, chatReadStatus } from '../utils/inboxPresentation';
 import { useChatPresence } from '../context/ChatPresenceContext';
@@ -29,15 +29,18 @@ import { openChatRoom } from '../utils/openChatRoom';
 import { useConfirm } from '../context/ConfirmContext';
 import TabsBlurTargetContext from '../context/TabsBlurTargetContext';
 import { useAppActions, useAppConversations, useAppProfile } from '../context/AppContext';
-import { IosLikeAvatar, IosLikeHeader, IosLikeScreen, IconButton } from '../components/iosLike';
+import { IosLikeAvatar, IosLikeScreen, IconButton } from '../components/iosLike';
 import ChatPreviewModal from '../components/ChatPreviewModal';
+import ChatStreakBadge from '../components/ChatStreakBadge';
 import { warmChatPreviewMedia } from '../services/chatPreviewMedia';
 import FeatureIcon from '../components/FeatureIcon';
+import GroupAvatar from '../components/GroupAvatar';
 import { GroupChatRow, GroupChatInboxStatus } from '../components/GroupChatListSection';
 import useGroupChatInbox from '../hooks/useGroupChatInbox';
 import { spacing, type, radius, useTheme } from '../theme';
 import { TourTarget } from '../context/AppTourContext';
 import { prefetchBrowseMusicTracks } from '../services/spotifyService';
+import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
 import ChatScreenIOS from './ChatScreen.ios';
 
 const SWIPE_DELETE_WIDTH = 88;
@@ -48,6 +51,8 @@ function ChatScreenNonIOS() {
   useEffect(() => { void prefetchBrowseMusicTracks().catch(() => {}); }, []);
   const { colors, isDark } = useTheme();
   const { confirm } = useConfirm();
+  // Android: the glass tab bar floats over the inbox; keep the last row clear of it.
+  const tabBarInset = useFloatingTabBarInset();
   const conversationInbox = useAppConversations();
   const { conversations = [] } = conversationInbox;
   const { profile } = useAppProfile();
@@ -79,8 +84,14 @@ function ChatScreenNonIOS() {
       if (unreadOnly && !chatUnreadState(conversation, currentUserId).unread) return false;
       if (!normalizedQuery) return true;
       return `${conversation.name || ''} ${conversation.lastMessage || ''}`.toLowerCase().includes(normalizedQuery);
-    }).sort((a, b) => Number(chatMemberSettings(b, currentUserId).isPinned === true) - Number(chatMemberSettings(a, currentUserId).isPinned === true) || compareConversationsByActivity(a, b));
-  }, [conversations, currentUserId, deferredQuery, unreadOnly]);
+    });
+  }, [conversations, deferredQuery, unreadOnly]);
+
+  const inboxItems = useMemo(() => {
+    return [...groupInbox.items, ...visibleConversations].sort((a, b) => (
+      compareConversationsForInbox(a, b, currentUserId)
+    ));
+  }, [groupInbox.items, visibleConversations, currentUserId]);
 
   const unreadConversationsCount = useMemo(() => {
     return conversations.reduce((count, conv) => {
@@ -176,13 +187,12 @@ function ChatScreenNonIOS() {
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || windowWidth >= 700;
   const screenContent = (
     <IosLikeScreen>
-      {isAndroid ? <IosLikeHeader title="ข้อความ" /> : null}
       <FlatList
-        contentContainerStyle={[styles.content, isTablet && styles.tabletContent]}
+        contentContainerStyle={[styles.content, isTablet && styles.tabletContent, tabBarInset > 0 && { paddingBottom: tabBarInset + spacing.lg }]}
         contentInsetAdjustmentBehavior="automatic"
         initialNumToRender={8}
         maxToRenderPerBatch={5}
-        data={[...groupInbox.items, ...visibleConversations].sort(compareConversationsByActivity)}
+        data={inboxItems}
         keyExtractor={(item) => `${item.kind === 'group' ? 'group' : 'direct'}:${item.id}`}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -209,10 +219,10 @@ function ChatScreenNonIOS() {
         renderItem={renderConversation}
         ListFooterComponent={(
           <>
-            {groupInbox.items.length + visibleConversations.length > 0 ? (
+            {inboxItems.length > 0 ? (
               <ConversationInboxStatus inbox={conversationInbox} retry={retryConversations} groupRetry={groupInbox.retry} groupError={groupInbox.error} />
             ) : null}
-            {groupInbox.items.length + visibleConversations.length > 0 || groupInbox.error ? (
+            {inboxItems.length > 0 || groupInbox.error ? (
               <GroupChatInboxStatus inbox={groupInbox} />
             ) : null}
           </>
@@ -387,7 +397,10 @@ const ConversationRow = React.memo(function ConversationRow({
     onPreview?.(conversation);
   };
   return (
-    <SwipeableConversationRow contentBackgroundColor={colors.canvas} onDelete={() => onDelete?.(conversation)}>
+    <SwipeableConversationRow
+      contentBackgroundColor={pinned ? (isDark ? 'rgba(99, 102, 241, 0.08)' : 'rgba(99, 102, 241, 0.04)') : colors.canvas}
+      onDelete={() => onDelete?.(conversation)}
+    >
       <Pressable
         accessibilityLabel={isGroup ? `แชตกลุ่ม ${displayName}${unreadCount > 0 ? ' มีข้อความที่ยังไม่อ่าน' : ''}` : `คุยกับ ${conversation.name}${readStatus ? `, ${readStatus}` : ''}`}
         accessibilityRole="button"
@@ -399,30 +412,63 @@ const ConversationRow = React.memo(function ConversationRow({
         onPress={handlePress}
         style={({ pressed }) => [
           styles.conversationRow,
+          pinned && styles.pinnedRow,
           {
             backgroundColor: pressed
               ? (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)')
-              : colors.canvas,
+              : (pinned
+                ? (isDark ? 'rgba(99, 102, 241, 0.08)' : 'rgba(99, 102, 241, 0.04)')
+                : colors.canvas),
+            borderColor: pinned
+              ? (isDark ? 'rgba(99, 102, 241, 0.28)' : 'rgba(99, 102, 241, 0.18)')
+              : 'transparent',
           },
         ]}
       >
-        {/* Ring shows real presence only (mint ripple online, moon when away). */}
-        <AvatarStatusRing status={isGroup ? null : presenceStatus(presence)} size={56}>
-          <IosLikeAvatar
-            cacheScope={isGroup ? `group:${conversation.id}` : conversation.profileId}
-            cacheVersion={isGroup ? undefined : conversation.participantProfiles?.[conversation.profileId]?.avatarRevision}
-            color={isGroup ? colors.primarySoft : conversation.avatarColor}
-            emoji={isGroup ? undefined : conversation.avatar}
-            icon={isGroup ? 'person.3.fill' : undefined}
-            size={56}
-            uri={isGroup ? undefined : conversation.avatarUri}
-          />
-        </AvatarStatusRing>
+        {isGroup ? (
+          <View style={styles.groupAvatarWrapper}>
+            <GroupAvatar
+              avatarUri={conversation.avatarUri || conversation.photoURL || null}
+              hostAvatar={conversation.hostAvatar || conversation.avatarUrls?.[0] || null}
+              memberAvatars={conversation.memberAvatars || conversation.avatarUrls?.slice(1) || []}
+              hostId={conversation.hostId || conversation.creatorId}
+              memberIds={conversation.memberIds || conversation.participants}
+              memberCount={conversation.memberCount}
+              partyId={conversation.id}
+              size={56}
+            />
+          </View>
+        ) : (
+          <AvatarStatusRing status={presenceStatus(presence)} size={56}>
+            <IosLikeAvatar
+              cacheScope={conversation.profileId}
+              cacheVersion={conversation.participantProfiles?.[conversation.profileId]?.avatarRevision}
+              color={conversation.avatarColor}
+              emoji={conversation.avatar}
+              size={56}
+              uri={conversation.avatarUri}
+            />
+          </AvatarStatusRing>
+        )}
         <View style={styles.conversationCopy}>
           <View style={styles.conversationHeading}>
-            <Text numberOfLines={1} style={[styles.conversationName, { color: colors.ink }, unread && styles.unreadName]}>{displayName}</Text>
-            {pinned ? <FeatureIcon name="pin.fill" size={12} color={colors.accentText} /> : null}
-            <Text style={[styles.conversationTime, { color: colors.inkMuted }]}>{timeLabel}</Text>
+            <View style={styles.nameStreakRow}>
+              <Text numberOfLines={1} style={[styles.conversationName, { color: colors.ink }, unread && styles.unreadName]}>{displayName}</Text>
+              {!isGroup ? <ChatStreakBadge compact streak={conversation.streak} /> : null}
+            </View>
+            {pinned ? (
+              <View style={[
+                styles.pinnedChip,
+                {
+                  backgroundColor: isDark ? 'rgba(99, 102, 241, 0.22)' : 'rgba(99, 102, 241, 0.1)',
+                  borderColor: isDark ? 'rgba(99, 102, 241, 0.4)' : 'rgba(99, 102, 241, 0.22)',
+                }
+              ]}>
+                <FeatureIcon name="pin.fill" size={10} color="#6366F1" />
+                <Text style={[styles.pinnedChipText, { color: isDark ? '#A5B4FC' : '#4F46E5' }]}>ปักหมุด</Text>
+              </View>
+            ) : null}
+            <Text style={[styles.conversationTime, { color: pinned ? (isDark ? '#A5B4FC' : '#4F46E5') : colors.inkMuted, fontWeight: pinned ? '700' : '400' }]}>{timeLabel}</Text>
           </View>
           <View style={styles.conversationPreviewRow}>
             <Text numberOfLines={1} style={[styles.partnerSubtitle, { color: unread ? colors.ink : colors.inkMuted }, unread && styles.unreadPreview]}>{snippet}</Text>
@@ -439,6 +485,7 @@ const ConversationRow = React.memo(function ConversationRow({
 
 function areConversationRowPropsEqual(previous, next) {
   return previous.conversation === next.conversation
+    && previous.conversation?.streak === next.conversation?.streak
     && previous.currentUserId === next.currentUserId
     && previous.onDelete === next.onDelete
     && previous.onPreview === next.onPreview
@@ -462,11 +509,31 @@ const styles = StyleSheet.create({
   swipeDeleteButton: { alignItems: 'center', flex: 1, justifyContent: 'center', width: SWIPE_DELETE_WIDTH },
   swipeDeletePressed: { opacity: 0.75 },
   swipeDeleteText: { color: '#FFFFFF', fontSize: type.caption, fontWeight: '800', marginTop: 3 },
-  conversationRow: { alignItems: 'center', borderRadius: 16, flexDirection: 'row', gap: 14, paddingHorizontal: 8, paddingVertical: 10 },
+  conversationRow: { alignItems: 'center', borderRadius: 16, flexDirection: 'row', gap: 14, paddingHorizontal: 12, paddingVertical: 12 },
+  pinnedRow: {
+    borderRadius: 18,
+    borderWidth: 1,
+    marginVertical: 2,
+  },
+  pinnedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pinnedChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  groupAvatarWrapper: { alignItems: 'center', height: 65, justifyContent: 'center', width: 65 },
   conversationCopy: { flex: 1, minWidth: 0, paddingRight: spacing.xs, justifyContent: 'center' },
-  conversationHeading: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  conversationHeading: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  nameStreakRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
   conversationPreviewRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
-  conversationName: { flex: 1, minWidth: 0, fontSize: type.headline, fontWeight: '700' },
+  conversationName: { flexShrink: 1, fontSize: type.headline, fontWeight: '700' },
   conversationTime: { flexShrink: 0, fontSize: 11 },
   readStatus: { fontSize: 12, marginTop: 3 },
   unreadBadge: { minWidth: 10, minHeight: 10, borderRadius: 12, paddingHorizontal: 5, justifyContent: 'center', alignItems: 'center' },

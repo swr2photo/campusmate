@@ -2,7 +2,7 @@ import { markPushInboxRead } from '../services/notificationInboxService';
 import React, { useEffect, useRef, useState } from 'react';
 import { router, useGlobalSearchParams, usePathname } from 'expo-router';
 import { AppState, Platform } from 'react-native';
-import { useAppProfile, useAppSync } from '../context/AppContext';
+import { useAppActions, useAppConversations, useAppProfile, useAppSync } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
 import { useMembership } from '../context/MembershipContext';
@@ -18,6 +18,7 @@ import {
   unregisterPushNotificationsAsync,
 } from '../services/notificationService';
 import { openChatRoom } from '../utils/openChatRoom';
+import { notifyBackendChange } from '../services/rust/events';
 import { showInAppNotification } from './InAppNotificationBanner';
 
 let lastNotificationOpenKey = '';
@@ -53,6 +54,10 @@ function openNotification(data, openIncomingCallFromNotification, route = {}) {
   const partyId = typeof data.partyId === 'string' ? data.partyId : '';
 
   if (type === 'moderation_warning') { router.push('/notifications'); return; }
+  if (type === 'mfa_login_approval') {
+    notifyBackendChange('mfa', typeof data.approvalId === 'string' ? data.approvalId : null);
+    return;
+  }
 
   if (type === 'admin_announcement') {
     const target = String(data.route || '/home');
@@ -129,6 +134,8 @@ export default function NotificationManager() {
   const { isOnline } = useAppSync();
   const { openIncomingCallFromNotification, rejectCall } = useCall();
   const { plus } = useMembership();
+  const { conversations = [] } = useAppConversations();
+  const { sendMessage } = useAppActions();
   const pathname = usePathname();
   const params = useGlobalSearchParams();
   const [retryKey, setRetryKey] = useState(0);
@@ -294,7 +301,7 @@ export default function NotificationManager() {
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
 
     // Foreground Push Notification Listener:
-    // When a notification arrives while the user is inside the app, display Instagram-style top banner!
+    // When a notification arrives while the user is inside the app, display top banner with quick reply!
     const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
       const content = notification?.request?.content;
       const data = content?.data || {};
@@ -302,6 +309,29 @@ export default function NotificationManager() {
       const type = String(data.type || '');
 
       if (type === 'admin_announcement' && !teamNotificationsEnabled) return;
+
+      if (type === 'peer_key_request') {
+        if (data.conversationId && data.targetUserId && data.newDeviceId) {
+          const { handlePeerKeyRecoveryRequest } = require('../services/chatEncryptionService');
+          void handlePeerKeyRecoveryRequest({
+            conversationId: data.conversationId,
+            targetUserId: data.targetUserId,
+            newDeviceId: data.newDeviceId,
+          });
+        }
+        return;
+      }
+
+      if (type === 'mfa_login_approval') {
+        notifyBackendChange('mfa', typeof data.approvalId === 'string' ? data.approvalId : null);
+        return;
+      }
+
+      const currentPath = String(routeRef.current?.pathname || '');
+      // Suppress if the user is currently on the notifications screen ("ไม่ต้องแจ้งเตือนในหน้าแจ้งเตือน")
+      if (currentPath === '/notifications' || currentPath.includes('notifications')) {
+        return;
+      }
 
       // Suppress if the user is already viewing this exact chat room
       if (type === 'message' && conversationId && routeRef.current?.chatId === conversationId) {
@@ -312,12 +342,22 @@ export default function NotificationManager() {
         return;
       }
 
+      const canReply = (type === 'message' || Boolean(conversationId)) && typeof sendMessage === 'function';
+
       showInAppNotification({
         title: content?.title || 'CampusMate',
         message: content?.body || '',
         avatarUri: data.avatarUri || data.notificationAvatarUri || null,
         type: type || 'general',
         data,
+        canReply,
+        onReply: canReply
+          ? async (replyText) => {
+              if (conversationId && typeof sendMessage === 'function') {
+                await sendMessage(conversationId, replyText);
+              }
+            }
+          : null,
         onPress: () => {
           dispatchNotification(data);
         },
@@ -328,7 +368,83 @@ export default function NotificationManager() {
       responseSubscription.remove();
       receivedSubscription.remove();
     };
-  }, [dispatchNotification, user?.id, teamNotificationsEnabled]);
+  }, [dispatchNotification, user?.id, teamNotificationsEnabled, sendMessage]);
+
+  const lastKnownConversationsRef = useRef(new Map());
+  const initialHydrationDoneRef = useRef(false);
+
+  // Real-time message listener:
+  // When another user sends a chat message while this user is browsing the app outside that chat room,
+  // show the top heads-up banner with quick reply box, but do NOT show if in the notifications screen.
+  useEffect(() => {
+    if (!user?.id || !Array.isArray(conversations) || conversations.length === 0) return;
+
+    if (!initialHydrationDoneRef.current) {
+      initialHydrationDoneRef.current = true;
+      conversations.forEach((conv) => {
+        if (!conv?.id) return;
+        const lastMsgAt = typeof conv.lastMessageAt === 'number'
+          ? conv.lastMessageAt
+          : (conv.lastMessageAt ? new Date(conv.lastMessageAt).getTime() : 0);
+        const lastMsgId = conv.lastMessageId || `${conv.id}:${lastMsgAt}:${conv.lastMessage || ''}`;
+        lastKnownConversationsRef.current.set(conv.id, { lastMsgAt, lastMsgId });
+      });
+      return;
+    }
+
+    const currentPath = String(routeRef.current?.pathname || '');
+    const isNotificationsScreen = currentPath === '/notifications' || currentPath.includes('notifications');
+
+    conversations.forEach((conv) => {
+      if (!conv?.id) return;
+      const lastMsgAt = typeof conv.lastMessageAt === 'number'
+        ? conv.lastMessageAt
+        : (conv.lastMessageAt ? new Date(conv.lastMessageAt).getTime() : 0);
+      const lastMsgId = conv.lastMessageId || `${conv.id}:${lastMsgAt}:${conv.lastMessage || ''}`;
+      const prev = lastKnownConversationsRef.current.get(conv.id);
+      lastKnownConversationsRef.current.set(conv.id, { lastMsgAt, lastMsgId });
+
+      if (!prev) return; // Ignore conversations loaded for the first time
+
+      const senderId = conv.lastMessageSenderId;
+      const isFromPartner = senderId && senderId !== user.id;
+      const isNewMessage = (lastMsgId !== prev.lastMsgId) && (lastMsgAt >= prev.lastMsgAt);
+      const isRecent = lastMsgAt > 0 ? (Date.now() - lastMsgAt < 45000) : false;
+
+      if (!isFromPartner || !isNewMessage || !isRecent) return;
+
+      // Do NOT notify if the user is in the notifications screen ("ไม่ต้องแจ้งเตือนในหน้าแจ้งเตือน")
+      if (isNotificationsScreen) return;
+
+      // Do NOT notify if the user is already inside this chat room
+      if (routeRef.current?.chatId === conv.id) return;
+
+      const title = conv.name || (conv.isGroup ? (conv.title || 'แชตกลุ่ม') : 'CampusMate');
+      const message = conv.lastMessage || 'ส่งข้อความถึงคุณ';
+
+      showInAppNotification({
+        title,
+        message,
+        avatarUri: conv.avatarUri || null,
+        type: 'message',
+        canReply: typeof sendMessage === 'function',
+        data: {
+          conversationId: conv.id,
+          type: 'message',
+          title,
+          avatarUri: conv.avatarUri,
+        },
+        onReply: async (replyText) => {
+          if (typeof sendMessage === 'function') {
+            await sendMessage(conv.id, replyText);
+          }
+        },
+        onPress: () => {
+          openChatRoomFromNotification(conv.id, routeRef.current);
+        },
+      });
+    });
+  }, [conversations, user?.id, sendMessage]);
 
   useEffect(() => {
     if (!notifyKitModule?.notifee || !user?.id) return undefined;

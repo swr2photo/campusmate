@@ -4,6 +4,8 @@
  * and RTCPeerConnection abstractions.
  */
 
+import { initializeNativeCallRuntime } from './nativeCallRuntime';
+
 export const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -12,25 +14,15 @@ export const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun4.l.google.com:19302' },
 ];
 
-/**
- * Check if native WebRTC module (react-native-webrtc) is available in current runtime
- */
-let nativeWebRTC = null;
-try {
-  nativeWebRTC = require('react-native-webrtc');
-} catch (e) {
-  // Native module not linked in current JS bundle / Expo Go
-}
-
 export function isWebRTCAvailable() {
-  return Boolean(nativeWebRTC && nativeWebRTC.RTCPeerConnection);
+  return Boolean(getWebRTC());
 }
 
 /**
  * Get WebRTC classes if available
  */
 export function getWebRTC() {
-  return nativeWebRTC;
+  return initializeNativeCallRuntime()?.webRTC ?? null;
 }
 
 /**
@@ -38,8 +30,9 @@ export function getWebRTC() {
  */
 export function createPeerConnection(customIceServers = null) {
   const iceServers = customIceServers || DEFAULT_ICE_SERVERS;
+  const nativeWebRTC = getWebRTC();
 
-  if (isWebRTCAvailable()) {
+  if (nativeWebRTC) {
     const { RTCPeerConnection } = nativeWebRTC;
     return new RTCPeerConnection({
       iceServers,
@@ -55,7 +48,8 @@ export function createPeerConnection(customIceServers = null) {
  * Request user audio/video media stream
  */
 export async function getUserMedia({ audio = true, video = false }) {
-  if (isWebRTCAvailable() && nativeWebRTC.mediaDevices?.getUserMedia) {
+  const nativeWebRTC = getWebRTC();
+  if (nativeWebRTC?.mediaDevices?.getUserMedia) {
     return await nativeWebRTC.mediaDevices.getUserMedia({
       audio,
       video: video

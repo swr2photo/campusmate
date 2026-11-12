@@ -33,7 +33,7 @@ export default function NotificationDetail({ notification, onClose, actionLabel,
           <Button label="ปิดรายละเอียดแจ้งเตือน" systemImage="xmark" onPress={onClose} modifiers={[buttonStyle('bordered'), labelStyle('iconOnly'), accessibilityLabel('ปิดรายละเอียดแจ้งเตือน'), tint(colors.ink)]} />
         </HStack>
         <Text modifiers={[font({ textStyle: 'title2', weight: 'bold' }), foregroundStyle(colors.ink), fixedSize({ horizontal: false, vertical: true }), textSelection(true)]}>{notification?.title || ''}</Text>
-        <ScrollView modifiers={[frame({ height: bodyHeight, maxWidth: Infinity, alignment: 'leading' })]}>
+        <ScrollView modifiers={[frame({ height: bodyHeight }), frame({ maxWidth: Infinity, alignment: 'leading' })]}>
           <Text modifiers={[font({ textStyle: 'body' }), foregroundStyle(colors.inkMuted), frame({ maxWidth: Infinity, alignment: 'leading' }), fixedSize({ horizontal: false, vertical: true }), textSelection(true)]}>{body}</Text>
         </ScrollView>
         {actionLabel ? <Button label={actionLabel} onPress={() => { pendingAction.current = onAction; onClose(); }} modifiers={[buttonStyle('borderedProminent'), controlSize('large'), tint(colors.primary), frame({ maxWidth: Infinity })]} /> : null}

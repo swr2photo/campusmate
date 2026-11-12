@@ -6,6 +6,7 @@ import FeatureIcon from './FeatureIcon';
 import PlacePhoto from './PlacePhoto';
 import { PressScale } from './activities/motion';
 import { categoryMeta } from './activities/categories';
+import { getSpotCampusLabel } from '../utils/placeDetails';
 import { radius, shadow, useTheme } from '../theme';
 import { spotUsageCount } from '../utils/spotSearch.mjs';
 
@@ -17,10 +18,11 @@ const SELECTED_TEXT = '#0B7A55';
 export default React.memo(function PlacePreviewCard({ spot, selected = false, onPress, showUsage = false }) {
   const { colors, isDark } = useTheme();
   const meta = categoryMeta(spot.category);
+  const campusLabel = getSpotCampusLabel(spot);
   return (
     <PressScale>
       <Pressable nativeCardSurface accessibilityRole="button"
-        accessibilityLabel={`ดูรายละเอียด ${spot.name}${showUsage ? ` ${spotUsageCount(spot)} นัดหมายและตี้ใน 30 วัน` : ''}${spot.distance ? ` ห่าง ${spot.distance}` : ''}${selected ? ' จุดนัดหมายของคุณ' : ''}`}
+        accessibilityLabel={`ดูรายละเอียด ${spot.name}${campusLabel ? ` ${campusLabel}` : ''}${showUsage ? ` ${spotUsageCount(spot)} นัดหมายและตี้ใน 30 วัน` : ''}${spot.distance ? ` ห่าง ${spot.distance}` : ''}${selected ? ' จุดนัดหมายของคุณ' : ''}`}
         accessibilityHint="เปิดข้อมูลสถานที่ นัดหมาย ปักหมุด และแผนที่"
         onPress={() => onPress?.(spot)}
         style={({ pressed }) => [styles.card, shadow.card, {
@@ -37,7 +39,7 @@ export default React.memo(function PlacePreviewCard({ spot, selected = false, on
         </View>
         <View style={styles.copy}>
           <Text numberOfLines={showUsage ? 2 : 1} style={[styles.category, { color: selected ? (isDark ? colors.mint : SELECTED_TEXT) : colors.inkMuted }]}>
-            {showUsage ? `${spotUsageCount(spot).toLocaleString('th-TH')} นัดหมาย/ตี้ · 30 วัน` : selected ? 'จุดนัดหมายของคุณ' : spot.categoryLabel || 'สถานที่ใน ม.อ.'}
+            {showUsage ? `${spotUsageCount(spot).toLocaleString('th-TH')} นัดหมาย/ตี้ · 30 วัน` : selected ? 'จุดนัดหมายของคุณ' : `${campusLabel ? `${campusLabel} · ` : ''}${spot.categoryLabel || 'สถานที่'}`}
           </Text>
           <Text numberOfLines={2} style={[styles.name, { color: colors.ink }]}>{spot.name}</Text>
           <View style={styles.metaRow}>

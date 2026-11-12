@@ -1,9 +1,10 @@
 import { Pressable } from './NativePressable';
 import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import Text from './AppText';
 import FeatureIcon from './FeatureIcon';
 import { useTheme } from '../theme';
+import { SkeletonRows } from './SkeletonRows';
 
 // Keep status separate from cached rows: a failed refresh must not hide history.
 function SyncNotice({ colors, empty, retry }) {
@@ -38,9 +39,7 @@ export default function ConversationInboxStatus({ inbox, retry, groupRetry, empt
     // cached rows stay visible above it.
     return <SyncNotice colors={colors} empty={empty} retry={() => { retry?.(); groupRetry?.(); }} />;
   } else if (empty && (loading || groupLoading || !networkReady)) {
-    return <View accessible accessibilityRole="progressbar" accessibilityLabel="กำลังโหลดแชต" style={{ padding: 24, alignItems: 'center', gap: 12 }}>
-      <ActivityIndicator color={colors.primary} /><Text style={{ color: colors.inkMuted }}>กำลังโหลดแชต…</Text>
-    </View>;
+    return <SkeletonRows count={5} label="กำลังโหลดแชต" />;
   } else if (empty) {
     title = filtered ? 'ไม่พบข้อความ' : 'ยังไม่มีแชต';
     detail = filtered ? 'ลองเปลี่ยนคำค้นหาหรือตัวกรอง' : 'เมื่อคุณรับคำขอถูกใจหรือเข้าร่วมตี้ ห้องสนทนาจะปรากฏที่นี่';

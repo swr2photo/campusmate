@@ -11,6 +11,7 @@ const SPOTIFY_GREEN = '#1DB954';
 export default function SpotifyTasteMatchCard({
   matchResult,
   peerName = 'เพื่อน',
+  hideTitle = false,
 }) {
   const { colors, isDark } = useTheme();
 
@@ -33,12 +34,14 @@ export default function SpotifyTasteMatchCard({
       ]}
     >
       <View style={styles.headerRow}>
-        <View style={styles.titleWithIcon}>
-          <FontAwesome5 name="spotify" size={18} color={SPOTIFY_GREEN} style={{ marginRight: 6 }} />
-          <Text style={[styles.cardTitle, { color: isDark ? '#FFFFFF' : '#14532D' }]}>
-            ความเข้ากันทางดนตรี
-          </Text>
-        </View>
+        {!hideTitle ? (
+          <View style={styles.titleWithIcon}>
+            <FontAwesome5 name="spotify" size={18} color={SPOTIFY_GREEN} style={{ marginRight: 6 }} />
+            <Text style={[styles.cardTitle, { color: isDark ? '#FFFFFF' : '#14532D' }]}>
+              ความเข้ากันทางดนตรี
+            </Text>
+          </View>
+        ) : <View />}
         <View style={[styles.scoreBadge, { backgroundColor: badgeColor }]}>
           <Text style={styles.scoreText}>{score}% MATCH</Text>
         </View>

@@ -36,8 +36,9 @@ const TOP_BAR_GAP = 12;
 // How much of the map the collapsed bottom panel covers.
 const PANEL_OVERLAP = 28;
 const SPOT_BY_ID = Object.fromEntries(CAMPUS_SPOTS.map((spot) => [spot.id, spot]));
-const LATS = CAMPUS_SPOTS.map((spot) => spot.latitude).filter(Number.isFinite);
-const LONS = CAMPUS_SPOTS.map((spot) => spot.longitude).filter(Number.isFinite);
+const PSU_HATYAI_SPOTS = getSpotsForCampus(CAMPUS_SPOTS, 'psu-hatyai');
+const LATS = PSU_HATYAI_SPOTS.map((spot) => spot.latitude).filter(Number.isFinite);
+const LONS = PSU_HATYAI_SPOTS.map((spot) => spot.longitude).filter(Number.isFinite);
 const BOUNDS = { minLat: Math.min(...LATS), maxLat: Math.max(...LATS), minLon: Math.min(...LONS), maxLon: Math.max(...LONS) };
 
 // Landmarks drawn on the map. Only places with verified coordinates in the

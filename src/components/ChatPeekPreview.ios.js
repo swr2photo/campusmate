@@ -284,8 +284,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   messageList: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
+    paddingHorizontal: 18,
+    paddingTop: 20,
+    paddingBottom: 24,
   },
   emptyList: {
     alignItems: 'center',

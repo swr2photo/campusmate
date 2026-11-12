@@ -8,7 +8,7 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { withTimeout } from '../utils/withTimeout';
-import { FlatList, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
 import { useAppActions, useAppFeed, useAppProfile } from '../context/AppContext';
@@ -30,6 +30,9 @@ import TabPageHeader, { StatusBarScrim } from '../components/TabPageHeader';
 import { getDisplayImageUri, useRemoteImage } from '../utils/useRemoteImage';
 import { motion, radius, spacing, type, useTheme } from '../theme';
 import { formatStudyYearLabel } from '../utils/studentId';
+import { getProfileUniversityLabel } from '../utils/discoveryPresentation';
+import { captureMatchSession, celebrateMatch, isMatchSessionCurrent } from '../utils/matchCelebration';
+import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
 
 // Matched card layout: card is 4:1 (width:height), profile photo is 4:3 with a
 // progressive blur toward the right. Actions are revealed by swiping the card left.
@@ -110,6 +113,8 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
   const locked = likesEntitlement.locked;
   const { confirm } = useConfirm();
   const styles = useMemo(() => getStyles(colors, isDark, isTablet), [colors, isDark, isTablet]);
+  // Android Likes tab: clear the floating glass tab bar (0 for the pushed /likes screen).
+  const tabBarInset = useFloatingTabBarInset();
 
   const {
     acceptedIncomingLikes = [],
@@ -141,7 +146,6 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
     { id: 'accepted', label: 'จับคู่แล้ว', badgeCount: acceptedIncomingLikes.length },
   ], [incomingCount, acceptedIncomingLikes.length]);
   const [processingId, setProcessingId] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasTimedOut, setHasTimedOut] = useState(false);
 
@@ -186,20 +190,6 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
 
   const membership = useMembership();
 
-  const handleRefresh = useCallback(async () => {
-    setRefreshing(true);
-    setHasTimedOut(false);
-    try {
-      if (typeof membership?.refresh === 'function') await membership.refresh().catch(() => {});
-      if (typeof refreshLikes === 'function') await refreshLikes();
-      if (typeof syncNow === 'function') await syncNow();
-    } catch (err) {
-      console.warn('[LikesScreen] handleRefresh error:', err);
-    } finally {
-      setRefreshing(false);
-    }
-  }, [membership, refreshLikes, syncNow]);
-
   const handleRetry = useCallback(async () => {
     setIsRetrying(true);
     setHasTimedOut(false);
@@ -216,16 +206,28 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
 
   const handleResponse = useCallback(async (like, response) => {
     if (processingId) return;
+    const matchSession = captureMatchSession();
 
     setProcessingId(like.id);
     try {
-      const conversationId = await respondToLike(like, response);
+      const result = await respondToLike(like, response, { withStatus: true });
+      if (!isMatchSessionCurrent(matchSession)) return;
       if (response === 'accept') {
+        const conversationId = typeof result === 'string' ? result : result?.conversationId;
         const targetConversationId = typeof conversationId === 'string'
           ? conversationId
           : await ensureConversation(like);
-        onToast?.(`จับคู่กับ ${like.name} แล้ว เริ่มแชตได้เลย`, 'success');
-        onOpenChat?.(targetConversationId);
+        const openChat = () => onOpenChat?.(targetConversationId);
+        if (result?.queued) {
+          onToast?.('บันทึกการตอบรับไว้แล้ว จะยืนยันเมื่อเชื่อมต่ออินเทอร์เน็ต', 'info');
+          openChat();
+          return;
+        }
+        const celebrated = await celebrateMatch({ partner: like, onOpenChat: openChat, session: matchSession });
+        if (!celebrated && isMatchSessionCurrent(matchSession)) {
+          onToast?.(`จับคู่กับ ${like.name} แล้ว เริ่มแชตได้เลย`, 'success');
+          openChat();
+        }
       } else {
         onToast?.('นำคำขอนี้ออกจากรายการแล้ว', 'info');
       }
@@ -352,9 +354,10 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
         onReject={handleReject}
         processing={processingId === item.id}
         styles={styles}
+        viewerCampus={me?.campus}
       />
     );
-  }, [activeTab, chemistryById, handleAccept, handleOpenChat, handleReject, handleRemoveMatch, processingId, styles]);
+  }, [activeTab, chemistryById, handleAccept, handleOpenChat, handleReject, handleRemoveMatch, me?.campus, processingId, styles]);
 
   return (
     <IosLikeScreen>
@@ -365,16 +368,8 @@ export default function LikesScreen({ onClose, onOpenChat, onToast, tabTitle }) 
         keyExtractor={(item) => item.id}
         numColumns={isTablet ? 2 : 1}
         columnWrapperStyle={isTablet ? styles.columnWrapper : undefined}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, tabBarInset > 0 && { paddingBottom: tabBarInset + spacing.lg }]}
         contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={handleRefresh}
-            colors={[colors.primary]}
-            tintColor={colors.primary}
-          />
-        }
         ListHeaderComponent={header}
         ListEmptyComponent={
           showSkeleton ? (
@@ -559,7 +554,7 @@ const LockedBlurredLikeCard = React.memo(function LockedBlurredLikeCard({ index 
   );
 });
 
-const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAccept, onOpenChat, onReject, onRemove, processing, styles }) {
+const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAccept, onOpenChat, onReject, onRemove, processing, styles, viewerCampus }) {
   const { colors, isDark } = useTheme();
   const cardStyles = styles || getStyles(colors, isDark);
   const imageUri = getDisplayImageUri(
@@ -571,9 +566,11 @@ const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAcc
   const handleRemovePress = () => onRemove?.(like);
   const handleOpenChatPress = () => onOpenChat?.(like);
 
-  const isVerified = like.isFaceVerified === true || like.isAdmin === true || like.faceVerificationStatus === 'verified';
+  const isAdmin = like.isAdmin === true || like.role === 'admin';
+  const isVerified = like.isFaceVerified === true || isAdmin || like.faceVerificationStatus === 'verified';
   const yearLabel = formatStudyYearLabel(like.year);
-  const subtitle = [like.faculty, yearLabel].filter(Boolean).join(' • ') || like.nickname || 'นักศึกษามหาวิทยาลัยสงขลานครินทร์';
+  const universityLabel = getProfileUniversityLabel(like, viewerCampus);
+  const subtitle = [universityLabel, like.faculty, yearLabel].filter(Boolean).join(' • ') || like.nickname || 'นักศึกษา';
 
   if (accepted) {
     return (
@@ -631,9 +628,9 @@ const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAcc
             {chemistry?.score != null ? (
               <CompatibilityRing score={chemistry.score} size={58} label={chemistry.source === 'server' ? 'เข้ากัน' : 'ชอบเหมือนกัน'} />
             ) : isVerified ? (
-              <View style={cardStyles.heroVerifiedPill}>
-                <FeatureIcon color={isDark ? '#38BDF8' : '#0284C7'} name="checkmark.seal.fill" size={12} />
-                <Text style={cardStyles.heroVerifiedText}>ยืนยันแล้ว</Text>
+              <View style={[cardStyles.heroVerifiedPill, isAdmin && { backgroundColor: colors.danger }]}>
+                <FeatureIcon color="#FFFFFF" name="checkmark.seal.fill" size={12} />
+                <Text style={cardStyles.heroVerifiedText}>{isAdmin ? 'ADMIN' : 'ยืนยันแล้ว'}</Text>
               </View>
             ) : null}
           </View>
@@ -644,7 +641,7 @@ const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAcc
                 {like.name}{like.age ? `, ${like.age}` : ''}
               </Text>
               {isVerified ? (
-                <FeatureIcon color="#38BDF8" name="checkmark.seal.fill" size={18} />
+                <FeatureIcon color={isAdmin ? colors.danger : '#38BDF8'} name="checkmark.seal.fill" size={18} />
               ) : null}
             </View>
             <Text numberOfLines={1} style={cardStyles.heroFacultyText}>
@@ -664,6 +661,7 @@ const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAcc
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={cardStyles.metaChips}>
+            {universityLabel ? <MetaChip icon="building.2" label={universityLabel} styles={cardStyles} /> : null}
             {yearLabel ? <MetaChip icon="graduationcap.fill" label={yearLabel} styles={cardStyles} /> : null}
             {like.activityLabel ? <MetaChip icon="figure.run" label={like.activityLabel} styles={cardStyles} /> : null}
             {like.location ? <MetaChip icon="mappin.and.ellipse" label={like.location} styles={cardStyles} /> : null}
@@ -715,6 +713,7 @@ const LikeCard = React.memo(function LikeCard({ accepted, chemistry, like, onAcc
 
 function MatchedSwipeCard({ imageUri, isVerified, like, onOpenChat, onRemove, processing, styles: cardStyles, subtitle }) {
   const { colors } = useTheme();
+  const isAdmin = like.isAdmin === true || like.role === 'admin';
   const translateX = useSharedValue(0);
   const dragStart = useSharedValue(0);
 
@@ -856,7 +855,7 @@ function MatchedSwipeCard({ imageUri, isVerified, like, onOpenChat, onRemove, pr
             <View style={cardStyles.matchedCopy}>
               <View style={cardStyles.matchedNameRow}>
                 <Text numberOfLines={1} style={[cardStyles.matchedName, cardStyles.matchedOnBanner]}>{name}</Text>
-                {isVerified ? <FeatureIcon color="#7CB8FF" name="checkmark.seal.fill" size={15} /> : null}
+                {isVerified ? <FeatureIcon color={isAdmin ? colors.danger : '#7CB8FF'} name="checkmark.seal.fill" size={15} /> : null}
               </View>
               <Text numberOfLines={1} style={[cardStyles.matchedMeta, cardStyles.matchedOnBanner, { color: '#E2E8F0' }]}>{subtitle}</Text>
               <View style={cardStyles.matchedStatus}>

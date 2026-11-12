@@ -12,6 +12,7 @@ const SPOTIFY_GREEN = '#1DB954';
 export default function SpotifyTopArtistsView({
   artists = [],
   title = 'ศิลปินที่ฟังบ่อยที่สุดใน Spotify',
+  hideTitle = false,
 }) {
   const { colors, isDark } = useTheme();
 
@@ -19,12 +20,12 @@ export default function SpotifyTopArtistsView({
 
   return (
     <View style={styles.container}>
-      <View style={styles.titleRow}>
+      {!hideTitle ? <View style={styles.titleRow}>
         <FontAwesome5 name="spotify" size={16} color={SPOTIFY_GREEN} style={{ marginRight: 6 }} />
         <Text style={[styles.title, { color: colors.ink || '#111827' }]}>
           {title}
         </Text>
-      </View>
+      </View> : null}
 
       <ScrollView
         horizontal

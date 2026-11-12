@@ -1,18 +1,9 @@
 import { Platform } from 'react-native';
-import { getFunctions, httpsCallable } from 'firebase/functions';
-import { requireFirebase } from './dbService.js';
 import { getCallable } from './callableClient';
+import { initializeNativeCallRuntime } from './nativeCallRuntime';
 
 let LiveKitClient = null;
 let LiveKitRN = null;
-
-try {
-  LiveKitClient = require('livekit-client');
-} catch (_) {}
-
-try {
-  LiveKitRN = require('@livekit/react-native');
-} catch (_) {}
 
 function isAudioKind(kind, track) {
   return kind === 'audio' || track?.kind === 'audio';
@@ -96,15 +87,13 @@ const roomSyncTimeouts = new WeakMap();
  * Check if LiveKit SDK is available in the current environment
  */
 export function isLiveKitAvailable() {
-  return Boolean(LiveKitClient?.Room);
+  return Boolean(initializeNativeCallRuntime());
 }
 
 /**
- * Fetch a LiveKit room token from Firebase Cloud Functions
+ * Fetch a LiveKit room token from the configured call backend.
  */
 export async function fetchLiveKitToken({ callId, participantName }) {
-  const { app } = requireFirebase();
-  const functions = getFunctions(app, 'asia-southeast1');
   const getTokenFn = getCallable('getLiveKitToken', { timeout: 15000 });
 
   const result = await getTokenFn({ callId, participantName });
@@ -124,10 +113,12 @@ export async function connectToLiveKitRoom({
   onReconnecting,
   onReconnected,
 }) {
-  if (!isLiveKitAvailable()) {
-    console.warn('[LiveKit] LiveKit client is not available in this environment');
+  const runtime = initializeNativeCallRuntime();
+  if (!runtime) {
     throw new Error('LiveKit client unavailable');
   }
+  LiveKitClient = runtime.client;
+  LiveKitRN = runtime.liveKit;
 
   const { Room, RoomEvent } = LiveKitClient;
 

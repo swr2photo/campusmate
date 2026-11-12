@@ -6,7 +6,8 @@ import NativeCard from '../components/NativeCard';
 import Text from '../components/AppText';
 import { AppTextInput as TextInput } from '../components/AppText';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, Keyboard, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { mergeGroupMessages, messageMillis, receiveGroupWindow } from '../utils/groupChatTimeline';
 import { getOfflineQueue, getFailedOfflineOperations, subscribeOfflineQueueChanges } from '../services/offlineStorage';
 import { Image } from 'expo-image';
@@ -14,10 +15,15 @@ import * as ImagePicker from 'expo-image-picker';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { router, useFocusEffect, useIsPreview, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
 import { useAppProfile } from '../context/AppContext';
 import { useConfirm } from '../context/ConfirmContext';
 import FeatureIcon from '../components/FeatureIcon';
 import { IosLikeAvatar } from '../components/iosLike';
+import GroupAvatar from '../components/GroupAvatar';
+import ChatMessageBubble from '../components/ChatMessageBubble';
+import ChatPlusMenuButton from '../components/ChatPlusMenuButton';
+import Ios26ChatComposer from '../components/Ios26ChatComposer';
 import AudioWaveformBar from '../components/AudioWaveformBar';
 import ChatCameraModal from '../components/ChatCameraModal';
 import ChatMediaComposer from '../components/ChatMediaComposer';
@@ -28,12 +34,17 @@ import SpotifyTrackSearchSheet from '../components/SpotifyTrackSearchSheet';
 import TrackPreviewButton from '../components/TrackPreviewButton';
 import TrackShareCard from '../components/TrackShareCard';
 import VoiceMessageBubble from '../components/VoiceMessageBubble';
+import InstagramMessageOverlay from '../components/InstagramMessageOverlay';
+import ReactionDetailsModal from '../components/ReactionDetailsModal';
+import ChatImageViewerModal from '../components/ChatImageViewerModal';
+import ReplyPreview from '../components/ReplyPreview';
 import { radius, spacing, type, useTheme } from '../theme';
 import {
   leaveParty, loadOlderGroupMessages, rotatePartyKey, sendGroupImage, sendGroupText,
   subscribeGroupChat, subscribeGroupEpochs, subscribeGroupMessages,
   markGroupRead, subscribeGroupReadReceipts,
   retryGroupMessage, sendGroupAudio, sendGroupGif, sendGroupTrack, updateGroupProfile,
+  reactToGroupMessage,
 } from '../services/partyService';
 import { uploadRawImage } from '../services/rust/media';
 import { decryptGroupMessage, getGroupKeys, preparePartyRotation } from '../services/groupChatEncryption';
@@ -45,8 +56,12 @@ import {
 import { isEncryptedMediaUrl } from '../utils/imagePolicy';
 import { isProtectedViewMode } from '../utils/chatVideoPolicy';
 import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
+import { getMessageReactionSummary, recordReactionUsage } from '../utils/messageReactions';
+import { createReplySnapshot } from '../utils/messageReply';
 import { getPublicProfilesByIds } from '../services/firestoreService';
-import { GlassBackground, useLiquidGlass, useSheetGlassTint } from '../components/LiquidGlassSurface';
+import { GlassBackground, useLiquidGlass, useSheetGlassTint, withAlpha } from '../components/LiquidGlassSurface';
+import { SkeletonBox } from '../components/LikesSkeleton';
+import { SkeletonRows } from '../components/SkeletonRows';
 
 function GroupImage({ url, keyBytes, colors }) {
   const [uri, setUri] = useState(null);
@@ -62,7 +77,7 @@ function GroupImage({ url, keyBytes, colors }) {
     return () => { active = false; };
   }, [url, keyBytes]);
   if (failed) return <Text style={{ color: colors.danger }}>เปิดรูปภาพนี้ไม่ได้</Text>;
-  if (!uri) return <ActivityIndicator color={colors.primary} />;
+  if (!uri) return <View style={styles.image}><SkeletonBox width="100%" height="100%" borderRadius={0} /></View>;
   return <Image source={{ uri }} style={styles.image} contentFit="cover" />;
 }
 
@@ -115,6 +130,13 @@ export default function GroupChatRoomScreen() {
   const [outbox, setOutbox] = useState([]);
   const [receipts, setReceipts] = useState({});
   const [retry, setRetry] = useState(0);
+  const [actionMessage, setActionMessage] = useState(null);
+  const [reactionDetailsMessage, setReactionDetailsMessage] = useState(null);
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [pendingReactions, setPendingReactions] = useState({});
+  const [previewImageUrl, setPreviewImageUrl] = useState(null);
+  const [previewImages, setPreviewImages] = useState([]);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const [atBottom, setAtBottom] = useState(true);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [focused, setFocused] = useState(false);
@@ -133,6 +155,21 @@ export default function GroupChatRoomScreen() {
   const initialScrollDone = useRef(false);
   const nearLatest = useRef(true);
   const [isListAnchored, setIsListAnchored] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => {
+      setIsKeyboardOpen(true);
+      setMediaPickerOpen(false);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => setIsKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (!partyId || !userId) return undefined;
@@ -204,16 +241,36 @@ export default function GroupChatRoomScreen() {
   }, [epochs, partyId, userId]);
 
   useEffect(() => {
-    if (!chat?.memberIds?.length) return;
+    if (!chat?.memberIds?.length && !chat?.hostId) return;
     let active = true;
-    getPublicProfilesByIds(chat.memberIds).then((profiles) => {
+    const targetIds = Array.from(new Set([...(chat.memberIds || []), chat.hostId].filter(Boolean)));
+    getPublicProfilesByIds(targetIds).then((profiles) => {
       if (!active) return;
       setMemberNames(Object.fromEntries(profiles.map((entry) => [entry.id, entry.nickname || entry.name || 'สมาชิกในตี้'])));
       setMemberAvatars(Object.fromEntries(profiles.map((entry) => [entry.id, entry.avatarUri || entry.photoURL || null])));
     })
       .catch(() => { if (active) { setMemberNames({}); setMemberAvatars({}); } });
     return () => { active = false; };
-  }, [chat?.memberIds?.join('|')]);
+  }, [chat?.memberIds?.join('|'), chat?.hostId]);
+
+  const memberProfiles = useMemo(() => {
+    const map = {};
+    for (const [id, name] of Object.entries(memberNames)) {
+      map[id] = {
+        id,
+        name,
+        avatarUri: memberAvatars[id] || null,
+      };
+    }
+    if (userId && profile) {
+      map[userId] = {
+        id: userId,
+        name: profile.name || profile.nickname || 'คุณ',
+        avatarUri: profile.avatarUri || profile.photoURL || null,
+      };
+    }
+    return map;
+  }, [memberNames, memberAvatars, userId, profile]);
 
   const visibleMessages = useMemo(() => {
     const base = mergeGroupMessages(outbox, history.older, history.recent);
@@ -222,10 +279,110 @@ export default function GroupChatRoomScreen() {
     return mergeGroupMessages(base, pending).map((item) => item.imageOutbox ? item : keys[item.epoch]
       ? decryptGroupMessage(item, keys) : { ...item, text: 'กำลังโหลดกุญแจข้อความ', keyPending: true });
   }, [history.recent, history.older, imageUploadMessages, keys, outbox]);
+
   const displayMessages = useMemo(() => {
     if (!ready.keys) return [];
-    return isPreview ? visibleMessages.slice(-10) : visibleMessages;
-  }, [isPreview, ready.keys, visibleMessages]);
+    const base = isPreview ? visibleMessages.slice(-10) : visibleMessages;
+    if (!userId || !Object.keys(pendingReactions).length) return base;
+    return base.map((message) => {
+      if (!Object.prototype.hasOwnProperty.call(pendingReactions, message.id)) return message;
+      const reactions = { ...(message.reactions || {}) };
+      if (pendingReactions[message.id]) reactions[userId] = pendingReactions[message.id];
+      else delete reactions[userId];
+      return { ...message, reactions };
+    });
+  }, [isPreview, ready.keys, visibleMessages, pendingReactions, userId]);
+
+  useEffect(() => {
+    if (!userId || !Object.keys(pendingReactions).length) return;
+    setPendingReactions((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [id, desiredEmoji] of Object.entries(current)) {
+        const liveMsg = visibleMessages.find((m) => m.id === id);
+        if (liveMsg && (liveMsg.reactions?.[userId] || null) === desiredEmoji) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [visibleMessages, userId]);
+
+  const handleLongPress = useCallback((item) => {
+    if (!item || item.pendingSync || item.decryptionFailed) return;
+    void Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle?.Medium || 'medium');
+    setActionMessage(item);
+  }, []);
+
+  const handleReact = useCallback(async (item, emoji) => {
+    if (!partyId || !item?.id || !emoji || !userId) return;
+    setActionMessage(null);
+    void recordReactionUsage?.(emoji);
+    setPendingReactions((current) => {
+      const mine = Object.prototype.hasOwnProperty.call(current, item.id)
+        ? current[item.id]
+        : (item.reactions?.[userId] || null);
+      return { ...current, [item.id]: mine === emoji ? null : emoji };
+    });
+    try {
+      await reactToGroupMessage(partyId, item.id, userId, emoji);
+    } catch (e) {
+      console.error('[GroupChat] react error:', e);
+      setPendingReactions(({ [item.id]: _dropped, ...rest }) => rest);
+    }
+  }, [partyId, userId]);
+
+  const handleReply = useCallback((item) => {
+    setActionMessage(null);
+    setReplyingTo(item);
+  }, []);
+
+  const handleShowReactionDetails = useCallback((item) => {
+    if (getMessageReactionSummary(item?.reactions).count > 0) {
+      setReactionDetailsMessage(item);
+    }
+  }, []);
+
+  const handleOpenReactionProfile = useCallback((targetUserId) => {
+    setReactionDetailsMessage(null);
+    if (!targetUserId) return;
+    if (targetUserId === userId) {
+      router.push('/profile');
+      return;
+    }
+    router.push({
+      pathname: '/user-profile',
+      params: {
+        userId: targetUserId,
+        name: memberNames[targetUserId] || 'สมาชิกในตี้',
+        avatar: memberAvatars[targetUserId] || '',
+      },
+    });
+  }, [memberAvatars, memberNames, userId]);
+
+  const handleScrollToMessage = useCallback((messageId) => {
+    if (!messageId || !displayMessages.length) return;
+    const index = displayMessages.findIndex((m) => m.id === messageId);
+    if (index >= 0) {
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+    }
+  }, [displayMessages]);
+
+  const handlePreviewImage = useCallback((url, allUrls) => {
+    if (Array.isArray(allUrls) && allUrls.length > 0) {
+      setPreviewImages(allUrls);
+      const idx = allUrls.indexOf(url);
+      const safeIdx = idx >= 0 ? idx : 0;
+      setPreviewIndex(safeIdx);
+      setPreviewImageUrl(allUrls[safeIdx] || url);
+    } else if (url) {
+      setPreviewImages([url]);
+      setPreviewIndex(0);
+      setPreviewImageUrl(url);
+    }
+  }, []);
+
   const lastReadable = [...visibleMessages].reverse().find((message) => !message.pendingSync && !message.keyPending && !message.decryptionFailed && message.createdAt?.toMillis);
   useEffect(() => {
     if (isPreview || !focused || !foreground || !atBottom || !lastReadable || !chat?.memberIds?.includes(userId)) return undefined;
@@ -276,8 +433,12 @@ export default function GroupChatRoomScreen() {
   const sendText = async () => {
     if (!canSend || !draft.trim() || busy) return;
     setBusy(true);
+    const replySnapshot = replyingTo ? createReplySnapshot(replyingTo) : undefined;
+    setReplyingTo(null);
     try {
-      const message = await sendGroupText(partyId, userId, chat.currentEpoch, draft, currentKey);
+      const message = await sendGroupText(partyId, userId, chat.currentEpoch, draft, currentKey, {
+        replyTo: replySnapshot,
+      });
       setOutbox((old) => mergeGroupMessages(old, [message]));
       setDraft('');
       setError('');
@@ -522,10 +683,25 @@ export default function GroupChatRoomScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.page, { backgroundColor: colors.canvas }]}>
-      {!isPreview && (
-        <View style={[styles.header, { borderBottomColor: colors.line }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: colors.card }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.page, { backgroundColor: colors.canvas }]}>
+      {isPreview ? (
+        <View style={[styles.previewHeader, { borderBottomColor: colors.line, backgroundColor: colors.card }]}>
+          <GroupAvatar
+            avatarUri={chat?.avatarUri}
+            hostAvatar={memberAvatars[chat?.hostId]}
+            memberAvatars={(chat?.memberIds || []).map((id) => memberAvatars[id]).filter(Boolean)}
+            partyId={partyId}
+            size={38}
+          />
+          <View style={styles.headerCopy}>
+            <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.ink, fontSize: 16 }]}>{chat?.title || 'แชตกลุ่มของตี้'}</Text>
+            <Text numberOfLines={1} style={[styles.headerSub, { color: colors.inkMuted, fontSize: 12 }]}>{chat?.memberCount || (chat?.memberIds?.length || 0)} สมาชิก · แชตกลุ่ม</Text>
+          </View>
+        </View>
+      ) : (
+        <View style={[styles.header, { borderBottomColor: glass ? withAlpha(colors.line, 0.4) : colors.line, backgroundColor: glass ? 'transparent' : colors.card }]}>
+          {glass ? <GlassBackground tintColor={glassTint} /> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
             <FeatureIcon name="chevron.left" size={22} color={colors.ink} />
           </Pressable>
           <Pressable
@@ -534,13 +710,19 @@ export default function GroupChatRoomScreen() {
             onPress={isHost ? openProfileEditor : () => setMembersOpen(true)}
             style={styles.headerIdentity}
           >
-            <IosLikeAvatar cacheScope={`group:${partyId}`} color={colors.primarySoft} icon="person.3.fill" size={44} uri={chat?.avatarUri || null} />
+            <GroupAvatar
+              avatarUri={chat?.avatarUri}
+              hostAvatar={memberAvatars[chat?.hostId]}
+              memberAvatars={(chat?.memberIds || []).map((id) => memberAvatars[id]).filter(Boolean)}
+              partyId={partyId}
+              size={44}
+            />
             <View style={styles.headerCopy}>
               <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.ink }]}>{chat?.title || 'แชตกลุ่มของตี้'}</Text>
               <Text numberOfLines={1} style={[styles.headerSub, { color: colors.inkMuted }]}>{chat?.memberCount || 0} คน · เข้ารหัส</Text>
             </View>
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: colors.card }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
             <FeatureIcon name="ellipsis" size={18} color={colors.ink} />
           </Pressable>
         </View>
@@ -551,13 +733,18 @@ export default function GroupChatRoomScreen() {
       </View> : null}
       {!isPreview && error ? <View style={styles.banner}><Text style={[styles.error, { color: colors.danger, flex: 1 }]}>{error}</Text>
         <Pressable accessibilityRole="button" onPress={() => setRetry((old) => old + 1)}><Text style={{ color: colors.primary }}>ลองใหม่</Text></Pressable></View> : null}
-      <FlatList
-        ref={listRef}
-        data={displayMessages}
-        keyExtractor={(item) => item.id}
-        style={{ flex: 1, opacity: isListAnchored || visibleMessages.length === 0 ? 1 : 0 }}
-        contentContainerStyle={styles.messages}
-        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+        style={styles.chatArea}
+      >
+        <FlatList
+          ref={listRef}
+          data={displayMessages}
+          keyExtractor={(item) => item.id}
+          style={{ flex: 1, opacity: isListAnchored || visibleMessages.length === 0 ? 1 : 0 }}
+          contentContainerStyle={[styles.messages, isPreview && styles.previewMessages, !isPreview && { paddingBottom: 16 }]}
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         onLayout={() => {
           if (isPreview && displayMessages.length > 0) {
             listRef.current?.scrollToEnd({ animated: false });
@@ -586,130 +773,119 @@ export default function GroupChatRoomScreen() {
         renderItem={({ item }) => {
           if (item.imageOutbox) return <ChatImageUploadBubble item={item} />;
           const mine = item.senderId === userId;
-          const timeLabel = item.sendStatus === 'failed' ? 'ส่งไม่สำเร็จ' : item.pendingSync ? 'รอส่ง' :
-            `${new Date(messageMillis(item)).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}${mine ? ` · อ่านแล้ว ${Object.entries(receipts).filter(([id, receipt]) => id !== userId && chat?.memberIds?.includes(id) && (receipt.lastReadMessageAt?.toMillis?.() || 0) >= messageMillis(item)).length} คน` : ''}`;
+          const readCount = Object.entries(receipts).filter(
+            ([id, receipt]) => id !== userId && chat?.memberIds?.includes(id) && (receipt.lastReadMessageAt?.toMillis?.() || 0) >= messageMillis(item)
+          ).length;
+
           return (
-            <View style={[styles.messageRow, mine ? styles.messageRowMine : null]}>
-              {!mine ? <IosLikeAvatar cacheScope={item.senderId} color={colors.primarySoft} icon="person.fill" size={28} uri={memberAvatars[item.senderId] || null} /> : null}
-              <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther, (item.mediaType === 'track' || isProtectedViewMode(item.viewMode)) && styles.trackBubble, { backgroundColor: item.mediaType === 'track' || isProtectedViewMode(item.viewMode) ? 'transparent' : (mine ? colors.primary : colors.card), borderColor: colors.line }]}>
-                {!mine ? <Text style={[styles.sender, { color: item.mediaType === 'track' ? colors.ink : colors.primary }]}>{memberNames[item.senderId] || 'สมาชิกในตี้'}</Text> : null}
-                {item.mediaType === 'track' ? (
-                  <TrackShareCard albumArt={item.albumArt} artists={item.artists} name={item.trackName || item.text} size={200}>
-                    <TrackPreviewButton fill backgroundColor="transparent" color="#FFFFFF" previewUrl={item.previewUrl} size={36} track={item} trackArtists={item.artists} trackName={item.trackName || item.text} />
-                  </TrackShareCard>
-                ) : null}
-                {item.mediaType === 'audio' ? (
-                  <VoiceMessageBubble audioUrl={item.mediaUrl} colors={colors} conversationKey={keys[item.epoch]} duration={item.audioDuration} mine={mine} />
-                ) : null}
-                {item.mediaType === 'image' && item.mediaUrl && !item.decryptionFailed && isProtectedViewMode(item.viewMode) ? (
-                  <ChatProtectedImageBubble conversationId={partyId} conversationKey={keys[item.epoch]} currentUserId={userId} item={item} mine={mine} />
-                ) : null}
-                {item.mediaType === 'image' && item.mediaUrl && !item.decryptionFailed && !isProtectedViewMode(item.viewMode) ? (
-                  isEncryptedMediaUrl(item.mediaUrl)
-                    ? <GroupImage url={item.mediaUrl} keyBytes={keys[item.epoch]} colors={colors} />
-                    : <Image source={{ uri: item.mediaUrl }} style={styles.gif} contentFit="cover" />
-                ) : null}
-                {item.mediaType === 'image' && item.text && item.text !== '[รูปภาพ]' && item.text !== '[GIF]' ? (
-                  <Text style={[styles.body, { color: mine && !isProtectedViewMode(item.viewMode) ? '#FFFFFF' : colors.ink }]}>{item.text}</Text>
-                ) : null}
-                {item.mediaType !== 'track' && item.mediaType !== 'audio' && item.mediaType !== 'image' ? (
-                  <Text style={[styles.body, { color: mine ? '#FFFFFF' : colors.ink }]}>{item.text || (item.decryptionFailed ? 'ไม่สามารถถอดรหัสข้อความนี้ได้' : '')}</Text>
-                ) : null}
-                <Text style={[styles.time, { color: item.mediaType === 'track' || !mine ? colors.inkMuted : 'rgba(255,255,255,0.72)' }]}>{timeLabel}</Text>
-                {mine && item.sendStatus === 'failed' ? <Pressable accessibilityRole="button" onPress={() => {
-                  if (!canSend) { setError('กรุณารอเตรียมกุญแจกลุ่มก่อนส่งใหม่'); return; }
-                  void retryGroupMessage(partyId, userId, chat.currentEpoch, item, currentKey).catch((reason) => setError(reason.message));
-                }}><Text style={styles.retry}>ลองส่งใหม่</Text></Pressable> : null}
-              </View>
-            </View>
+            <ChatMessageBubble
+              colors={colors}
+              conversationId={partyId}
+              conversationKey={keys[item.epoch]}
+              currentUserId={userId}
+              isGroup
+              item={item}
+              mine={mine}
+              onLongPress={handleLongPress}
+              onOpenProfile={() => {
+                if (item.senderId && item.senderId !== userId) {
+                  router.push({
+                    pathname: '/user-profile',
+                    params: {
+                      userId: item.senderId,
+                      name: memberNames[item.senderId] || 'สมาชิกในตี้',
+                      avatar: memberAvatars[item.senderId] || '',
+                    },
+                  });
+                }
+              }}
+              onPreviewImage={handlePreviewImage}
+              onRetry={() => {
+                if (!canSend) {
+                  setError('กรุณารอเตรียมกุญแจกลุ่มก่อนส่งใหม่');
+                  return;
+                }
+                void retryGroupMessage(partyId, userId, chat.currentEpoch, item, currentKey).catch((reason) => setError(reason.message));
+              }}
+              onScrollToMessage={handleScrollToMessage}
+              onShowReactionDetails={handleShowReactionDetails}
+              readCount={readCount}
+              senderAvatar={memberAvatars[item.senderId]}
+              senderName={memberNames[item.senderId] || 'สมาชิกในตี้'}
+            />
           );
         }}
-        ListEmptyComponent={<View style={styles.empty}>{!ready.chat || !ready.messages || !ready.keys ? <ActivityIndicator color={colors.primary} /> : <FeatureIcon name="bubble.left.and.bubble.right.fill" size={30} color={colors.inkMuted} />}<Text style={{ color: colors.inkMuted }}>{error ? 'โหลดแชตไม่สำเร็จ' : !ready.chat || !ready.messages || !ready.keys ? 'กำลังโหลดแชตและกุญแจ' : 'เริ่มสนทนากับสมาชิกในตี้'}</Text></View>}
-      />
-      {!isPreview && (
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[styles.composer, { borderTopColor: colors.line }]}>
-          {isRecordingAudio || recordedAudio ? (
-            <View style={styles.voiceBar}>
-              <Pressable accessibilityRole="button" accessibilityLabel="ยกเลิกการบันทึกเสียง" onPress={cancelRecording} style={styles.voiceCircle}>
-                <FeatureIcon color="#FFFFFF" name="xmark" size={16} />
-              </Pressable>
-              <View style={styles.voiceWave}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={isRecordingAudio ? 'หยุดเพื่อฟังตัวอย่าง' : 'ฟังตัวอย่างเสียง'}
-                  disabled={Boolean(recordedAudio?.stopping)}
-                  onPress={isRecordingAudio ? stopRecordingPreview : togglePreview}
-                  style={[styles.voiceControl, isDark && styles.voiceControlDark]}
-                >
-                  {recordedAudio?.stopping ? <ActivityIndicator color={isDark ? '#FFFFFF' : '#3B5AFE'} size={14} /> : (
-                    <FeatureIcon color={isDark ? '#FFFFFF' : '#3B5AFE'} name={isRecordingAudio ? 'square.fill' : (isPreviewPlaying ? 'pause.fill' : 'play.fill')} size={14} />
-                  )}
-                </Pressable>
-                <AudioWaveformBar containerHeight={28} isPlaying={isPreviewPlaying} isRecording={isRecordingAudio} levels={recordingLevels} playProgress={previewProgress} />
-                <View style={[styles.voiceTime, isDark && styles.voiceControlDark]}>
-                  <Text style={{ color: isDark ? '#FFFFFF' : '#3B5AFE', fontSize: 12, fontWeight: '700' }}>
-                    {formatAudioDuration(isRecordingAudio ? recordingSeconds : (recordedAudio?.duration || recordingSeconds))}
-                  </Text>
-                </View>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="ส่งข้อความเสียง" disabled={uploadingMedia || Boolean(recordedAudio?.stopping)} onPress={sendRecording} style={[styles.voiceCircle, (uploadingMedia || recordedAudio?.stopping) && styles.sendDisabled]}>
-                {uploadingMedia ? <ActivityIndicator color="#FFFFFF" size={14} /> : <FeatureIcon color="#FFFFFF" name="paperplane.fill" size={16} />}
-              </Pressable>
-            </View>
-          ) : (
-            <View style={[styles.capsule, { backgroundColor: colors.card, borderColor: colors.line }]}>
-              <Pressable accessibilityRole="button" accessibilityLabel="เปิดกล้อง" disabled={!canSend || busy || uploadingMedia} onPress={() => { setGifOpen(false); setMusicOpen(false); setMediaPickerOpen(false); setCameraOpen(true); }} style={styles.capsuleIcon}>
-                <FeatureIcon name="camera.fill" size={22} color={canSend ? colors.ink : colors.inkSoft} />
-              </Pressable>
-              <TextInput
-                accessibilityLabel="พิมพ์ข้อความ"
-                editable={canSend && !busy && !uploadingMedia}
-                keyboardAppearance={isDark ? 'dark' : 'light'}
-                maxLength={1000}
-                multiline
-                onChangeText={setDraft}
-                placeholder={canSend ? 'ส่งข้อความ...' : 'กำลังเตรียมกุญแจแชต'}
-                placeholderTextColor={colors.inkSoft}
-                style={[styles.capsuleInput, { color: colors.ink }]}
-                value={draft}
-              />
-              {draft.trim() ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="ส่งข้อความ" disabled={!canSend || busy} onPress={sendText} style={[styles.sendButton, (!canSend || busy) && styles.sendDisabled]}>
-                  <FeatureIcon name="paperplane.fill" size={16} color="#FFFFFF" />
-                </Pressable>
-              ) : (
-                <View style={styles.capsuleActions}>
-                  <Pressable accessibilityRole="button" accessibilityLabel="ส่งรูปภาพ" disabled={!canSend || busy || uploadingMedia} onPress={() => { setGifOpen(false); setMusicOpen(false); setMediaPickerOpen((open) => !open); }} style={styles.capsuleIcon}>
-                    <FeatureIcon name="photo" size={22} color={mediaPickerOpen ? colors.primary : (canSend ? colors.ink : colors.inkSoft)} />
-                  </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="อัดเสียง" disabled={!canSend || busy || uploadingMedia} onPress={startRecording} style={styles.capsuleIcon}>
-                    <FeatureIcon name="mic" size={22} color={canSend ? colors.ink : colors.inkSoft} />
-                  </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="ส่ง GIF" disabled={!canSend || busy} onPress={() => { setMusicOpen(false); setMediaPickerOpen(false); setGifOpen((open) => !open); }} style={styles.capsuleIcon}>
-                    <View style={[styles.gifBadge, { borderColor: gifOpen ? colors.primary : colors.ink }]}>
-                      <Text style={[styles.gifBadgeText, { color: gifOpen ? colors.primary : colors.ink }]}>GIF</Text>
-                    </View>
-                  </Pressable>
-                  {canUseSpotify ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="ส่งเพลง" disabled={!canSend || busy} onPress={() => { setGifOpen(false); setMediaPickerOpen(false); setMusicOpen(true); }} style={styles.capsuleIcon}>
-                      <FeatureIcon name="music.note" size={22} color={musicOpen ? colors.primary : colors.ink} />
-                    </Pressable>
-                  ) : null}
-                </View>
-              )}
-            </View>
-          )}
+        ListEmptyComponent={<View style={styles.empty}>{!ready.chat || !ready.messages || !ready.keys ? <SkeletonRows count={4} avatarSize={36} label="กำลังโหลดแชต" /> : <FeatureIcon name="bubble.left.and.bubble.right.fill" size={30} color={colors.inkMuted} />}<Text style={{ color: colors.inkMuted }}>{error ? 'โหลดแชตไม่สำเร็จ' : !ready.chat || !ready.messages || !ready.keys ? 'กำลังโหลดแชตและกุญแจ' : 'เริ่มสนทนากับสมาชิกในตี้'}</Text></View>}
+        />
+        {!isPreview && (
+          <View style={[styles.floatingComposerAvoid, { paddingBottom: isKeyboardOpen ? 4 : Math.max(insets.bottom, 8) }]}>
+            <Ios26ChatComposer
+              busy={busy}
+              canSend={canSend}
+              canUseSpotify={canUseSpotify}
+              colors={colors}
+              conversationId={partyId}
+              currentUserId={userId}
+              draft={draft}
+              isDark={isDark}
+              isPreviewPlaying={isPreviewPlaying}
+              isRecordingAudio={isRecordingAudio}
+              onCamera={() => {
+                Keyboard.dismiss();
+                setGifOpen(false);
+                setMusicOpen(false);
+                setMediaPickerOpen(false);
+                setCameraOpen(true);
+              }}
+              onCancelRecording={cancelRecording}
+              onCancelReply={() => setReplyingTo(null)}
+              onChangeDraft={setDraft}
+              onFocus={() => {
+                setMediaPickerOpen(false);
+                setGifOpen(false);
+                setMusicOpen(false);
+              }}
+              onGif={() => {
+                Keyboard.dismiss();
+                setMusicOpen(false);
+                setMediaPickerOpen(false);
+                setGifOpen((open) => !open);
+              }}
+              onMusic={canUseSpotify ? () => {
+                Keyboard.dismiss();
+                setGifOpen(false);
+                setMediaPickerOpen(false);
+                setMusicOpen(true);
+              } : undefined}
+              onPhotos={() => {
+                Keyboard.dismiss();
+                setGifOpen(false);
+                setMusicOpen(false);
+                setMediaPickerOpen((open) => !open);
+              }}
+              onSendRecording={sendRecording}
+              onSendText={sendText}
+              onStopRecordingPreview={stopRecordingPreview}
+              onTogglePreview={togglePreview}
+              onVoice={startRecording}
+              placeholder={canSend ? 'พิมพ์ข้อความ...' : 'กำลังเตรียมกุญแจแชต'}
+              previewProgress={previewProgress}
+              recordedAudio={recordedAudio}
+              recordingLevels={recordingLevels}
+              recordingSeconds={recordingSeconds}
+              replyingTo={replyingTo}
+              uploadingMedia={uploadingMedia}
+            />
+          {gifOpen ? (
+            <ChatGiphyPickerSheet colors={colors} isDark={isDark} isOpen={gifOpen} onClose={() => setGifOpen(false)} onSelectGif={sendGif} onSelectEmoji={(emoji) => setDraft((value) => `${value || ''}${emoji}`)} />
+          ) : null}
+          {musicOpen ? (
+            <SpotifyTrackSearchSheet colors={colors} onClose={() => setMusicOpen(false)} onSelect={sendTrack} subtitle="แตะเพื่อส่งเพลงในแชตกลุ่ม" title="ส่งเพลง" visible />
+          ) : null}
+          {mediaPickerOpen && !isKeyboardOpen ? <View style={{ height: MEDIA_PICKER_COLLAPSED_HEIGHT }} /> : null}
         </View>
-        {gifOpen ? (
-          <ChatGiphyPickerSheet colors={colors} isDark={isDark} isOpen={gifOpen} onClose={() => setGifOpen(false)} onSelectGif={sendGif} onSelectEmoji={(emoji) => setDraft((value) => `${value || ''}${emoji}`)} />
-        ) : null}
-        {musicOpen ? (
-          <SpotifyTrackSearchSheet colors={colors} onClose={() => setMusicOpen(false)} onSelect={sendTrack} subtitle="แตะเพื่อส่งเพลงในแชตกลุ่ม" title="ส่งเพลง" visible />
-        ) : null}
-        {mediaPickerOpen ? <View style={{ height: MEDIA_PICKER_COLLAPSED_HEIGHT + (insets.bottom || 0) }} /> : null}
+        )}
       </KeyboardAvoidingView>
-      )}
       {cameraOpen ? (
         <ChatCameraModal
           recipientAvatar={chat?.avatarUri}
@@ -774,7 +950,13 @@ export default function GroupChatRoomScreen() {
             <GlassBackground style={{ borderRadius: radius.xl }} tintColor={glassTint} />
             <Text style={[styles.membersTitle, { color: colors.ink }]}>ชื่อและรูปกลุ่ม</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="เลือกรูปกลุ่ม" disabled={savingProfile} onPress={pickGroupPhoto} style={styles.photoPicker}>
-              <IosLikeAvatar cacheScope={`group-draft:${partyId}`} color={colors.primarySoft} icon="person.3.fill" size={88} uri={draftUri || null} />
+              <GroupAvatar
+                avatarUri={draftUri || null}
+                hostAvatar={memberAvatars[chat?.hostId]}
+                memberAvatars={(chat?.memberIds || []).map((id) => memberAvatars[id]).filter(Boolean)}
+                partyId={`draft:${partyId}`}
+                size={88}
+              />
               <View style={[styles.photoBadge, { backgroundColor: colors.primary }]}>
                 <FeatureIcon name="camera.fill" size={14} color="#FFFFFF" />
               </View>
@@ -820,13 +1002,72 @@ export default function GroupChatRoomScreen() {
           </NativeCard>
         </View>
       </Modal>
+      <InstagramMessageOverlay
+        currentConversationId={partyId}
+        currentUserId={userId}
+        isOpen={Boolean(actionMessage)}
+        item={actionMessage}
+        onClose={() => setActionMessage(null)}
+        onReact={handleReact}
+        onReply={handleReply}
+        palette={{
+          accent: colors.primary,
+          background: colors.canvas,
+          card: colors.card,
+          incoming: colors.card,
+          ink: colors.ink,
+          isDark,
+        }}
+      />
+      <ReactionDetailsModal
+        currentUserId={userId}
+        item={reactionDetailsMessage}
+        onClose={() => setReactionDetailsMessage(null)}
+        onOpenProfile={handleOpenReactionProfile}
+        profiles={memberProfiles}
+        visible={Boolean(reactionDetailsMessage)}
+      />
+      <ChatImageViewerModal
+        conversationId={partyId}
+        conversationKey={currentKey}
+        currentUserId={userId}
+        images={previewImages.length > 0 ? previewImages : (previewImageUrl ? [previewImageUrl] : [])}
+        initialIndex={previewIndex}
+        onClose={() => {
+          setPreviewImageUrl(null);
+          setPreviewImages([]);
+        }}
+        onSendMessage={async (text) => {
+          if (text?.trim() && canSend) {
+            try {
+              const message = await sendGroupText(partyId, userId, chat.currentEpoch, text.trim(), currentKey);
+              remember(message);
+            } catch (e) {
+              console.error('Send from image viewer error:', e);
+            }
+          }
+        }}
+        partnerName={chat?.title || 'แชตกลุ่ม'}
+        visible={Boolean(previewImageUrl)}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  chatArea: { flex: 1 },
+  floatingComposerAvoid: { width: '100%', backgroundColor: 'transparent' },
   header: { alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: spacing.sm, minHeight: 64, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  previewHeader: {
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 12,
+    minHeight: 56,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+  },
   headerButton: { alignItems: 'center', borderRadius: 20, height: 40, justifyContent: 'center', width: 40 },
   headerIdentity: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: spacing.sm },
   headerCopy: { flex: 1 },
@@ -835,11 +1076,16 @@ const styles = StyleSheet.create({
   banner: { padding: 12, flexDirection: 'row', gap: 9, alignItems: 'center' },
   bannerText: { flex: 1, fontSize: 12, lineHeight: 17 },
   error: { fontSize: 12, paddingHorizontal: 15, paddingVertical: 7 },
-  messages: { padding: spacing.md, flexGrow: 1, gap: 10 },
+  messages: { padding: spacing.md, flexGrow: 1 },
+  previewMessages: {
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 28,
+  },
   moreHistory: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   messageRow: { alignItems: 'flex-end', flexDirection: 'row', gap: 7, maxWidth: '100%' },
   messageRowMine: { justifyContent: 'flex-end' },
-  bubble: { borderRadius: 16, maxWidth: '82%', paddingHorizontal: 12, paddingVertical: 7 },
+  bubble: { borderRadius: 18, maxWidth: '78%', paddingHorizontal: 14, paddingVertical: 9 },
   bubbleMine: { borderBottomRightRadius: 4 },
   bubbleOther: { borderBottomLeftRadius: 4, borderWidth: StyleSheet.hairlineWidth },
   sender: { fontSize: 11, fontWeight: '800', marginBottom: 2 },
@@ -848,23 +1094,10 @@ const styles = StyleSheet.create({
   retry: { color: '#FFFFFF', fontWeight: '800', marginTop: 4 },
   image: { width: 220, height: 220, borderRadius: radius.md },
   empty: { alignItems: 'center', justifyContent: 'center', flex: 1, minHeight: 160, gap: 10 },
-  composer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
-  capsule: { alignItems: 'flex-end', borderRadius: 24, borderWidth: 1, flexDirection: 'row', minHeight: 46, paddingLeft: 4, paddingRight: 5, paddingVertical: 4 },
-  capsuleIcon: { alignItems: 'center', height: 36, justifyContent: 'center', width: 36 },
-  capsuleInput: { flex: 1, fontSize: 15, marginHorizontal: 4, maxHeight: 120, minHeight: 36, paddingHorizontal: 6, paddingVertical: Platform.OS === 'android' ? 6 : 8 },
-  capsuleActions: { alignItems: 'center', flexDirection: 'row' },
   gifBadge: { alignItems: 'center', borderRadius: 6, borderWidth: 1.5, height: 20, justifyContent: 'center', paddingHorizontal: 4 },
   gifBadgeText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.4 },
   gif: { borderRadius: 12, height: 160, width: 200 },
   trackBubble: { backgroundColor: 'transparent', borderWidth: 0, maxWidth: 220, paddingHorizontal: 0, paddingVertical: 0 },
-  voiceBar: { alignItems: 'center', flexDirection: 'row', gap: 8, width: '100%' },
-  voiceCircle: { alignItems: 'center', backgroundColor: '#3B5AFE', borderRadius: 20, height: 40, justifyContent: 'center', width: 40 },
-  voiceWave: { alignItems: 'center', backgroundColor: '#3B5AFE', borderRadius: 22, flex: 1, flexDirection: 'row', gap: 6, height: 44, paddingHorizontal: 8 },
-  voiceControl: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
-  voiceControlDark: { backgroundColor: 'rgba(255,255,255,0.22)' },
-  voiceTime: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 14, minWidth: 44, paddingHorizontal: 8, paddingVertical: 4 },
-  sendButton: { alignItems: 'center', backgroundColor: '#3B5AFE', borderRadius: 18, height: 36, justifyContent: 'center', width: 46 },
-  sendDisabled: { opacity: 0.4 },
   photoPicker: { alignSelf: 'center', marginBottom: 16, position: 'relative' },
   photoBadge: { alignItems: 'center', borderRadius: 14, bottom: 0, height: 28, justifyContent: 'center', position: 'absolute', right: 0, width: 28 },
   nameInput: { borderRadius: radius.lg, borderWidth: 1, fontSize: 16, marginBottom: 10, minHeight: 46, paddingHorizontal: 14 },

@@ -8,6 +8,7 @@ import { ActionSheetIOS, ActivityIndicator, Animated, BackHandler, Image, Keyboa
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
+import { INTEREST_CARDS, interestCardItems } from '../data/profileInterestCards';
 import * as FileSystem from 'expo-file-system/legacy';
 import ChatImageEditorModal from '../components/ChatImageEditorModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -140,18 +141,18 @@ function ProfilePreview({ candidate, colors, notes = [], onEdit, onNoteAction, s
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const { getMeetupStats } = useAppActions();
-  // Discover fills the screen; here the card is shortened so the notes and
-  // the first details stay in view.
-  const cardHeight = Math.round(Math.max(340, Math.min(height * 0.62, Math.min(width, 820) * 1.5)));
+  // Available height taking top header, segmented control, notice pill, and bottom insets into account
+  const availableHeight = height - (insets?.top || 0) - (insets?.bottom || 0) - 165;
+  const cardHeight = Math.round(Math.max(480, Math.min(availableHeight, width * 1.45)));
   const ready = !notes.some((note) => note.tone === 'warning');
 
   const previewStyles = React.useMemo(() => ({
     ...discoverStyles,
     scrollContent: {
       ...discoverStyles.scrollContent,
-      paddingHorizontal: 12,
-      paddingTop: 4,
-      paddingBottom: Math.max(insets.bottom + 96, 112),
+      paddingHorizontal: 0,
+      paddingTop: 0,
+      paddingBottom: Math.max(insets.bottom + 40, 60),
     },
   }), [discoverStyles, insets.bottom]);
 
@@ -160,37 +161,34 @@ function ProfilePreview({ candidate, colors, notes = [], onEdit, onNoteAction, s
       <View style={styles.previewNotice}>
         <View style={styles.previewNoticeHead}>
           <View style={[styles.previewNoticeIcon, { backgroundColor: ready ? colors.greenSoft : colors.amberSoft }]}>
-            <FeatureIcon color={ready ? colors.green : colors.amber} name={ready ? 'eye.fill' : 'eye.slash.fill'} size={17} />
+            <FeatureIcon color={ready ? colors.green : colors.amber} name={ready ? 'checkmark.circle.fill' : 'exclamationmark.triangle.fill'} size={14} />
           </View>
           <View style={styles.previewNoticeCopy}>
-            <Text accessibilityRole="header" style={styles.previewNoticeTitle}>
-              {ready ? 'เพื่อนเห็นโปรไฟล์ของคุณแบบนี้' : 'ตัวอย่างการ์ดในหน้าค้นหา'}
-            </Text>
-            <Text style={styles.previewNoticeSubtitle}>
-              {ready ? 'การ์ดนี้แสดงในหน้าค้นหาแล้ว ปัดรูปเพื่อดูรูปถัดไป' : 'เพื่อนใหม่ยังไม่เห็นการ์ดนี้ ดูรายละเอียดด้านล่าง'}
+            <Text numberOfLines={1} style={styles.previewNoticeTitle}>
+              {ready ? 'เพื่อนเห็นการ์ดของคุณแบบนี้ในหน้าค้นหา' : 'ยังไม่แสดงการ์ดในหน้าค้นหา'}
             </Text>
           </View>
           {onEdit ? (
             <Pressable
               accessibilityLabel="กลับไปแก้ไขโปรไฟล์"
               accessibilityRole="button"
-              hitSlop={4}
+              hitSlop={8}
               onPress={onEdit}
               style={({ pressed }) => [styles.previewEditButton, pressed && styles.pressedRow]}
             >
-              <FeatureIcon color={colors.accentText} name="pencil" size={14} />
+              <FeatureIcon color={colors.accentText} name="pencil" size={12} />
               <Text style={styles.previewEditButtonText}>แก้ไข</Text>
             </Pressable>
           ) : null}
         </View>
-        {notes.map((note) => {
-          const tint = note.tone === 'warning' ? colors.amber : colors.accentText;
+        {notes.filter(n => n.tone === 'warning').map((note) => {
+          const tint = colors.amber;
           const actionable = Boolean(note.action && onNoteAction);
           const content = (
             <>
-              <FeatureIcon color={tint} name={PREVIEW_NOTE_ICONS[note.tone] || PREVIEW_NOTE_ICONS.info} size={15} />
-              <Text style={styles.previewNoteText}>{note.text}</Text>
-              {actionable ? <FeatureIcon color={colors.inkSoft} name="chevron.right" size={13} /> : null}
+              <FeatureIcon color={tint} name={PREVIEW_NOTE_ICONS[note.tone] || PREVIEW_NOTE_ICONS.info} size={13} />
+              <Text numberOfLines={1} style={styles.previewNoteText}>{note.text}</Text>
+              {actionable ? <FeatureIcon color={colors.inkSoft} name="chevron.right" size={12} /> : null}
             </>
           );
           return actionable ? (
@@ -208,17 +206,19 @@ function ProfilePreview({ candidate, colors, notes = [], onEdit, onNoteAction, s
           );
         })}
       </View>
-      <ProfileCardView
-        candidate={candidate}
-        cardHeight={cardHeight}
-        colors={colors}
-        insets={{ ...insets, top: 0, bottom: insets.bottom }}
-        isDark={isDark}
-        isViewOnly={true}
-        myProfile={null}
-        styles={previewStyles}
-        getMeetupStats={getMeetupStats}
-      />
+      <View style={{ flex: 1, paddingHorizontal: 12, paddingBottom: Math.max(insets.bottom, 12) }}>
+        <ProfileCardView
+          candidate={candidate}
+          cardHeight={cardHeight}
+          colors={colors}
+          insets={{ ...insets, top: 0, bottom: 0 }}
+          isDark={isDark}
+          isViewOnly={true}
+          myProfile={null}
+          styles={previewStyles}
+          getMeetupStats={getMeetupStats}
+        />
+      </View>
     </View>
   );
 }
@@ -267,6 +267,7 @@ export default function ProfileScreen({
   }, [tabs]);
 
   const { profile } = useAppProfile();
+  const savedInterestCardCount = INTEREST_CARDS.filter((card) => interestCardItems(profile.interestCards, card.key).length).length;
   const { saveProfile, markFaceVerified, refetchProfile } = useAppActions();
   const { user } = useAuth();
   const safeProfile = useMemo(() => ({
@@ -650,8 +651,8 @@ export default function ProfileScreen({
   const selectedActivityCount = interests.filter((id) => id !== 'all' && ACTIVITY_CATEGORIES.some((category) => category.id === id)).length;
   const hiddenFields = hiddenProfileFields(privacy);
   const previewCandidate = useMemo(() => buildProfilePreviewCandidate({
-    name, age, gender, faculty, year, bio, activities: interests, activityDetails, skill, avatarUri, gallery, favoriteTracks, privacy,
-  }, safeProfile), [activityDetails, age, avatarUri, bio, faculty, favoriteTracks, gallery, gender, interests, name, privacy, safeProfile, skill, year]);
+    name, age, gender, faculty, year, bio, activities: interests, activityDetails, skill, avatarUri: verificationCandidate?.uri || avatarUri, gallery, favoriteTracks, privacy,
+  }, safeProfile), [activityDetails, age, avatarUri, bio, faculty, favoriteTracks, gallery, gender, interests, name, privacy, safeProfile, skill, verificationCandidate, year]);
   const previewNotes = profilePreviewNotes({ ...safeProfile, privacy }, { dirty });
 
   const startExistingPhotoVerification = () => {
@@ -1150,6 +1151,35 @@ export default function ProfileScreen({
             </View>
           </View>
 
+          <View style={styles.editorSection}>
+            <EditorSectionHeader
+              badge={`${savedInterestCardCount}/${INTEREST_CARDS.length}`}
+              colors={colors}
+              icon="sparkles"
+              styles={styles}
+              subtitle="ค้นหาและเลือกศิลปิน หนัง อนิเมะ เกม หรือทีมกีฬาที่ชอบ"
+              title="ความสนใจ"
+            />
+            <View style={[styles.groupCard, styles.groupCardPadded]}>
+              {INTEREST_CARDS.filter((card) => interestCardItems(profile.interestCards, card.key).length).map((card) => (
+                <Text key={card.key} style={styles.rowHelper}>
+                  {card.title}: {interestCardItems(profile.interestCards, card.key).join(' · ')}
+                </Text>
+              ))}
+              {savedInterestCardCount === 0 ? (
+                <Text style={styles.rowHelper}>ยังไม่ได้เลือกความสนใจ</Text>
+              ) : null}
+              {INTEREST_CARDS.map((card) => (
+                <TonalButton
+                  key={card.key}
+                  iconName="pencil"
+                  label={`แก้ไข${card.title}`}
+                  onPress={() => router.push({ pathname: '/profile-field', params: { field: 'interest', card: card.key } })}
+                  style={{ marginTop: spacing.sm }}
+                />
+              ))}
+            </View>
+          </View>
           {canUseSpotify ? (
             <View onLayout={rememberSectionOffset('music')} style={styles.editorSection}>
               <EditorSectionHeader
@@ -2184,26 +2214,26 @@ const getStyles = (colors, isDark = false) => StyleSheet.create({
   summaryTipText: { color: colors.inkMuted, flex: 1, fontSize: 13, lineHeight: 19 },
   previewNotice: {
     alignSelf: 'stretch',
-    backgroundColor: colors.card,
+    backgroundColor: isDark ? 'rgba(30, 41, 59, 0.65)' : 'rgba(241, 245, 249, 0.92)',
     borderColor: colors.line,
     borderCurve: 'continuous',
-    borderRadius: 20,
+    borderRadius: radius.pill,
     borderWidth: isDark ? 0 : StyleSheet.hairlineWidth,
-    gap: 2,
-    marginBottom: 8,
-    marginHorizontal: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    marginHorizontal: 14,
+    marginBottom: 6,
+    marginTop: 2,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
   },
-  previewNoticeHead: { alignItems: 'center', flexDirection: 'row', gap: 10, minHeight: 44 },
-  previewNoticeIcon: { alignItems: 'center', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
+  previewNoticeHead: { alignItems: 'center', flexDirection: 'row', gap: 8, minHeight: 34 },
+  previewNoticeIcon: { alignItems: 'center', borderRadius: 12, height: 24, justifyContent: 'center', width: 24 },
   previewNoticeCopy: { flex: 1, minWidth: 0 },
-  previewNoticeTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
-  previewNoticeSubtitle: { color: colors.inkMuted, fontSize: 12, lineHeight: 18 },
-  previewEditButton: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: radius.pill, flexDirection: 'row', gap: 6, justifyContent: 'center', minHeight: Platform.OS === 'android' ? 48 : 44, minWidth: Platform.OS === 'android' ? 48 : 44, paddingHorizontal: 14 },
-  previewEditButtonText: { color: colors.accentText, fontSize: 14, fontWeight: '700' },
-  previewNote: { alignItems: 'center', borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: 8, minHeight: Platform.OS === 'android' ? 48 : 44, paddingVertical: 6 },
-  previewNoteText: { color: colors.ink, flex: 1, fontSize: 13, lineHeight: 19 },
+  previewNoticeTitle: { color: colors.ink, fontSize: 13, fontWeight: '700' },
+  previewNoticeSubtitle: { color: colors.inkMuted, fontSize: 11, lineHeight: 16 },
+  previewEditButton: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: radius.pill, flexDirection: 'row', gap: 4, justifyContent: 'center', minHeight: 30, paddingHorizontal: 10, paddingVertical: 4 },
+  previewEditButtonText: { color: colors.accentText, fontSize: 12, fontWeight: '700' },
+  previewNote: { alignItems: 'center', borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: 6, minHeight: 28, paddingVertical: 3 },
+  previewNoteText: { color: colors.ink, flex: 1, fontSize: 12, lineHeight: 16 },
   unsavedRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 6, paddingBottom: 6 },
   unsavedDot: { backgroundColor: colors.amber, borderRadius: 4, height: 8, width: 8 },
   unsavedText: { color: colors.inkMuted, fontSize: 12, fontWeight: '600' },

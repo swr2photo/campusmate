@@ -8,7 +8,7 @@ import Text from './AppText';
  * Shows connection status and Premium badge.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import FontAwesome5 from '@expo/vector-icons/FontAwesome5';
 import FeatureIcon from './FeatureIcon';
@@ -21,7 +21,8 @@ import {
 } from '../services/spotifyAuthService';
 import SpotifyNowPlayingCard from './SpotifyNowPlayingCard';
 import { SoundWave } from './illustrations';
-import { useTheme } from '../theme';
+import { useTheme } from '../theme';
+import { SkeletonRows } from './SkeletonRows';
 
 // Spotify brand green
 const SPOTIFY_GREEN = '#1DB954';
@@ -120,8 +121,7 @@ export default function SpotifyConnectCard({ onConnectionChange, onSyncMusic, st
     if (loading) {
       return (
         <NativeCard style={[styles.card, { backgroundColor: colors.surface || '#FFF', borderColor: colors.line || '#E2E8F0' }, style]}>
-          <ActivityIndicator color={SPOTIFY_GREEN} />
-          <Text style={[styles.loadingText, { color: colors.inkSoft }]}>กำลังเชื่อมกับ Spotify…</Text>
+          <SkeletonRows count={2} avatarSize={40} label="กำลังเชื่อมกับ Spotify" />
         </NativeCard>
       );
     }

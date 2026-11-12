@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo';
 import { fetch } from 'expo/fetch';
 import { getCurrentAuthUserId, getCurrentUserIdToken } from './authService';
 import { createFirebaseIdentityClient } from './firebaseIdentityProtocol.mjs';

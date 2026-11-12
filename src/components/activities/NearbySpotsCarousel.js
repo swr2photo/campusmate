@@ -10,6 +10,7 @@ import FeatureIcon from '../FeatureIcon';
 import PlacePhoto from '../PlacePhoto';
 import { PressScale } from './motion';
 import { categoryMeta } from './categories';
+import { getSpotCampusLabel } from '../../utils/placeDetails';
 import { motion, radius, useTheme } from '../../theme';
 
 const GAP = 12;
@@ -70,6 +71,7 @@ export default function NearbySpotsCarousel({ spots, width, bleed = 0, selectedI
 function NearbyCard({ spot, index, interval, scrollX, width, height, first, selected, reduceMotion, onPress }) {
   const { colors } = useTheme();
   const meta = categoryMeta(spot.category);
+  const campusLabel = getSpotCampusLabel(spot);
   const position = index * interval;
   const cardStyle = useAnimatedStyle(() => {
     if (reduceMotion) return {};
@@ -104,7 +106,7 @@ function NearbyCard({ spot, index, interval, scrollX, width, height, first, sele
           <View pointerEvents="none" style={styles.topRow}>
             <View style={styles.glassPill}>
               <FeatureIcon color="#FFFFFF" name={meta.icon} size={12} />
-              <Text numberOfLines={1} style={styles.pillText}>{spot.categoryLabel || 'สถานที่ใน ม.อ.'}</Text>
+              <Text numberOfLines={1} style={styles.pillText}>{campusLabel ? `${campusLabel} · ` : ''}{spot.categoryLabel || 'สถานที่'}</Text>
             </View>
             {selected ? (
               <View style={[styles.statusPill, { backgroundColor: SELECTED_GREEN }]}>
@@ -121,6 +123,12 @@ function NearbyCard({ spot, index, interval, scrollX, width, height, first, sele
           <View pointerEvents="none" style={styles.copy}>
             <Text numberOfLines={2} style={styles.name}>{spot.name}</Text>
             <View style={styles.metaRow}>
+              {campusLabel ? (
+                <View style={styles.metaItem}>
+                  <FeatureIcon color="#FFFFFF" name="building.columns.fill" size={11} />
+                  <Text numberOfLines={1} style={styles.metaText}>{campusLabel}</Text>
+                </View>
+              ) : null}
               {spot.distance ? (
                 <View style={styles.metaItem}>
                   <FeatureIcon color="#FFFFFF" name="location.fill" size={11} />

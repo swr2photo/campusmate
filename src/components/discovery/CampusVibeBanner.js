@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { Pressable } from '../NativePressable';
 import Text from '../AppText';
@@ -27,6 +28,18 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
   return (
     <View style={[styles.banner, { minHeight: bannerHeight }, style]}>
       <WeatherBackdrop condition={condition} dark={isDark} />
+      {isDark || condition === 'night' ? (
+        // The night skyline lights up behind the copy; this keeps the text readable
+        // at large font sizes without hiding the scene on the right.
+        <LinearGradient
+          colors={['rgba(8,12,28,0.72)', 'rgba(8,12,28,0.38)', 'rgba(8,12,28,0)']}
+          end={{ x: 1, y: 0.5 }}
+          locations={[0, 0.6, 1]}
+          pointerEvents="none"
+          start={{ x: 0, y: 0.5 }}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
       <View style={styles.mascot}>
         <Mascot size={mascotSize} outfit={look.outfit} pose={look.pose} mood={look.mood} accessory={look.outfit === 'rain' ? 'none' : undefined} />
       </View>

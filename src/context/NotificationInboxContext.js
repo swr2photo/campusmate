@@ -1,8 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
-import { clearPendingInboxReads, inboxCall, markInboxRead, visibleNotification, watchInbox, watchPendingInboxReads } from '../services/notificationInboxService';
-import { mergeInboxSnapshot, overlayInboxReadReceipts, restoreInboxCache } from '../utils/notificationInboxCache';
+import { clearPendingInboxReads, deleteInboxNotification, inboxCall, markInboxRead, visibleNotification, watchInbox, watchPendingInboxReads } from '../services/notificationInboxService';
+import { beginInboxBulkRead, inboxBulkUnreadCount, mergeInboxSnapshot, overlayInboxBulkRead, overlayInboxReadReceipts, restoreInboxCache } from '../utils/notificationInboxCache';
 
 const InboxContext = createContext(null);
 export function NotificationInboxProvider({ children }) {
@@ -16,6 +16,9 @@ export function NotificationInboxProvider({ children }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [face, setFace] = useState({ uid: null, row: null });
   const [pendingReads, setPendingReads] = useState({ uid: null, receipts: [] });
+  const [bulkRead, setBulkRead] = useState(null);
+  const bulkReadRef = useRef(null);
+  const bulkFlight = useRef(null);
   useEffect(() => {
     if (!uid) return undefined;
     const stop = watchPendingInboxReads(uid, receipts => {
@@ -36,6 +39,8 @@ export function NotificationInboxProvider({ children }) {
     setFace(prev => prev.uid === uid ? prev : { uid, row: null });
     if (!uid) { setLoadingMore(false); return undefined; }
     const cacheKey = '@campusmate:inbox:v2:' + uid;
+    const confirmBulk = bulkReadRef.current?.uid === uid && bulkReadRef.current.refreshRevision != null
+      ? bulkReadRef.current : null;
     let alive = true, stop = () => {};
     const start = cached => {
       if (!alive || activeUid.current !== uid) return;
@@ -49,6 +54,11 @@ export function NotificationInboxProvider({ children }) {
     // read state and new arrivals cannot leave a gap at page boundaries.
     stop = watchInbox(uid, (rows, cursor, hasMore, offline) => {
       if (!alive || activeUid.current !== uid) return;
+      const bulk = bulkReadRef.current;
+      if (!offline && bulk && bulk === confirmBulk) {
+        bulkReadRef.current = null;
+        setBulkRead(null);
+      }
       setState(prev => mergeInboxSnapshot(prev, uid, rows, hasMore, offline));
       setLoadingMore(false); loadedRows = true;
       if (!offline || rows.length) cachedRows = rows;
@@ -78,17 +88,47 @@ export function NotificationInboxProvider({ children }) {
     const merged = face.uid === uid && face.row?.status === 'required'
       ? [face.row, ...all.filter(row => row.id !== face.row.id)]
       : all.map(row => row.id === face.row?.id && face.uid === uid ? face.row : row);
-    return overlayInboxReadReceipts(merged, pendingReads.uid === uid ? pendingReads.receipts : []);
-  }, [current.rows, uid, face, expiryTick, pendingReads]);
-  const markAll = async () => {
-    let result;
-    do { result = await inboxCall('markAllNotificationInboxRead', uid); } while (result.hasMore && activeUid.current === uid);
+    return overlayInboxBulkRead(overlayInboxReadReceipts(merged, pendingReads.uid === uid ? pendingReads.receipts : []), bulkRead?.uid === uid ? bulkRead : null);
+  }, [current.rows, uid, face, expiryTick, pendingReads, bulkRead]);
+  const markAll = () => {
+    if (!uid || activeUid.current !== uid) return Promise.reject(new Error('กรุณาเข้าสู่ระบบก่อน'));
+    if (bulkFlight.current?.uid === uid) return bulkFlight.current.promise;
+    const operation = beginInboxBulkRead(uid, rows, current.count);
+    bulkReadRef.current = operation;
+    setBulkRead(operation);
+    const flight = { uid, promise: null };
+    bulkFlight.current = flight;
+    flight.promise = (async () => {
+      try {
+        let result;
+        do {
+          if (activeUid.current !== uid) throw new Error('บัญชีเปลี่ยนแล้ว');
+          result = await inboxCall('markAllNotificationInboxRead', uid);
+        } while (result?.hasMore && activeUid.current === uid);
+        if (activeUid.current === uid && bulkReadRef.current === operation) {
+          // Retain the overlay until a new subscription confirms the server
+          // result; an older response must not flash the unread badge back.
+          operation.refreshRevision = retryRevision + 1;
+          setRetryRevision(value => value + 1);
+        }
+      } catch (error) {
+        if (bulkReadRef.current === operation) {
+          bulkReadRef.current = null;
+          setBulkRead(null);
+        }
+        throw error;
+      } finally {
+        if (bulkFlight.current === flight) bulkFlight.current = null;
+      }
+    })();
+    return flight.promise;
   };
   const loadMore = async () => {
     if (!uid || loadingMore || !current.hasMore) return;
     setLoadingMore(true); setWindowState({ uid, size: pageSize + 30 });
   };
-  return <InboxContext.Provider value={{ ...current, uid, rows, loadingMore, loadMore, markAll,
-    retry: () => setRetryRevision(value => value + 1), markRead: id => markInboxRead(uid, id) }}>{children}</InboxContext.Provider>;
+  const count = inboxBulkUnreadCount(current.count, current.rows.filter(visibleNotification), bulkRead?.uid === uid ? bulkRead : null);
+  return <InboxContext.Provider value={{ ...current, count, uid, rows, loadingMore, loadMore, markAll,
+    retry: () => setRetryRevision(value => value + 1), markRead: id => markInboxRead(uid, id), removeRow: id => deleteInboxNotification(uid, id) }}>{children}</InboxContext.Provider>;
 }
 export const useNotificationInbox = () => useContext(InboxContext) || { rows: [], count: 0, loading: false };

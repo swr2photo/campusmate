@@ -4,8 +4,10 @@ import React from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { IosLikeAvatar } from './iosLike';
+import GroupAvatar from './GroupAvatar';
 import { spacing, type, useTheme } from '../theme';
 import { formatInboxTimestamp } from '../utils/inboxPresentation';
+import { SkeletonRows } from './SkeletonRows';
 
 export function GroupChatRow({ group, onPress }) {
   const { colors, isDark } = useTheme();
@@ -38,12 +40,15 @@ export function GroupChatRow({ group, onPress }) {
         },
       ]}
     >
-      <IosLikeAvatar
-        cacheScope={`group:${group.id}`}
-        color={colors.primarySoft}
-        icon="person.3.fill"
+      <GroupAvatar
+        avatarUri={group.avatarUri || null}
+        hostAvatar={group.hostAvatar || group.avatarUrls?.[0] || null}
+        memberAvatars={group.memberAvatars || group.avatarUrls?.slice(1) || []}
+        hostId={group.hostId || group.creatorId}
+        memberIds={group.memberIds || group.participants}
+        memberCount={group.memberCount || group.memberIds?.length}
+        partyId={group.id}
         size={62}
-        uri={group.avatarUri || null}
       />
       <View style={styles.copy}>
         <View style={styles.heading}>
@@ -65,7 +70,8 @@ export function GroupChatRow({ group, onPress }) {
 
 export function GroupChatInboxStatus({ inbox }) {
   const { colors } = useTheme();
-  if (inbox.loading || inbox.loadingMore) return <ActivityIndicator style={styles.status} color={colors.primary} />;
+  if (inbox.loading) return <SkeletonRows count={3} label="กำลังโหลดกลุ่ม" />;
+  if (inbox.loadingMore) return <ActivityIndicator style={styles.status} color={colors.primary} />;
   // Errors are shown once, with the direct-chat status (ConversationInboxStatus).
   if (inbox.error) return null;
   if (inbox.hasMore) return <Pressable accessibilityRole="button" style={styles.status} onPress={inbox.loadMore}><Text style={{ color: colors.primary }}>โหลดแชตกลุ่มเพิ่มเติม</Text></Pressable>;

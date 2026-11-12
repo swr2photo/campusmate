@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
-import { View } from 'react-native';
-import { Button, Host, Image, Menu, RNHostView } from '@expo/ui/swift-ui';
+import { Button, Image, Menu } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel,
   buttonStyle,
@@ -9,33 +8,43 @@ import {
   menuStyle,
 } from '@expo/ui/swift-ui/modifiers';
 
-// Isolate the system menu's presentation/layout from the host containing the
-// focused TextField. The RN bridge is required for a Host within SwiftUI content.
-export default function ChatAttachmentMenu({ color, colorScheme, onPhotos, onCamera, onGif, onMusic }) {
+/**
+ * ChatAttachmentMenu.ios.js
+ *
+ * Direct native SwiftUI Menu for ChatRoomScreen.ios.
+ * Directly integrates into the parent SwiftUI view tree to prevent
+ * responder chain disruptions, keyboard blinking, or layout drops.
+ */
+export default function ChatAttachmentMenu({
+  color,
+  colorScheme,
+  onGif,
+  onMusic,
+  onPhotos,
+  size = 36,
+}) {
   const menuModifiers = useMemo(() => [
     menuStyle('button'),
     buttonStyle('plain'),
     menuIndicator('hidden'),
-    frame({ width: 32, height: 32 }),
+    frame({ width: size, height: size }),
     accessibilityLabel('เพิ่มไฟล์แนบ'),
-  ], []);
+  ], [size]);
 
   return (
-    <RNHostView matchContents>
-      <View collapsable={false} style={{ width: 32, height: 32 }}>
-        <Host colorScheme={colorScheme} ignoreSafeArea="all" style={{ width: 32, height: 32 }}>
-          <Menu
-            label={<Image color={color} size={19} systemName="plus" />}
-            modifiers={menuModifiers}
-          >
-            <Button label="รูปภาพและวิดีโอ" systemImage="photo.on.rectangle" onPress={onPhotos} />
-            <Button label="กล้อง" systemImage="camera" onPress={onCamera} />
-            <Button label="GIF" systemImage="play.rectangle" onPress={onGif} />
-            {onMusic ? <Button label="เพลง" systemImage="music.note" onPress={onMusic} /> : null}
-          </Menu>
-        </Host>
-      </View>
-    </RNHostView>
+    <Menu
+      label={<Image color={color} size={20} systemName="plus" />}
+      modifiers={menuModifiers}
+    >
+      {onPhotos ? (
+        <Button label="รูปภาพและวิดีโอ" systemImage="photo.on.rectangle" onPress={onPhotos} />
+      ) : null}
+      {onGif ? (
+        <Button label="GIF" systemImage="play.rectangle" onPress={onGif} />
+      ) : null}
+      {onMusic ? (
+        <Button label="เพลง" systemImage="music.note" onPress={onMusic} />
+      ) : null}
+    </Menu>
   );
 }
-

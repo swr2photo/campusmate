@@ -403,7 +403,8 @@ function ShortcutCard({ accent, accentSoft, badge = 0, hint, onPress, systemImag
         spacing={11}
         modifiers={[
           padding({ all: 16 }),
-          frame({ minHeight: 164, maxWidth: Infinity, alignment: 'topLeading' }),
+          frame({ minHeight: 164 }),
+          frame({ maxWidth: Infinity, alignment: 'topLeading' }),
           background(palette.surface, cardShape),
           shadow({ radius: 18, y: 8, color: 'rgba(0,0,0,0.22)' }),
         ]}

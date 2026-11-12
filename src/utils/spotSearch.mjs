@@ -34,3 +34,30 @@ export function filterActivitySpots(spots, { query = '', category = 'all' } = {}
     || String(a.name || '').localeCompare(String(b.name || ''), 'th'));
   return filtered;
 }
+
+/**
+ * Splits `text` into plain and matched runs for the words in `query`, using
+ * the same Thai-aware lower-casing as `filterActivitySpots`. Overlapping or
+ * touching matches merge. Joining every `text` gives back the input unchanged.
+ */
+export function highlightSegments(text, query = '') {
+  const source = String(text ?? '');
+  const lower = source.toLocaleLowerCase('th');
+  const words = String(query).trim().toLocaleLowerCase('th').split(/\s+/).filter(Boolean);
+  // Lower-casing Thai and ASCII keeps length; if it ever does not, offsets
+  // would drift, so show the text without a highlight instead.
+  if (!source || !words.length || lower.length !== source.length) return source ? [{ text: source, match: false }] : [];
+  const marks = new Array(source.length).fill(false);
+  for (const word of words) {
+    for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + 1)) {
+      for (let i = at; i < at + word.length; i += 1) marks[i] = true;
+    }
+  }
+  const segments = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const last = segments[segments.length - 1];
+    if (last && last.match === marks[i]) last.text += source[i];
+    else segments.push({ text: source[i], match: marks[i] });
+  }
+  return segments;
+}

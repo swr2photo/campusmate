@@ -3,8 +3,8 @@ import { AppState, Platform, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { usePathname } from 'expo-router';
 import { useAuth } from './AuthContext';
-import { useAppProfile } from './AppContext';
-import { useCall } from './CallContext';
+import { useOptionalAppProfile } from './AppContext';
+import { useOptionalCall } from './CallContext';
 import { APP_TOUR_STEPS, APP_TOUR_VERSION } from '../data/appTourSteps';
 import { hasPendingAlerts, subscribeAlerts } from '../utils/appAlert';
 import { useAnyOverlayActive } from '../utils/overlayGate';
@@ -45,8 +45,8 @@ function useAppForeground() {
 
 export function AppTourProvider({ children }) {
   const { user, isLoggedIn } = useAuth();
-  const { profile } = useAppProfile();
-  const { isCallActive } = useCall();
+  const { profile } = useOptionalAppProfile();
+  const { isCallActive } = useOptionalCall();
   const pathname = usePathname();
   const uid = isLoggedIn ? (user?.id || user?.uid || null) : null;
   const registry = useRef(null);

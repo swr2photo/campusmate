@@ -4,6 +4,7 @@ import Text from './AppText';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import FeatureIcon from './FeatureIcon';
+import { recordStartupPhase } from '../utils/startupDiagnostics';
 
 /**
  * AppErrorBoundary
@@ -23,6 +24,8 @@ export default class AppErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
+    recordStartupPhase('react-error', {}, { name: error?.name, message: error?.message,
+      stack: `${error?.stack || ''}\n${errorInfo?.componentStack || ''}` });
     console.warn('[AppErrorBoundary] Uncaught UI error:', error?.message || error, errorInfo?.componentStack);
     this.props.onError?.(error, errorInfo);
   }

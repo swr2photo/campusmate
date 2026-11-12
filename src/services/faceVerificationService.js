@@ -42,7 +42,11 @@ export async function prepareSelfieForVerification(uri) {
  * Retried once because creating a session has no side effect until a selfie is submitted.
  */
 export async function startFaceVerificationSession(candidateAvatarUri = null) {
-  const data = await callFunction('startFaceVerificationSession', candidateAvatarUri ? { candidateAvatarUri } : {}, {
+  const resolved = candidateAvatarUri && typeof candidateAvatarUri === 'object' && typeof candidateAvatarUri.then === 'function'
+    ? await candidateAvatarUri
+    : candidateAvatarUri;
+  const validCandidate = typeof resolved === 'string' && /^https:\/\//i.test(resolved) ? resolved : null;
+  const data = await callFunction('startFaceVerificationSession', validCandidate ? { candidateAvatarUri: validCandidate } : {}, {
     timeout: 25000,
     retries: 1,
     fallback: 'ไม่สามารถสร้างเซสชันการยืนยันใบหน้าได้',

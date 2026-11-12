@@ -1,6 +1,8 @@
 import { Pressable } from '../components/NativePressable';
 import { withTimeout } from '../utils/withTimeout';
 import { noteProfileOpened, noteSwipeDismiss, rewindEligibleProfileId, subscribeRewindEligibility } from '../utils/rewindEligibility';
+import { createGreetingDraft, takeGreetingFor } from '../services/greetingMessage.mjs';
+import GreetingComposerSheet from '../components/GreetingComposerSheet';
 import { ProfileCardView, getStyles as getProfileCardStyles } from './DiscoverProfileScreen.js';
 import ProfileSafetyActions from '../components/ProfileSafetyActions';
 import ProfileMusicList from '../components/ProfileMusicList';
@@ -29,6 +31,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaskedView from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import * as Haptics from 'expo-haptics';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { requireFirebase } from '../services/dbService';
 import { secureDiscoveryConfigured, subscribeSecureProfile } from '../services/secureDiscoveryService';
@@ -39,8 +42,8 @@ import {
   normalizeProfileRecord,
   toSafePublicProfile,
 } from '../services/firestoreService';
-import { DisclosureGroup, HStack, Host, Image, ScrollView, Spacer, VStack, ZStack, RNHostView } from '@expo/ui/swift-ui';
-import { accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, clipped, controlSize, disabled, foregroundStyle, frame, labelStyle, lineLimit, multilineTextAlignment, offset, padding, resizable, scrollIndicators, shadow, shapes, tint } from '@expo/ui/swift-ui/modifiers';
+import { Button as MenuButton, DisclosureGroup, HStack, Host, Image, Menu, ScrollView, Spacer, VStack, ZStack, RNHostView } from '@expo/ui/swift-ui';
+import { accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, clipped, controlSize, disabled, foregroundStyle, frame, labelStyle, lineLimit, menuIndicator, menuStyle, multilineTextAlignment, offset, padding, resizable, scrollIndicators, shadow, shapes, tint } from '@expo/ui/swift-ui/modifiers';
 import { useAppActions, useAppConversations, useAppFeed, useAppProfile } from '../context/AppContext';
 
 import { formatAvailabilitySlots, formatDistance, formatReadableDate, genderLabel, getActivityLabel } from '../utils/formatters';
@@ -49,6 +52,7 @@ import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import FeatureIcon from '../components/FeatureIcon';
 import { getDiscoverySummary } from '../utils/discoveryPresentation';
 import AnalyticsManager from '../services/analyticsManager';
+import { captureMatchSession, celebrateMatch, isMatchSessionCurrent } from '../utils/matchCelebration';
 
 const { height: screenHeight, width: screenWidth } = Dimensions.get('window');
 const actionButtonWidth = 96;
@@ -116,7 +120,6 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
         onToast?.('ไม่มีรายการที่ย้อนกลับได้ในขณะนี้', 'info');
       } else if (result?.profile) {
         setSessionExcludedIds((ids) => ids.filter((id) => id !== result.profile.id));
-        onToast?.(`ย้อนกลับไปยังโปรไฟล์ของ ${result.profile.name || 'เพื่อน'} แล้ว`, 'success');
       }
     } catch (error) {
       if (error?.details?.reason === 'PLUS_REQUIRED') router.push('/membership');
@@ -140,6 +143,8 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
   const swipeLock = useSharedValue(0);
   const decisionStarted = useRef(false);
   const decisionInFlight = useRef(false);
+  const greetingDraft = useRef(null);
+  const [greetingOpen, setGreetingOpen] = useState(false);
   const decisionCandidateId = useRef(null);
   const candidateCache = useRef(new Map());
 
@@ -292,8 +297,12 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
 
   const handleDecision = useCallback(async (decision) => {
     if (!candidate || processing || decisionInFlight.current) return;
+    const matchSession = captureMatchSession();
 
     const candidateId = candidate.id;
+    const greetingTake = decision !== 'skip' ? takeGreetingFor(greetingDraft.current, candidateId) : { text: '', rest: greetingDraft.current };
+    greetingDraft.current = greetingTake.rest;
+    const greeting = greetingTake.text;
     decisionInFlight.current = true;
     decisionCandidateId.current = candidateId;
     setProcessing(true);
@@ -304,10 +313,11 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     cardScale.set(1);
     cardOpacity.set(1);
     try {
-      if (decision === 'like') {
+      if (decision !== 'skip') {
         AnalyticsManager.track('discovery_swiped', { direction: 'like', campus: 'psu_hatyai', target_user: candidateId });
         if (isCandidateMatched) {
           const inviteResult = await withTimeout(() => ensureConversation(candidate));
+          if (!isMatchSessionCurrent(matchSession)) return;
           if (inviteResult) {
             AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
             onToast?.(`กำลังเปิดห้องแชตกับ ${candidate.name}...`, 'success');
@@ -316,11 +326,16 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
             onToast?.(`ส่งถูกใจให้ ${candidate.name} แล้ว รออีกฝ่ายกดถูกใจกลับเพื่อเริ่มคุยกัน`, 'info');
           }
         } else {
-          const result = await matchProfile(candidate);
+          const result = await matchProfile(candidate, greeting, decision === 'super' ? 'super_like' : 'like');
+          if (!isMatchSessionCurrent(matchSession)) return;
           if (result.matched && result.conversationId) {
             AnalyticsManager.track('match_created', { partner: candidateId, campus: 'psu_hatyai' });
-            onToast?.(`คุณและ ${candidate.name} แมตช์กันแล้ว! กำลังเปิดห้องแชต...`, 'success');
-            router.replace({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+            const openChat = () => router.replace({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+            const celebrated = await celebrateMatch({ partner: candidate, alreadyMatched: result.alreadyMatched, onOpenChat: openChat, session: matchSession });
+            if (!celebrated && isMatchSessionCurrent(matchSession)) {
+              onToast?.(`คุณและ ${candidate.name} แมตช์กันแล้ว! กำลังเปิดห้องแชต...`, 'success');
+              openChat();
+            }
           } else {
             onToast?.(`ส่งถูกใจให้ ${candidate.name} แล้ว รออีกฝ่ายกดถูกใจกลับเพื่อเริ่มคุยกัน`, 'info');
           }
@@ -345,7 +360,7 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     decisionStarted.current = true;
     swipeLock.set(1);
     const buttonCenterOffset = (windowWidth / 2) - actionSideInset - (actionButtonWidth / 2);
-    const targetX = decision === 'like' ? buttonCenterOffset : -buttonCenterOffset;
+    const targetX = decision !== 'skip' ? buttonCenterOffset : -buttonCenterOffset;
     const targetY = (windowHeight / 2) - 58;
     const easeOut = Easing.bezier(0.23, 1, 0.32, 1);
 
@@ -366,10 +381,11 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     cardOpacity.set(withTiming(1, { duration: 120, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
   }, [cardOpacity, cardScale, swipeLock, translateX, translateY]);
 
+  const [openDetailsRequest, setOpenDetailsRequest] = useState(0);
   const panGesture = useMemo(() => Gesture.Pan()
     .enabled(!isViewOnly && !processing && !detailsExpanded)
     .activeOffsetX([-18, 18])
-    .failOffsetY([-24, 24])
+    .failOffsetY([-48, 48])
     .onUpdate((event) => {
       if (swipeLock.get()) return;
       translateX.set(event.translationX);
@@ -388,6 +404,40 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
         cardOpacity.set(withTiming(1, { duration: 120, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
       }
     }), [cardOpacity, cardScale, finishSwipe, isViewOnly, processing, detailsExpanded, swipeLock, translateX, translateY]);
+  const requestOpenDetails = useCallback(() => setOpenDetailsRequest((value) => value + 1), []);
+
+  const handleDirectMessage = useCallback(async () => {
+    if (!candidate || processing || decisionInFlight.current) return;
+    Haptics.selectionAsync?.().catch(() => {});
+    if (isCandidateMatched) {
+      finishSwipe('like');
+    } else {
+      setGreetingOpen(true);
+    }
+  }, [candidate, finishSwipe, isCandidateMatched, processing]);
+
+  const handleSuperLike = useCallback(async () => {
+    if (!candidate || processing || decisionInFlight.current) return;
+    Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    onToast?.(`ส่ง Super Like ให้ ${candidate.name || 'เพื่อน'} แล้ว! ⭐`, 'success');
+    finishSwipe('super');
+  }, [candidate, finishSwipe, onToast, processing]);
+  const sendGreeting = useCallback((text, kind) => {
+    if (!candidate || processing || decisionInFlight.current) return;
+    setGreetingOpen(false);
+    greetingDraft.current = createGreetingDraft(candidate.id, text);
+    finishSwipe(kind === 'super' ? 'super' : 'like');
+  }, [candidate, finishSwipe, processing]);
+  const openDetailsGesture = useMemo(() => Gesture.Pan()
+    .enabled(!isViewOnly && !processing && !detailsExpanded)
+    .activeOffsetY([-28, 28])
+    .failOffsetX([-18, 18])
+    .onEnd((event) => {
+      if (event.translationY < -90 || (event.translationY < -40 && event.velocityY < -600)) {
+        scheduleOnRN(requestOpenDetails);
+      }
+    }), [detailsExpanded, isViewOnly, processing, requestOpenDetails]);
+  const cardGesture = useMemo(() => Gesture.Race(panGesture, openDetailsGesture), [openDetailsGesture, panGesture]);
 
   const topCardStyle = useAnimatedStyle(() => ({
     opacity: cardOpacity.get(),
@@ -405,9 +455,6 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
       {
         scale: interpolate(translateX.get(), [-120, 0, 120], [1.45, 1, 0.88], Extrapolation.CLAMP),
       },
-      {
-        translateX: interpolate(translateX.get(), [-120, 0, 120], [-22, 0, 6], Extrapolation.CLAMP),
-      },
     ],
   }));
   const likeActionScaleStyle = useAnimatedStyle(() => ({
@@ -415,29 +462,8 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
       {
         scale: interpolate(translateX.get(), [-120, 0, 120], [0.88, 1, 1.45], Extrapolation.CLAMP),
       },
-      {
-        translateX: interpolate(translateX.get(), [-120, 0, 120], [-6, 0, 22], Extrapolation.CLAMP),
-      },
     ],
   }));
-  const skipActionBgStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [-120, -20, 0], [1, 0, 0], Extrapolation.CLAMP),
-  }));
-  const likeActionBgStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [0, 20, 120], [0, 0, 1], Extrapolation.CLAMP),
-  }));
-  const likeWashStyle = useAnimatedStyle(() => {
-    if (isViewOnly) return { opacity: 0 };
-    return {
-      opacity: interpolate(translateX.get(), [0, 16, 110], [0, 0.18, 0.5], Extrapolation.CLAMP),
-    };
-  });
-  const skipWashStyle = useAnimatedStyle(() => {
-    if (isViewOnly) return { opacity: 0 };
-    return {
-      opacity: interpolate(translateX.get(), [-110, -16, 0], [0.5, 0.18, 0], Extrapolation.CLAMP),
-    };
-  });
 
   const imageUri = getImageRequestUri(candidate?.avatarUri, candidate?.avatarRevision);
   useProfileImagePrefetch(isViewOnly ? [] : candidatePool.filter((item) => item.id !== candidateId && !decidedIds.has(item.id)));
@@ -509,74 +535,111 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
 
   return (
     <View onLayout={(event) => { const height = Math.round(event.nativeEvent.layout.height); if (height > 0 && height !== cardViewportHeight) setCardViewportHeight(height); }} style={{ backgroundColor: palette.background, flex: 1 }}>
-      <GestureDetector gesture={panGesture}>
+      <GestureDetector gesture={cardGesture}>
       <Animated.View
         key={candidateId}
         style={[{ flex: 1 }, topCardStyle]}
       >
         <View style={{ flex: 1 }}>
-          <ProfileCardView fullScreen candidate={candidate} cardHeight={cardViewportHeight} onDetailsExpandedChange={setDetailsExpanded} colors={palette} insets={insets} isDark={colorScheme === 'dark'} isViewOnly={isViewOnly} myProfile={currentProfile} myFavoriteTracks={Array.isArray(currentProfile?.favoriteTracks) ? currentProfile.favoriteTracks : []} styles={profileCardStyles} swipeX={translateX} />
+          <ProfileCardView fullScreen candidate={candidate} cardHeight={cardViewportHeight} onDetailsExpandedChange={setDetailsExpanded} openDetailsRequest={openDetailsRequest} colors={palette} insets={insets} isDark={colorScheme === 'dark'} isViewOnly={isViewOnly} myProfile={currentProfile} myFavoriteTracks={Array.isArray(currentProfile?.favoriteTracks) ? currentProfile.favoriteTracks : []} styles={profileCardStyles} swipeX={translateX} />
         </View>
-        {!isViewOnly ? (
-          <>
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                { backgroundColor: palette.purple, bottom: 0, left: 0, position: 'absolute', right: 0, top: 0 },
-                likeWashStyle,
-              ]}
-            />
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                { backgroundColor: palette.coral, bottom: 0, left: 0, position: 'absolute', right: 0, top: 0 },
-                skipWashStyle,
-              ]}
-            />
-          </>
-        ) : null}
       </Animated.View>
       </GestureDetector>
 
       <LinearGradient pointerEvents="none" colors={['rgba(0,0,0,0.64)', 'rgba(0,0,0,0.2)', 'transparent']} locations={[0, 0.6, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: safeTop + 140 }} />
       <View pointerEvents="box-none" style={{ position: 'absolute', top: safeTop + 12, left: insets.left + 16, right: insets.right + 16, height: 48, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <FloatingProfileControl label="ย้อนกลับ" icon="chevron.left" onPress={close} palette={palette} colorScheme={colorScheme} />
-        <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}><RNText numberOfLines={1} style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '700', textAlign: 'center' }}>{isViewOnly ? 'โปรไฟล์' : 'ค้นหาเพื่อน'}</RNText></View>
+        <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}><RNText numberOfLines={1} style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '700', textAlign: 'center' }}>{isViewOnly ? 'โปรไฟล์' : (candidate?.name || 'ค้นหาเพื่อน')}</RNText></View>
         {canRewindSkippedProfiles && !isViewOnly ? <FloatingProfileControl label="ย้อนกลับคนที่ข้าม" icon="arrow.counterclockwise" onPress={handleRewind} disabled={processing} palette={palette} colorScheme={colorScheme} /> : null}
         <ProfileSafetyActions key={candidate.id} profile={candidate} onBlocked={close} renderTrigger={({ label, disabled: busy, onPress }) => <FloatingProfileControl label={label} icon="ellipsis" onPress={onPress} disabled={busy} palette={palette} colorScheme={colorScheme} />} />
       </View>
 
       {!isViewOnly ? (
-        <>
-          <View pointerEvents="box-none" style={[decisionStyles.actions, { bottom: Math.max(insets.bottom, 12) + 16 }, isTablet && { justifyContent: 'center', gap: 54, left: 0, right: 0 }]}>
-            <Animated.View style={skipActionScaleStyle}>
-              <DecisionAction
-                disabled={processing}
-                label="ไม่เลือก"
-                onPress={() => finishSwipe('skip')}
-                palette={palette}
-                colorScheme={colorScheme}
-                type="skip"
-                activeStyle={skipActionBgStyle}
-                activeColor={palette.coral}
-              />
-            </Animated.View>
-            <Animated.View style={likeActionScaleStyle}>
-              <DecisionAction
-                disabled={processing}
-                label={isCandidateMatched ? 'ไปห้องแชต' : 'ถูกใจ'}
-                icon={isCandidateMatched ? 'bubble.left.fill' : 'heart.fill'}
-                onPress={() => finishSwipe('like')}
-                palette={palette}
-                colorScheme={colorScheme}
-                type="like"
-                activeStyle={likeActionBgStyle}
-                activeColor={palette.purple}
-              />
-            </Animated.View>
-          </View>
-        </>
+        <View pointerEvents="box-none" style={[decisionStyles.actions, { bottom: Math.max(insets.bottom, 12) + 16 }, isTablet && { maxWidth: 440, alignSelf: 'center', left: 'auto', right: 'auto' }]}>
+          {/* 1. ปุ่มข้าม (✕) */}
+          <Animated.View style={skipActionScaleStyle}>
+            <Pressable
+              accessibilityLabel="ข้าม"
+              accessibilityRole="button"
+              disabled={processing}
+              onPress={() => finishSwipe('skip')}
+              style={({ pressed }) => [
+                decisionStyles.circleBtn,
+                {
+                  backgroundColor: colorScheme === 'dark' ? 'rgba(239,68,68,0.2)' : '#FFF1F2',
+                  borderColor: colorScheme === 'dark' ? 'rgba(239,68,68,0.45)' : 'rgba(239,68,68,0.3)',
+                },
+                pressed && decisionStyles.pressed,
+                processing && decisionStyles.disabled,
+              ]}
+            >
+              <FeatureIcon color="#EF4444" name="xmark" size={24} />
+            </Pressable>
+          </Animated.View>
+
+          {/* 2. แถบส่งข้อความ (ส่งข้อความ...) */}
+          <Pressable
+            accessibilityLabel={isCandidateMatched ? 'ไปห้องแชต' : 'ส่งข้อความ'}
+            accessibilityRole="button"
+            disabled={processing}
+            onPress={handleDirectMessage}
+            style={({ pressed }) => [
+              decisionStyles.msgPill,
+              {
+                backgroundColor: colorScheme === 'dark' ? 'rgba(30,41,59,0.85)' : 'rgba(241,245,249,0.95)',
+                borderColor: colorScheme === 'dark' ? 'rgba(255,255,255,0.15)' : (palette.line || '#E2E8F0'),
+              },
+              pressed && decisionStyles.pressed,
+              processing && decisionStyles.disabled,
+            ]}
+          >
+            <RNText numberOfLines={1} ellipsizeMode="tail" style={[decisionStyles.msgText, { color: colorScheme === 'dark' ? 'rgba(255,255,255,0.85)' : (palette.secondary || '#64748B') }]}>
+              {isCandidateMatched ? 'ไปที่ห้องแชต...' : 'ส่งข้อความ...'}
+            </RNText>
+          </Pressable>
+
+          {/* 3. ปุ่ม Super Like (★) */}
+          <Pressable
+            accessibilityLabel="ส่ง Super Like"
+            accessibilityRole="button"
+            disabled={processing}
+            onPress={handleSuperLike}
+            style={({ pressed }) => [
+              decisionStyles.circleBtn,
+              {
+                backgroundColor: colorScheme === 'dark' ? 'rgba(59,130,246,0.2)' : '#EFF6FF',
+                borderColor: colorScheme === 'dark' ? 'rgba(59,130,246,0.5)' : '#93C5FD',
+              },
+              pressed && decisionStyles.pressed,
+              processing && decisionStyles.disabled,
+            ]}
+          >
+            <FeatureIcon color="#3B82F6" name="star.fill" size={22} />
+          </Pressable>
+
+          {/* 4. ปุ่มถูกใจ (♥) */}
+          <Animated.View style={likeActionScaleStyle}>
+            <Pressable
+              accessibilityLabel={isCandidateMatched ? 'ไปห้องแชต' : 'ถูกใจ'}
+              accessibilityRole="button"
+              disabled={processing}
+              onPress={() => finishSwipe('like')}
+              style={({ pressed }) => [
+                decisionStyles.circleBtn,
+                {
+                  backgroundColor: colorScheme === 'dark' ? 'rgba(239,68,68,0.2)' : '#FFF1F2',
+                  borderColor: colorScheme === 'dark' ? 'rgba(239,68,68,0.5)' : '#FECDD3',
+                },
+                pressed && decisionStyles.pressed,
+                processing && decisionStyles.disabled,
+              ]}
+            >
+              <FeatureIcon color="#EF4444" name={isCandidateMatched ? 'message.fill' : 'heart.fill'} size={24} />
+            </Pressable>
+          </Animated.View>
+        </View>
       ) : null}
+      <GreetingComposerSheet visible={greetingOpen} profile={candidate} imageUri={getImageRequestUri(candidate?.avatarUri, candidate?.avatarRevision)} onCancel={() => setGreetingOpen(false)} onSend={sendGreeting} colors={palette} isDark={colorScheme === 'dark'} />
     </View>
   );
 }
@@ -585,20 +648,12 @@ function FloatingProfileControl({ label, icon, onPress, disabled: isDisabled = f
   return <Host colorScheme={colorScheme} style={{ width: 48, height: 48 }}><Button label={label} systemImage={icon} onPress={onPress} modifiers={[buttonStyle('glass'), buttonBorderShape('circle'), controlSize('large'), labelStyle('iconOnly'), frame({ width: 48, height: 48 }), foregroundStyle('#FFFFFF'), tint(palette.accentText), disabled(isDisabled)]} /></Host>;
 }
 
-function DecisionAction({ colorScheme, disabled: isDisabled, icon, label, onPress, palette, type, activeStyle, activeColor }) {
+function DecisionAction({ colorScheme, disabled: isDisabled, icon, label, onPress, palette, type }) {
   const isLike = type === 'like';
   const systemImageName = icon || (isLike ? 'heart.fill' : 'xmark');
   return (
     <View style={decisionStyles.actionGroup}>
       <View style={[decisionStyles.nativeButtonHost, { position: 'relative' }]}>
-        <Animated.View
-          style={[{
-            position: 'absolute',
-            top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: activeColor,
-            borderRadius: 32,
-          }, activeStyle]}
-        />
         <Host colorScheme={colorScheme} seedColor={palette.purple} style={decisionStyles.nativeButtonHost}>
           <Button
             label={label}
@@ -615,7 +670,6 @@ function DecisionAction({ colorScheme, disabled: isDisabled, icon, label, onPres
           />
         </Host>
       </View>
-      <RNText style={[decisionStyles.actionLabel, { color: palette.secondary }]}>{label}</RNText>
     </View>
   );
 }
@@ -625,16 +679,55 @@ const decisionStyles = {
     alignItems: 'center',
     bottom: 24,
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    left: actionSideInset,
+    justifyContent: 'center',
+    gap: 10,
+    left: 16,
+    right: 16,
     position: 'absolute',
-    right: actionSideInset,
     zIndex: 30,
+  },
+  circleBtn: {
+    alignItems: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    height: 48,
+    justifyContent: 'center',
+    width: 48,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 5,
+    elevation: 4,
+  },
+  msgPill: {
+    flex: 1,
+    alignItems: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    flexDirection: 'row',
+    height: 48,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  msgText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  pressed: {
+    opacity: 0.76,
+    transform: [{ scale: 0.96 }],
+  },
+  disabled: {
+    opacity: 0.45,
   },
   actionGroup: {
     alignItems: 'center',
     justifyContent: 'center',
-    width: actionButtonWidth,
   },
   actionLabel: { fontSize: 13, fontWeight: '800', marginTop: 4, textAlign: 'center' },
   nativeButtonHost: { height: 64, width: 64 },

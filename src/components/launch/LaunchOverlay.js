@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Appearance, StyleSheet } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Appearance, StyleSheet } from 'react-native';
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import Constants from 'expo-constants';
 import * as SplashScreen from 'expo-splash-screen';
@@ -8,12 +8,14 @@ import LaunchScene from './LaunchScene';
 import { finishLaunch, launchHolds, useLaunchFinished, useLaunchHolds } from './launchState';
 import { useTheme } from '../../theme';
 
-// Long enough for the logo and name to land before the app is revealed.
+// Long enough for the logo, light sweep, and wordmark to land before the app is revealed.
 const MIN_INTRO_MS = 950;
 // Boot stages hand over to one another; a short gap is not "ready".
 const SETTLE_GAP_MS = 160;
 const EXIT_MS = 460;
 const HINT_AFTER_MS = 1500;
+// Safety cap in case a boot hold never releases (matches profile wait timeout).
+const MAX_HOLD_MS = 12000;
 const EXIT_EASING = Easing.inOut(Easing.cubic);
 
 /** The colour the native splash used, so the first JS frame matches it. */
@@ -38,11 +40,60 @@ export default function LaunchOverlay() {
   const [fromColor] = useState(nativeSplashBackground);
   const [exiting, setExiting] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const finishedRef = useRef(false);
+  const splashHiddenRef = useRef(false);
+
+  const hideNativeSplash = useCallback(() => {
+    if (splashHiddenRef.current) return;
+    splashHiddenRef.current = true;
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
+
+  const safeFinish = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    hideNativeSplash();
+    finishLaunch();
+  }, [hideNativeSplash]);
+
+  const startExit = useCallback(() => {
+    if (finishedRef.current) return;
+    setExiting(true);
+    const duration = reduceMotion ? 220 : EXIT_MS;
+    exit.set(withTiming(1, { duration, easing: EXIT_EASING }, (done) => {
+      if (done) scheduleOnRN(safeFinish);
+    }));
+    setTimeout(safeFinish, duration + 60);
+  }, [exit, reduceMotion, safeFinish]);
 
   useEffect(() => {
-    const timer = setTimeout(() => setWaiting(true), HINT_AFTER_MS);
-    return () => clearTimeout(timer);
-  }, []);
+    const splashFallback = setTimeout(hideNativeSplash, 120);
+    const hintTimer = setTimeout(() => setWaiting(true), HINT_AFTER_MS);
+    return () => {
+      clearTimeout(splashFallback);
+      clearTimeout(hintTimer);
+    };
+  }, [hideNativeSplash]);
+
+  // Safety cap if a boot hold gets stuck indefinitely: animate out gracefully.
+  useEffect(() => {
+    const maxTimer = setTimeout(() => {
+      startExit();
+    }, MAX_HOLD_MS);
+    return () => clearTimeout(maxTimer);
+  }, [startExit]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' && !finishedRef.current) {
+        cancelAnimation(exit);
+        exit.set(1);
+        setExiting(true);
+        safeFinish();
+      }
+    });
+    return () => subscription.remove();
+  }, [exit, safeFinish]);
 
   useEffect(() => {
     if (finished || exiting || holds > 0) return undefined;
@@ -51,13 +102,10 @@ export default function LaunchOverlay() {
     const timer = setTimeout(() => {
       // A later boot stage may have taken over in the meantime.
       if (launchHolds() > 0) return;
-      setExiting(true);
-      exit.set(withTiming(1, { duration: reduceMotion ? 220 : EXIT_MS, easing: EXIT_EASING }, (done) => {
-        if (done) scheduleOnRN(finishLaunch);
-      }));
+      startExit();
     }, wait);
     return () => clearTimeout(timer);
-  }, [exit, exiting, finished, holds, reduceMotion]);
+  }, [exiting, finished, holds, reduceMotion, startExit]);
 
   const overlayStyle = useAnimatedStyle(() => ({ opacity: 1 - exit.get() }));
   if (finished) return null;
@@ -65,9 +113,7 @@ export default function LaunchOverlay() {
     <Animated.View
       accessibilityLabel="กำลังเปิด CampusMate"
       accessibilityViewIsModal
-      // Our first frame is drawn: the native splash can go.
-      onLayout={() => { SplashScreen.hideAsync().catch(() => {}); }}
-      pointerEvents={exiting ? 'none' : 'auto'}
+      pointerEvents={exiting || finished ? 'none' : 'auto'}
       style={[StyleSheet.absoluteFill, styles.overlay, overlayStyle]}
     >
       <LaunchScene
@@ -77,6 +123,7 @@ export default function LaunchOverlay() {
         hintDelay={0}
         isDark={isDark}
         mode="intro"
+        onReady={hideNativeSplash}
       />
     </Animated.View>
   );

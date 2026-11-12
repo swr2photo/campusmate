@@ -69,7 +69,8 @@ export default function AuxiliaryMessageContextMenu({
         contentContainerStyle={styles.reactions} style={styles.scroll} accessibilityLabel="เลือกอิโมจิ ปัดเพื่อดูเพิ่มเติม">
         {emojis.map(emoji => <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={`แสดงความรู้สึก ${emoji}`}
           accessibilityState={{ selected: item.reactions?.[currentUserId] === emoji, disabled: policy.pending }}
-          disabled={policy.pending} style={({ pressed }) => [styles.emoji, { width: cellSize, height: cellSize, backgroundColor: pressed ? 'rgba(127,127,127,0.22)' : 'transparent' }]}
+          disabled={policy.pending} style={({ pressed }) => [styles.emoji, { width: cellSize, height: cellSize,
+            backgroundColor: pressed || item.reactions?.[currentUserId] === emoji ? 'rgba(127,127,127,0.22)' : 'transparent' }]}
           onPress={() => { void dismissThen(() => { if (!latest.current.policy.available || latest.current.policy.pending) return; void recordReactionUsage(emoji); onReact?.(item, emoji); }); }}>
           <Text style={styles.emojiText}>{emoji}</Text>
         </Pressable>)}
@@ -87,7 +88,7 @@ export default function AuxiliaryMessageContextMenu({
         menuConfig={auxiliaryMessageMenu(policy, options)}
         previewConfig={{ previewType: 'CUSTOM', previewSize: 'INHERIT', backgroundColor: 'clear', borderRadius: 18 }}
         auxiliaryPreviewConfig={{ anchorPosition: 'top', alignmentHorizontal: policy.mine ? 'previewTrailing' : 'previewLeading',
-          width: pillWidth, height: pillHeight, marginPreview: 10, marginAuxiliaryPreview: 16 }}
+          width: pillWidth, height: pillHeight, marginPreview: 12, marginAuxiliaryPreview: 16 }}
         lazyPreview isAuxiliaryPreviewEnabled shouldWaitForMenuToHideBeforeFiringOnPressMenuItem
         shouldPreventLongPressGestureFromPropagating
         renderPreview={() => <View style={{ alignItems: policy.mine ? 'flex-end' : 'flex-start' }}><Host matchContents>{preview}</Host></View>}

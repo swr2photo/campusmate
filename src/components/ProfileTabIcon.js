@@ -4,19 +4,14 @@ import { useAppProfile } from '../context/AppContext';
 import { IosLikeAvatar } from './iosLike';
 import { useTheme } from '../theme';
 
-const AVATAR_SIZE = 24;
+const AVATAR_SIZE = 26;
 
 export default function ProfileTabIcon({ color, focused }) {
   const { profile } = useAppProfile();
   const { colors } = useTheme();
 
   return (
-    <View
-      style={[
-        styles.ring,
-        focused ? { borderColor: color } : styles.ringIdle,
-      ]}
-    >
+    <View style={[styles.ring, focused ? { borderColor: color, borderWidth: 1.5 } : styles.ringInactive]}>
       <IosLikeAvatar
         cacheScope={profile?.id}
         cacheVersion={profile?.avatarRevision}
@@ -33,12 +28,12 @@ const styles = StyleSheet.create({
   ring: {
     alignItems: 'center',
     borderRadius: 16,
-    borderWidth: 2,
     height: 32,
     justifyContent: 'center',
     width: 32,
   },
-  ringIdle: {
+  ringInactive: {
     borderColor: 'transparent',
+    borderWidth: 1.5,
   },
 });

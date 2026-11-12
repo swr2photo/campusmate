@@ -10,6 +10,15 @@ const STAGGER_LIMIT = 8;
 const STAGGER_STEP_MS = 45;
 
 /**
+ * Critically damped: settles in about a quarter second with no overshoot.
+ * Use it for state changes (a new place, a selected chip) where a bounce
+ * would read as more happening than did.
+ */
+export const CALM_SPRING = { dampingRatio: 1, duration: 260 };
+/** Quick crossfade for content that swaps in place, such as a new place name. */
+export const SWAP_FADE_MS = 160;
+
+/**
  * Scales its content down slightly while pressed. Touch events bubble up from
  * the native pressable inside, so the press itself stays the platform's own.
  */

@@ -6,6 +6,7 @@ import Text from '../AppText';
 import FeatureIcon from '../FeatureIcon';
 import TrackPreviewButton from '../TrackPreviewButton';
 import { SoundWave } from '../illustrations';
+import { GlassBackground, useLiquidGlass } from '../LiquidGlassSurface';
 
 const SPOTIFY_GREEN = '#1DB954';
 
@@ -15,6 +16,7 @@ const SPOTIFY_GREEN = '#1DB954';
  */
 export default function SpotifyMiniPlayer({ track, width, style }) {
   const reduceMotion = useReducedMotion();
+  const glass = useLiquidGlass();
   const [playing, setPlaying] = useState(false);
   const spin = useSharedValue(0);
   const onStatusChange = useCallback(({ active, loading }) => setPlaying(Boolean(active && !loading)), []);
@@ -27,7 +29,8 @@ export default function SpotifyMiniPlayer({ track, width, style }) {
   if (!track?.name) return null;
   const artist = track.artists || track.artist || '';
   return (
-    <View style={[styles.player, width ? { width } : null, style]}>
+    <View style={[styles.player, width ? { width } : null, glass && styles.playerGlass, style]}>
+      <GlassBackground style={styles.playerGlassLayer} variant="regular" />
       <Animated.View style={[styles.disc, discStyle]}>
         <View style={[styles.groove, { width: 38, height: 38 }]} />
         <View style={[styles.groove, { width: 30, height: 30 }]} />
@@ -49,6 +52,8 @@ export default function SpotifyMiniPlayer({ track, width, style }) {
 
 const styles = StyleSheet.create({
   player: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingLeft: 8, paddingRight: 8, paddingVertical: 6, borderRadius: 20, borderCurve: 'continuous', backgroundColor: 'rgba(12,16,28,0.62)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.18)' },
+  playerGlass: { backgroundColor: 'transparent', borderColor: 'transparent' },
+  playerGlassLayer: { borderRadius: 20, borderCurve: 'continuous' },
   disc: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#111111', alignItems: 'center', justifyContent: 'center' },
   groove: { position: 'absolute', borderRadius: 22, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   label: { width: 18, height: 18, borderRadius: 9 },

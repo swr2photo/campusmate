@@ -2,14 +2,16 @@ import { Pressable } from '../components/NativePressable';
 import Text from '../components/AppText';
 import { AppTextInput as TextInput } from '../components/AppText';
 import PlacePhoto from '../components/PlacePhoto';
-import PlacePreviewCard from '../components/PlacePreviewCard';
 import PlaceDetailSheet from '../components/PlaceDetailSheet';
 import ActivityCategoryChips from '../components/activities/ActivityCategoryChips';
 import ActivitiesEmptyState from '../components/activities/ActivitiesEmptyState';
 import { filterActivitySpots } from '../utils/spotSearch.mjs';
 import ActivitySectionTitle from '../components/activities/ActivitySectionTitle';
 import NearbySpotsCarousel from '../components/activities/NearbySpotsCarousel';
+import PlaceListRow, { PLACE_ROW_GAP, rowPosition } from '../components/activities/PlaceListRow';
+import PlaceSearchSummary from '../components/activities/PlaceSearchSummary';
 import { SPOT_CATEGORIES, countByCategory } from '../components/activities/categories';
+import { getSpotCampusLabel } from '../utils/placeDetails';
 import { StaggerIn } from '../components/activities/motion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Modal, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -26,10 +28,11 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import { scheduleOnRN } from 'react-native-worklets';
 import { project, rubberband } from '../utils/motion';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { useAppActions, useAppFeed, useAppProfile } from '../context/AppContext';
 import PartyFinderSection, { sortAndRefitMeetups } from '../components/PartyFinderSection';
 import PartyFinderEntry from '../components/PartyFinderEntry';
+import SearchField from '../components/SearchField';
 import usePartyFeed from '../hooks/usePartyFeed';
 import AnalyticsManager from '../services/analyticsManager';
 import { approvePartyRequest, cancelParty, createParty, rejectPartyRequest, requestJoinParty, withdrawPartyRequest } from '../services/partyService';
@@ -45,6 +48,7 @@ import {
 } from '../components/iosLike';
 import FeatureIcon from '../components/FeatureIcon';
 import { radius, spacing, type, useTheme } from '../theme';
+import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
 import { TourTarget } from '../context/AppTourContext';
 
 // The first few spots get large carousel cards when there are enough to browse.
@@ -59,8 +63,10 @@ const CAMPUS_PHOTOS = [
 ];
 
 
-export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId = null }) {
+export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId = null, searchTrigger }) {
   const { colors, isDark } = useTheme();
+  // Android Activities tab: clear the floating glass tab bar (0 for /party-finder).
+  const tabBarInset = useFloatingTabBarInset();
   const { width: windowWidth } = useWindowDimensions();
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || windowWidth >= 700;
   const router = useRouter();
@@ -79,6 +85,16 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   const [busyPartyId, setBusyPartyId] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef(null);
+
+  useEffect(() => {
+    if (searchTrigger > 0) {
+      listRef.current?.scrollToOffset?.({ offset: 0, animated: true });
+      setTimeout(() => {
+        searchInputRef.current?.focus?.();
+      }, 200);
+    }
+  }, [searchTrigger]);
   const [detailSpot, setDetailSpot] = useState(null);
   const [mapTargetSpot, setMapTargetSpot] = useState(null);
   const [mapModal, setMapModal] = useState(false);
@@ -157,8 +173,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   // Distances exist only when the profile has a location; without them the
   // carousel must not claim to show what is nearest.
   const hasDistance = visibleSpots.some((spot) => Number.isFinite(spot.distanceKm));
-  const featuredSpots = selectedCategory !== 'popular' && !searchQuery.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
+  // While a query is typed the tab becomes a results list: no appointment,
+  // party or carousel blocks pushing the matches below the fold.
+  const searching = Boolean(searchQuery.trim());
+  const featuredSpots = selectedCategory !== 'popular' && !searching && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
   const listSpots = featuredSpots.length ? visibleSpots.slice(featuredSpots.length) : visibleSpots;
+  const placesLabel = campus?.name ? `สถานที่จริงใน${campus.name}` : 'สถานที่จริงในวิทยาเขต';
+  const categoryLabel = selectedCategory === 'all' ? '' : SPOT_CATEGORIES.find((item) => item.id === selectedCategory)?.label || '';
 
   const openMapForSpot = useCallback((spot) => {
     setMapTargetSpot(spot || selectedMeetup || visibleSpots[0] || null);
@@ -206,16 +227,22 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     }
   };
 
-  const renderSpot = useCallback(({ item, index }) => (
-    <StaggerIn index={index} style={isTablet ? { width: '48.8%' } : { width: '100%' }}>
-      <PlacePreviewCard
+  const listCount = listSpots.length;
+  const renderSpot = useCallback(({ item, index }) => {
+    const row = (
+      <PlaceListRow
         onPress={setDetailSpot}
+        position={isTablet ? 'single' : rowPosition(index, listCount)}
+        query={searchQuery}
         selected={selectedMeetup?.id === item.id}
-        spot={item}
         showUsage={selectedCategory === 'popular'}
+        spot={item}
       />
-    </StaggerIn>
-  ), [isTablet, selectedMeetup?.id, selectedCategory]);
+    );
+    const width = isTablet ? { width: '48.8%' } : { width: '100%' };
+    // Results follow each keystroke, so they appear at once instead of fading in.
+    return searching ? <View style={width}>{row}</View> : <StaggerIn index={index} style={width}>{row}</StaggerIn>;
+  }, [isTablet, listCount, searchQuery, searching, selectedMeetup?.id, selectedCategory]);
 
   // Lets the first-run tour scroll the hero / party finder into view.
   const listRef = useRef(null);
@@ -223,7 +250,22 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
     scrollTo: ({ y = 0, animated = true } = {}) => listRef.current?.scrollToOffset?.({ animated, offset: y }),
   });
 
-  const header = (
+  const chips = (
+    <ActivityCategoryChips
+      bleed={spacing.lg}
+      categories={SPOT_CATEGORIES}
+      counts={categoryCounts}
+      onSelect={setSelectedCategory}
+      selected={selectedCategory}
+    />
+  );
+
+  const header = searching ? (
+    <View style={styles.searchHeader}>
+      <PlaceSearchSummary categoryLabel={categoryLabel} count={visibleSpots.length} query={searchQuery} />
+      {chips}
+    </View>
+  ) : (
     <View style={styles.header}>
       <UpcomingAppointmentCard />
       <StaggerIn index={0}>
@@ -240,32 +282,23 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
       <View style={styles.headerBlock}>
         <TourTarget id="meetup.spots" scrollRef={tourScrollRef} scrollOffset={30}>
           <ActivitySectionTitle
-            icon={selectedCategory === 'popular' ? 'flame.fill' : 'mappin.and.ellipse'}
-            iconColor={selectedCategory === 'popular' ? colors.coral : colors.coral}
             subtitle={
               selectedCategory === 'popular'
                 ? 'ยอดนัดหมายและตี้จริงใน 30 วัน ไม่รวมรายการที่ยกเลิก'
-                : hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'
+                : hasDistance ? `${placesLabel} เรียงจากใกล้ไปไกล` : placesLabel
             }
-            title="เลือกกิจกรรมที่สนใจ"
+            title="สถานที่"
+            trailing={`${visibleSpots.length} แห่ง`}
           />
         </TourTarget>
-        <ActivityCategoryChips
-          bleed={spacing.lg}
-          categories={SPOT_CATEGORIES}
-          counts={categoryCounts}
-          onSelect={setSelectedCategory}
-          selected={selectedCategory}
-        />
+        {chips}
       </View>
 
       {featuredSpots.length ? (
         <View style={styles.headerBlock}>
           <ActivitySectionTitle
-            icon={selectedCategory === 'popular' ? 'flame.fill' : (hasDistance ? 'location.fill' : 'sparkles')}
-            iconColor={colors.coral}
-            title={selectedCategory === 'popular' ? 'ยอดนิยมใน 30 วัน' : (hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ')}
-            trailing={`${featuredSpots.length} แห่ง${selectedCategory === 'popular' ? ' · นัดหมายและตี้จริง' : ''}`}
+            title={hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ'}
+            trailing={`${featuredSpots.length} แห่ง`}
           />
           <NearbySpotsCarousel
             bleed={spacing.lg}
@@ -285,7 +318,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
               ? 'ยอดนิยมใน 30 วัน'
               : (featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ')
           }
-          trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · เรียงตามยอดนัดหมายและตี้' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
+          trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · ตามยอดนัด' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
         />
       ) : null}
     </View>
@@ -293,25 +326,34 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
 
   return (
     <IosLikeScreen>
-      {!partyOnly && <View style={[styles.searchSticky, { backgroundColor: colors.canvas, borderBottomColor: colors.line }]}>
-        <View style={[styles.searchBar, { backgroundColor: colors.card }]}>
-          <FeatureIcon color={colors.inkSoft} name="magnifyingglass" size={18} />
-          <TextInput
-            accessibilityLabel="ค้นหาสถานที่หรือกิจกรรม"
-            autoCapitalize="none"
-            keyboardAppearance={isDark ? 'dark' : 'light'}
-            cursorColor={colors.primary}
-            selectionColor={colors.primary}
-            onChangeText={setSearchQuery}
+      {!partyOnly ? (
+        // Same top actions as the iOS toolbar: appointment history, then a new meetup.
+        <Stack.Screen
+          options={{
+            headerRight: () => (
+              <View style={styles.headerActions}>
+                <Pressable accessibilityLabel="ประวัติการนัดหมาย" accessibilityRole="button" onPress={() => router.push('/appointments')} style={styles.headerAction}>
+                  <FeatureIcon color={colors.ink} name="calendar.badge.clock" size={22} />
+                </Pressable>
+                <Pressable accessibilityLabel="สร้างนัดหมาย" accessibilityRole="button" onPress={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} style={styles.headerAction}>
+                  <FeatureIcon color={colors.ink} name="plus" size={24} />
+                </Pressable>
+              </View>
+            ),
+          }}
+        />
+      ) : null}
+      {!partyOnly && (
+        <View style={[styles.searchSticky, { backgroundColor: colors.canvas }]}>
+          <SearchField
+            ref={searchInputRef}
             placeholder="ค้นหาสถานที่หรือกิจกรรม"
-            placeholderTextColor={colors.inkSoft}
-            returnKeyType="search"
-            style={[styles.searchInput, { color: colors.ink }]}
             value={searchQuery}
+            onChangeText={setSearchQuery}
+            onClear={() => setSearchQuery('')}
           />
-          {searchQuery ? <IconButton accessibilityLabel="ล้างคำค้นหา" icon="xmark.circle.fill" onPress={() => setSearchQuery('')} size={18} style={styles.clearButton} tintColor={colors.inkSoft} /> : null}
         </View>
-      </View>}
+      )}
       {partyOnly ? (
         <TourTarget id="party-finder.list" style={{ flex: 1 }}>
           <PartyFinderSection
@@ -341,14 +383,14 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         key={isTablet ? 'tablet-spots-grid' : 'phone-spots-list'}
         numColumns={isTablet ? 2 : 1}
         columnWrapperStyle={isTablet ? { gap: spacing.md, justifyContent: 'flex-start' } : undefined}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, tabBarInset > 0 && { paddingBottom: tabBarInset + spacing.lg }]}
         contentInsetAdjustmentBehavior="automatic"
         data={listSpots}
         // The category in the key replays the entrance when the filter changes.
         keyExtractor={(item) => `${selectedCategory}:${item.id}`}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        ItemSeparatorComponent={SpotSeparator}
+        ItemSeparatorComponent={isTablet ? SpotSeparator : RowSeparator}
         ListEmptyComponent={visibleSpots.length ? null : (
           <ActivitiesEmptyState
             onClearSearch={() => setSearchQuery('')}
@@ -413,6 +455,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         spots={campusSpots}
         visible={composerVisible}
       />
+
     </IosLikeScreen>
   );
 }
@@ -460,6 +503,7 @@ function CampusHero({ onOpenMap, selectedMeetup }) {
 
 function SelectedMeetup({ meetup, onClear, onPress }) {
   const { colors, isDark } = useTheme();
+  const campusLabel = getSpotCampusLabel(meetup);
 
   return (
     <IosLikeCard
@@ -504,6 +548,12 @@ function SelectedMeetup({ meetup, onClear, onPress }) {
         <View style={styles.selectedCopy}>
           <Text numberOfLines={2} style={[styles.selectedTitle, { color: colors.ink }]}>{meetup.name}</Text>
           <View style={styles.selectedMetaRow}>
+            {campusLabel ? (
+              <View style={styles.selectedMetaChip}>
+                <FeatureIcon color={colors.primary} name="building.columns.fill" size={11} />
+                <Text numberOfLines={1} style={[styles.selectedMetaText, { color: colors.primary }]}>{campusLabel}</Text>
+              </View>
+            ) : null}
             {meetup.distance ? (
               <View style={styles.selectedMetaChip}>
                 <FeatureIcon color={colors.coral} name="location.fill" size={11} />
@@ -550,6 +600,11 @@ function Tag({ icon, text }) {
 
 function SpotSeparator() {
   return <View style={{ height: spacing.md }} />;
+}
+
+// Segmented list rows sit 2dp apart (Material 3 Expressive grouped list).
+function RowSeparator() {
+  return <View style={{ height: PLACE_ROW_GAP }} />;
 }
 
 function MapModal({ mapTargetSpot, onClose, onOpenCampusMap, onQuickChoose, onSchedule, selectedMeetup, spots, visible }) {
@@ -670,8 +725,12 @@ function MapModal({ mapTargetSpot, onClose, onOpenCampusMap, onQuickChoose, onSc
 }
 
 const styles = StyleSheet.create({
-  header: { gap: 18, paddingBottom: spacing.md },
+  // Android draws these inside a glass capsule, so no edge compensation there.
+  headerActions: { flexDirection: 'row', alignItems: 'center', marginRight: Platform.OS === 'android' ? 0 : -8 },
+  headerAction: { alignItems: 'center', justifyContent: 'center', height: 48, width: 48 },
+  header: { gap: 20, paddingBottom: spacing.md },
   headerBlock: { gap: 12 },
+  searchHeader: { gap: spacing.md, paddingBottom: spacing.md },
   listContent: { paddingBottom: spacing.xxxl, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%', maxWidth: 920, alignSelf: 'center' },
   hero: { borderRadius: 26, borderCurve: 'continuous', borderWidth: 0, height: 156, marginBottom: spacing.md, overflow: 'hidden', position: 'relative' },
   heroImage: { height: 156 },
@@ -683,7 +742,7 @@ const styles = StyleSheet.create({
   heroMapText: { color: '#FFFFFF', fontSize: type.caption2, fontWeight: '800' },
   heroTitle: { color: '#FFFFFF', fontSize: type.headline, fontWeight: '900' },
   heroSubtitle: { color: 'rgba(255,255,255,0.86)', fontSize: type.caption2, lineHeight: 16, marginTop: 3 },
-  searchSticky: { alignSelf: 'center', borderBottomWidth: StyleSheet.hairlineWidth, paddingBottom: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, width: '100%', maxWidth: 920, zIndex: 2 },
+  searchSticky: { alignSelf: 'center', paddingBottom: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, width: '100%', maxWidth: 920, zIndex: 2 },
   searchBar: { alignItems: 'center', borderRadius: radius.lg, borderWidth: 1, flexDirection: 'row', gap: spacing.sm, minHeight: 50, paddingHorizontal: spacing.md },
   searchInput: { flex: 1, fontSize: type.body, minWidth: 0, paddingVertical: 0 },
   clearButton: { elevation: 0, height: 30, shadowOpacity: 0, width: 30 },

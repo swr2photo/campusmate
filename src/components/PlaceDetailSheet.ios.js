@@ -7,7 +7,7 @@ import { font } from './brandFont';
 import PlacePhoto from './PlacePhoto';
 import { canUseLiquidGlass } from './LiquidGlassView';
 import { useTheme } from '../theme';
-import { placeDetailRows } from '../utils/placeDetails';
+import { getSpotCampusLabel, placeDetailRows } from '../utils/placeDetails';
 
 // Category and distance already appear under the title, so the detail list skips them.
 const HEADER_ROW_ICONS = new Set(['tag.fill', 'location.fill']);
@@ -44,7 +44,8 @@ export default function PlaceDetailSheet({ spot, visible, onClose, onSchedule, o
   const current = spot || lastSpot.current;
   const glass = canUseLiquidGlass();
   const photoWidth = Math.min(width, 600) - 40;
-  const subtitle = [current?.categoryLabel, current?.distance].filter(Boolean).join(' · ');
+  const campusLabel = getSpotCampusLabel(current);
+  const subtitle = [campusLabel, current?.categoryLabel, current?.distance].filter(Boolean).join(' · ');
   const rows = placeDetailRows(current).filter((row) => !HEADER_ROW_ICONS.has(row.icon));
 
   // Open the next native presentation only after this sheet has fully dismissed.

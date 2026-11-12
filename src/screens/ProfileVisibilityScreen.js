@@ -6,6 +6,7 @@ import { useAppActions, useAppProfile } from '../context/AppContext';
 import FeatureIcon from '../components/FeatureIcon';
 import IncognitoVisibility from '../components/IncognitoVisibility';
 import { radius, spacing, type, useTheme } from '../theme';
+import { interestCardsShown } from '../data/profileInterestCards';
 
 export default function ProfileVisibilityScreen() {
   const { colors } = useTheme();
@@ -85,7 +86,8 @@ export default function ProfileVisibilityScreen() {
           <VisibilityRow colors={colors} label="แสดงอายุ" value={privacy.showAge ?? true} onChange={(value) => updateSetting('showAge', value)} icon="calendar" />
           <VisibilityRow colors={colors} label="แสดงเพศ" value={privacy.showGender ?? true} onChange={(value) => updateSetting('showGender', value)} icon="person.2.fill" />
           <VisibilityRow colors={colors} label="แสดงคณะและชั้นปี" value={privacy.showFaculty ?? true} onChange={(value) => updateSetting('showFaculty', value)} icon="graduationcap.fill" />
-          <VisibilityRow colors={colors} label="แสดงกิจกรรม" value={privacy.showActivity ?? true} onChange={(value) => updateSetting('showActivity', value)} icon="figure.run" last />
+          <VisibilityRow colors={colors} label="แสดงกิจกรรม" value={privacy.showActivity ?? true} onChange={(value) => updateSetting('showActivity', value)} icon="figure.run" />
+          <VisibilityRow colors={colors} label="แสดงสิ่งที่คุณสนใจ" value={interestCardsShown(privacy)} onChange={(value) => updateSetting('showInterests', value)} icon="heart.fill" last />
         </NativeCard>
         {saving ? <Text style={[styles.saving, { color: colors.inkMuted }]}>กำลังบันทึก...</Text> : null}
     </ScrollView>

@@ -10,6 +10,7 @@ import FeatureIcon from '../components/FeatureIcon';
 import { useMembership } from '../context/MembershipContext';
 import { useMembershipPackageAutoload } from '../hooks/useMembershipPackages';
 import { PLUS_BENEFITS } from '../data/plans';
+import { usePlusTrial } from '../hooks/usePlusTrial';
 
 const palette = {
   background: '#14110E', text: '#F6F4F2', muted: '#B9B5B0', border: '#35312C',
@@ -21,6 +22,12 @@ const descriptions = {
   incomingLikeProfiles: 'เห็นคนที่สนใจคุณ แล้วเลือกทำความรู้จักได้ทันที',
   unlimitedRewind: 'เปลี่ยนใจได้ กลับไปดูคนที่คุณเพิ่งข้ามหรือถูกใจ',
   incognito: 'ควบคุมว่าใครเห็นคุณได้ ให้คุณทำความรู้จักได้อย่างสบายใจ',
+  campusPassport: 'ค้นหาเพื่อนข้ามสถาบันทั่วประเทศได้อย่างอิสระโดยไร้ข้อจำกัด',
+  profileBoost: 'ดันโปรไฟล์ขึ้นอันดับแรกในฟีดสัปดาห์ละครั้ง ให้คนเห็นมากขึ้น 5 เท่า',
+  superLike: 'ส่งความรู้สึกพิเศษ Super Like พร้อมข้อความสั้นก่อนเริ่มแมตช์',
+  partyVip: 'สิทธิพิเศษใน Meetup ปักหมุดปาร์ตี้ด้านบนสุดพร้อมเครื่องหมาย VIP',
+  readReceipts: 'เช็คสถานะข้อความว่าเพื่อนเปิดอ่านแล้วหรือยังแบบ Real-time',
+  vipBadge: 'เข็มกลัดและกรอบโปรไฟล์ Liquid Glass สีทองสุดพรีเมียม',
 };
 
 function packageCopy(entry) {
@@ -41,6 +48,7 @@ export default function MembershipScreen() {
   const membership = useMembership();
   const focused = useIsFocused();
   const { offline } = useMembershipPackageAutoload();
+  const trial = usePlusTrial();
   const insets = useSafeAreaInsets();
   const { width, height, fontScale } = useWindowDimensions();
   const [viewportWidth, setViewportWidth] = useState(Math.min(width, 640));
@@ -144,6 +152,10 @@ export default function MembershipScreen() {
 
         {!membership.plus ? <View onLayout={({ nativeEvent }) => { plansBottom.current = nativeEvent.layout.y + nativeEvent.layout.height; }} style={styles.plans}>
           <Text accessibilityRole="header" style={styles.sectionTitle}>เลือกแพ็กเกจ</Text>
+          {trial ? <View style={styles.trialNotice}>
+            <FeatureIcon name="sparkles" size={20} color={palette.gold} />
+            <Text style={styles.trialText}>ทดลองใช้ฟรี 7 วัน ก่อนเรียกเก็บเงิน ถึง {new Date(trial.endsAt).toLocaleDateString('th-TH')}</Text>
+          </View> : null}
           {!membership.configured ? <View style={styles.unavailable}>
             <FeatureIcon name="clock" size={28} color={palette.gold} />
             <Text style={styles.secondary}>ระบบสมัครสมาชิกยังไม่เปิดให้ใช้งาน</Text>
@@ -311,6 +323,8 @@ const styles = StyleSheet.create({
   benefitTitle: { color: palette.text, fontSize: 18, lineHeight: 28 },
   benefitDescription: { color: palette.muted, fontSize: 14, lineHeight: 23 },
   membershipDate: { color: palette.muted, fontSize: 14, paddingHorizontal: 16 },
+  trialNotice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, borderWidth: 1, borderColor: palette.border, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 12 },
+  trialText: { flex: 1, color: palette.text, fontSize: 14, lineHeight: 20 },
   links: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', paddingHorizontal: 16, columnGap: 18 },
   textAction: { minHeight: 44, justifyContent: 'center' },
   linkText: { color: palette.muted, fontSize: 12, textDecorationLine: 'underline' },

@@ -54,6 +54,7 @@ import {
   getProfileValidationError,
 } from './ProfileScreen';
 import { canonicalGender } from '../data/genders';
+import { INTEREST_CARDS, INTEREST_CARD_MAX_ITEMS, INTEREST_CARD_MAX_LENGTH, interestCardEntries, interestCardItems, interestItemLabel, sanitizeInterestCards } from '../data/profileInterestCards';
 
 // First-run profile wizard: four short steps, one idea each. Only what
 // matching needs is required; music is optional and can be skipped.
@@ -61,6 +62,7 @@ const ALL_STEPS = [
   { id: 'intro', icon: 'hand.wave.fill', title: 'ยินดีต้อนรับสู่ CampusMate!', subtitle: 'มาทำความรู้จักกันสักนิด ใช้เวลาไม่ถึง 2 นาที' },
   { id: 'photos', icon: 'camera.fill', title: 'โชว์ความเป็นตัวคุณ', subtitle: 'รูปหลักควรเห็นหน้าชัด แล้วเราจะชวนยืนยันใบหน้าสั้น ๆ ให้เพื่อนมั่นใจว่าเป็นคุณจริง' },
   { id: 'lifestyle', icon: 'sparkles', title: 'ชอบทำอะไรบ้าง?', subtitle: 'เลือกได้หลายอย่าง เพื่อเจอเพื่อนที่ชอบเหมือนกัน' },
+  { id: 'interests', icon: 'heart.fill', title: 'สิ่งที่คุณสนใจ', subtitle: 'เพิ่มได้ทีละหมวด ข้ามได้ถ้ายังไม่อยากกรอก' },
   { id: 'music', icon: 'music.note', title: 'เพลงที่ฟังวนบ่อย ๆ', subtitle: 'แชร์เพลงโปรดให้เพื่อนรู้จักสไตล์คุณ ข้ามขั้นนี้ไปก่อนก็ได้' },
 ];
 
@@ -171,6 +173,7 @@ export default function ProfileSetupScreen({ onComplete }) {
   });
   const [pace, setPace] = useState(() => getRunningPace(sanitizeActivityDetails(initialProfile.activityDetails)) || '');
   const [bio, setBio] = useState(initialProfile.bio || '');
+  const [interestCards, setInterestCards] = useState(() => sanitizeInterestCards(initialProfile.interestCards));
   const [favoriteTracks, setFavoriteTracks] = useState(() => (
     Array.isArray(initialProfile.favoriteTracks) ? initialProfile.favoriteTracks.slice(0, MAX_FAVORITE_TRACKS) : []
   ));
@@ -346,11 +349,12 @@ export default function ProfileSetupScreen({ onComplete }) {
         availabilitySlots: null,
         bio: bio.trim(),
         interests: activities,
+        interestCards: sanitizeInterestCards(interestCards),
         avatarUri,
         gallery: gallery.filter(Boolean),
         isFaceVerified: faceVerification || canBypassPhotoVerification(profile, user, avatarUri),
         favoriteTracks,
-        isDiscoverable: initialProfile.isDiscoverable ?? true,
+        isDiscoverable: true,
         notificationsEnabled: initialProfile.notificationsEnabled ?? true,
         privacy: initialProfile.privacy || {},
       });
@@ -519,7 +523,44 @@ export default function ProfileSetupScreen({ onComplete }) {
     );
   };
 
-  const renderMusic = () => (
+    const renderInterests = () => (
+    <View style={styles.stack}>
+      {INTEREST_CARDS.map((card) => {
+        const items = interestCardItems(interestCards, card.key);
+        const full = items.length >= INTEREST_CARD_MAX_ITEMS;
+        const options = [...new Set([...items, ...card.examples])];
+        const toggleItem = (label) => {
+          setInterestCards((current) => {
+            const currentItems = interestCardEntries(current, card.key);
+            const isOn = currentItems.some((item) => interestItemLabel(item).toLowerCase() === label.toLowerCase());
+            if (!isOn && currentItems.length >= INTEREST_CARD_MAX_ITEMS) return current;
+            const nextItems = isOn
+              ? currentItems.filter((item) => interestItemLabel(item).toLowerCase() !== label.toLowerCase())
+              : [...currentItems, label];
+            return { ...current, [card.key]: nextItems };
+          });
+        };
+        return (
+          <View key={card.key} style={styles.field}>
+            <Text style={styles.fieldLabel}>{card.title} ({items.length}/{INTEREST_CARD_MAX_ITEMS})</Text>
+            <Text style={styles.footnote}>{card.hint}</Text>
+            <View style={styles.chipGrid}>
+              {options.map((option) => (
+                <Chip
+                  key={option}
+                  label={option}
+                  active={items.some((item) => item.toLowerCase() === option.toLowerCase())}
+                  onPress={() => toggleItem(option)}
+                />
+              ))}
+            </View>
+            {full ? <Text style={styles.footnote}>เลือกได้สูงสุด {INTEREST_CARD_MAX_ITEMS} รายการในหมวดนี้</Text> : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+const renderMusic = () => (
     <View style={styles.stack}>
       <SpotifyConnectCard style={styles.spotifyCard} />
       <View style={styles.field}>
@@ -544,6 +585,7 @@ export default function ProfileSetupScreen({ onComplete }) {
     switch (step.id) {
       case 'photos': return renderPhotos();
       case 'lifestyle': return renderLifestyle();
+      case 'interests': return renderInterests();
       case 'music': return renderMusic();
       default: return renderIntro();
     }

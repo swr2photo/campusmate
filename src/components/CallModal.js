@@ -1,4 +1,4 @@
-import { Pressable } from './NativePressable';
+import { Pressable } from 'react-native';
 import Text from './AppText';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Modal, Platform, StatusBar, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -31,7 +31,6 @@ import {
   stopAllCallSounds,
 } from '../utils/callSounds';
 import {
-  getUserMedia,
   setAudioEnabled,
   setVideoEnabled,
   stopMediaStream,
@@ -47,20 +46,12 @@ import {
   switchLiveKitCamera,
 } from '../services/livekitService';
 import { GlassBackground, useLiquidGlass } from './LiquidGlassSurface';
+import { initializeNativeCallRuntime } from '../services/nativeCallRuntime';
 
-let LiveKitVideoView = null;
-try {
-  const LK = require('@livekit/react-native');
-  LiveKitVideoView = LK.VideoView;
-} catch (_) {}
-
-let RTCView = null;
-let LKMediaStream = null;
-try {
-  const LKWebRTC = require('@livekit/react-native-webrtc');
-  RTCView = LKWebRTC.RTCView;
-  LKMediaStream = LKWebRTC.MediaStream;
-} catch (_) {}
+const callRuntime = initializeNativeCallRuntime();
+const LiveKitVideoView = callRuntime?.liveKit.VideoView;
+const RTCView = callRuntime?.webRTC.RTCView;
+const LKMediaStream = callRuntime?.webRTC.MediaStream;
 
 function AppVideoView({
   videoTrack,
@@ -205,6 +196,8 @@ export default function CallModal({
   onReject,
   onEnd,
   onClose,
+  accepting = false,
+  acceptError,
   conversations = [],
   availableProfiles = [],
 }) {
@@ -620,8 +613,7 @@ export default function CallModal({
             setIsReconnecting(false);
             setStatusMessage('');
             try {
-              const LK = require('livekit-client');
-              const localPub = room?.localParticipant?.getTrackPublication(LK?.Track?.Source?.Camera);
+              const localPub = room?.localParticipant?.getTrackPublication(callRuntime?.client.Track?.Source?.Camera);
               if (localPub?.track) setLocalVideoTrack(localPub.track);
               room?.remoteParticipants?.forEach?.((participant) => {
                 participant.trackPublications?.forEach?.((pub) => {
@@ -711,11 +703,6 @@ export default function CallModal({
 
   // End call
   const handleEndCall = () => {
-    stopAllCallSounds();
-    if (liveKitRoomRef.current) {
-      disconnectLiveKitRoom(liveKitRoomRef.current);
-      liveKitRoomRef.current = null;
-    }
     onEnd?.(elapsedSecondsSince(callStartedAtRef.current));
   };
 
@@ -1181,8 +1168,11 @@ export default function CallModal({
                 <View style={styles.actionBtnGroup}>
                   <Pressable
                     accessibilityLabel="รับสาย"
+                    accessibilityRole="button"
+                    accessibilityState={{ busy: accepting, disabled: accepting }}
+                    disabled={accepting}
                     onPress={() => onAccept?.()}
-                    style={[styles.circleBtn, styles.acceptBtn]}
+                    style={[styles.circleBtn, styles.acceptBtn, accepting && { opacity: 0.65 }]}
                   >
                     <FeatureIcon
                       color="#FFFFFF"
@@ -1190,7 +1180,8 @@ export default function CallModal({
                       size={32}
                     />
                   </Pressable>
-                  <Text style={styles.btnLabel}>รับสาย</Text>
+                  <Text style={styles.btnLabel}>{accepting ? 'กำลังรับสาย…' : 'รับสาย'}</Text>
+                  {acceptError ? <Text accessibilityLiveRegion="polite" style={styles.btnLabel}>{acceptError}</Text> : null}
                 </View>
               </View>
             ) : status === CALL_STATUS.CONNECTED ? (

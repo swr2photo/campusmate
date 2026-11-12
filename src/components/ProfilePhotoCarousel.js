@@ -1,6 +1,7 @@
 import { Pressable } from './NativePressable';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedView from '@react-native-masked-view/masked-view';
 import Text from './AppText';
@@ -8,8 +9,9 @@ import CachedImage from './CachedImage';
 import { EmptyPhotoScene } from './illustrations';
 import { getImageRequestUri } from '../utils/useRemoteImage';
 import { getProfilePhotos } from '../utils/discoveryPresentation';
+import { SkeletonBox } from './LikesSkeleton';
 
-export default function ProfilePhotoCarousel({ profile, width, height, children, interactive = true, swipePhotos = true, tapToChangePhotos = true, topInset = 0, footerBlurHeight = 0, onPress }) {
+export default function ProfilePhotoCarousel({ profile, width, height, children, interactive = true, swipePhotos = true, tapToChangePhotos = true, topInset = 0, footerBlurHeight = 0, onPress, onSelectedPhotoChange, onSelectedIndexChange }) {
   const photos = getProfilePhotos(profile, getImageRequestUri);
   // One photo has nothing to page through. Several photos keep the pager,
   // including side taps, even when the card itself also handles a swipe.
@@ -22,21 +24,25 @@ export default function ProfilePhotoCarousel({ profile, width, height, children,
         height={height}
         footerBlurHeight={footerBlurHeight}
         onPress={onPress}
+        onSelectedPhotoChange={onSelectedPhotoChange}
+        onSelectedIndexChange={onSelectedIndexChange}
       >
         {children}
       </StillPhoto>
     );
   }
   // A renewed URL may remount the image, but must not reset the selected photo.
-  return <PhotoSet key={profile?.id} profile={profile} photos={photos} width={width} height={height} interactive={interactive} swipePhotos={swipePhotos} tapToChangePhotos={tapToChangePhotos} topInset={topInset} footerBlurHeight={footerBlurHeight} onPress={onPress}>{children}</PhotoSet>;
+  return <PhotoSet key={profile?.id} profile={profile} photos={photos} width={width} height={height} interactive={interactive} swipePhotos={swipePhotos} tapToChangePhotos={tapToChangePhotos} topInset={topInset} footerBlurHeight={footerBlurHeight} onPress={onPress} onSelectedPhotoChange={onSelectedPhotoChange} onSelectedIndexChange={onSelectedIndexChange}>{children}</PhotoSet>;
 }
 
-function StillPhoto({ profile, photos, width, height, children, footerBlurHeight = 0, onPress }) {
+function StillPhoto({ profile, photos, width, height, children, footerBlurHeight = 0, onPress, onSelectedPhotoChange, onSelectedIndexChange }) {
   const givenWidth = typeof width === 'number' && width > 0 ? width : 0;
   const givenHeight = typeof height === 'number' && height > 0 ? height : 0;
   const [measuredWidth, setMeasuredWidth] = useState(givenWidth);
   const frameWidth = givenWidth || measuredWidth;
   const frameHeight = givenHeight;
+  useEffect(() => { onSelectedPhotoChange?.(photos[0] || null); }, [photos[0]]);
+  useEffect(() => { onSelectedIndexChange?.(0); }, []);
   return (
     <View
       collapsable={false}
@@ -49,7 +55,7 @@ function StillPhoto({ profile, photos, width, height, children, footerBlurHeight
         height: givenHeight || '100%',
         position: 'relative',
         overflow: 'hidden',
-        backgroundColor: '#262B33',
+        backgroundColor: '#121214',
       }}
     >
       <Photo
@@ -61,12 +67,13 @@ function StillPhoto({ profile, photos, width, height, children, footerBlurHeight
         footerBlurHeight={footerBlurHeight}
         onPress={onPress}
       />
+      <EdgeVignette />
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>{children}</View>
     </View>
   );
 }
 
-function PhotoSet({ profile, photos, width, height, children, interactive = true, swipePhotos = true, tapToChangePhotos = true, topInset = 0, footerBlurHeight = 0, onPress }) {
+function PhotoSet({ profile, photos, width, height, children, interactive = true, swipePhotos = true, tapToChangePhotos = true, topInset = 0, footerBlurHeight = 0, onPress, onSelectedPhotoChange, onSelectedIndexChange }) {
   const [index, setIndex] = useState(0);
   const scrollRef = useRef(null);
   const [layoutWidth, setLayoutWidth] = useState(typeof width === 'number' && width > 0 ? width : 0);
@@ -74,6 +81,9 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
   const selected = Math.min(index, Math.max(0, photos.length - 1));
   const selectedPage = useRef(selected);
   selectedPage.current = selected;
+  const selectedUri = photos[selected] || null;
+  useEffect(() => { onSelectedPhotoChange?.(selectedUri); }, [selectedUri]);
+  useEffect(() => { onSelectedIndexChange?.(selected); }, [selected]);
   const items = photos.length > 0 ? photos : [null];
   const moveTo = (next) => {
     const target = Math.max(0, Math.min(next, photos.length - 1));
@@ -99,7 +109,7 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
         const nextWidth = Math.round(event?.nativeEvent?.layout?.width || 0);
         if (nextWidth > 0 && nextWidth !== layoutWidth) setLayoutWidth(nextWidth);
       }}
-      style={{ width: width || '100%', height: height || '100%', backgroundColor: '#262B33', overflow: 'hidden' }}
+      style={{ width: width || '100%', height: height || '100%', backgroundColor: '#121214', overflow: 'hidden' }}
     >
       {pageWidth > 0 ? <ScrollView
         ref={scrollRef}
@@ -142,9 +152,9 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
           </Pressable>
         ))}
       </ScrollView> : null}
-      <LinearGradient pointerEvents="none" colors={['rgba(0,0,0,0.22)', 'transparent', 'rgba(0,0,0,0.78)']} locations={[0, 0.35, 1]} style={StyleSheet.absoluteFill} />
+      <EdgeVignette />
       {photos.length > 1 ? (
-        <View pointerEvents="none" style={[styles.indicatorsRow, { top: topInset + 14 }]}>
+        <View pointerEvents="none" style={[styles.indicatorsRow, { top: topInset || 12 }]}>
           {photos.map((uri, dotIndex) => (
             <View
               key={`dot-${uri}-${dotIndex}`}
@@ -158,12 +168,35 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
       ) : null}
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>{children}</View>
       {interactive && tapToChangePhotos && photos.length > 1 ? <>
-        <View pointerEvents="box-none" style={[styles.photoControls, { top: topInset + 38 }]}>
+        <View pointerEvents="box-none" style={[styles.photoControls, { top: (topInset || 12) + 18 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="รูปก่อนหน้า" accessibilityState={{ disabled: selected === 0 }} disabled={selected === 0} onPress={event => { event?.stopPropagation?.(); moveTo(selected - 1); }} style={styles.photoTapZone} />
           <Pressable accessibilityRole="button" accessibilityLabel="รูปถัดไป" accessibilityState={{ disabled: selected === photos.length - 1 }} disabled={selected === photos.length - 1} onPress={event => { event?.stopPropagation?.(); moveTo(selected + 1); }} style={styles.photoTapZone} />
         </View>
       </> : null}
     </View>
+  );
+}
+
+function EdgeVignette() {
+  return (
+    <>
+      <LinearGradient
+        pointerEvents="none"
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 0 }}
+        colors={['rgba(5, 10, 20, 0.18)', 'rgba(5, 10, 20, 0.05)', 'transparent']}
+        locations={[0, 0.5, 1]}
+        style={styles.sideVignetteLeft}
+      />
+      <LinearGradient
+        pointerEvents="none"
+        start={{ x: 1, y: 0 }}
+        end={{ x: 0, y: 0 }}
+        colors={['rgba(5, 10, 20, 0.18)', 'rgba(5, 10, 20, 0.05)', 'transparent']}
+        locations={[0, 0.5, 1]}
+        style={styles.sideVignetteRight}
+      />
+    </>
   );
 }
 
@@ -190,26 +223,93 @@ function Photo({ uri, identity, width, height, footerBlurHeight = 0, onPress }) 
   const sizeStyle = sized
     ? { width, height }
     : { width: '100%', height: '100%' };
+  const topBlurHeight = typeof height === 'number' && height > 0 ? Math.round(height * 0.15) : 96;
+  const resolvedFooterBlurHeight = footerBlurHeight > 0
+    ? footerBlurHeight
+    : (typeof height === 'number' && height > 0 ? Math.round(height * 0.40) : 260);
+
   return <>
     {uri ? <CachedImage key={attempt} imageIdentity={identity} source={{ uri }} priority="high" contentFit="cover" style={sizeStyle} onLoad={() => { setLoaded(true); setFailed(false); }} onError={() => { setLoaded(false); setFailed(true); }} /> : null}
-    {uri && footerBlurHeight > 0 ? (
+    {uri && topBlurHeight > 0 ? (
       <MaskedView
         pointerEvents="none"
         accessible={false}
-        style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: footerBlurHeight }}
-        maskElement={<LinearGradient colors={['transparent', '#000000', '#000000']} locations={[0, 0.58, 1]} style={StyleSheet.absoluteFill} />}
+        style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topBlurHeight }}
+        maskElement={
+          <LinearGradient
+            colors={['#000000', 'rgba(0,0,0,0.85)', 'rgba(0,0,0,0.35)', 'transparent']}
+            locations={[0, 0.35, 0.70, 1.0]}
+            style={StyleSheet.absoluteFill}
+          />
+        }
       >
-        <CachedImage
-          source={{ uri }}
-          contentFit="cover"
-          blurRadius={44}
-          accessible={false}
-          style={{ position: 'absolute', bottom: 0, width: width || '100%', height: height || '100%' }}
-        />
+        {Platform.OS === 'ios' ? (
+          <BlurView
+            intensity={45}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+        ) : (
+          <CachedImage
+            source={{ uri }}
+            contentFit="cover"
+            blurRadius={30}
+            accessible={false}
+            style={{ position: 'absolute', top: 0, width: width || '100%', height: height || '100%' }}
+          />
+        )}
         <LinearGradient
           pointerEvents="none"
-          colors={['transparent', 'rgba(8,12,20,0.32)', 'rgba(8,12,20,0.9)']}
-          locations={[0, 0.46, 1]}
+          colors={['rgba(0,0,0,0.68)', 'rgba(0,0,0,0.32)', 'transparent']}
+          locations={[0, 0.48, 1.0]}
+          style={StyleSheet.absoluteFill}
+        />
+      </MaskedView>
+    ) : null}
+    {uri && resolvedFooterBlurHeight > 0 ? (
+      <MaskedView
+        pointerEvents="none"
+        accessible={false}
+        style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: resolvedFooterBlurHeight }}
+        maskElement={
+          <LinearGradient
+            colors={[
+              'transparent',
+              'rgba(0,0,0,0.08)',
+              'rgba(0,0,0,0.32)',
+              'rgba(0,0,0,0.68)',
+              'rgba(0,0,0,0.92)',
+              'rgba(0,0,0,1)',
+            ]}
+            locations={[0, 0.15, 0.38, 0.65, 0.88, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+        }
+      >
+        {Platform.OS === 'ios' ? (
+          <BlurView
+            intensity={70}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+        ) : (
+          <CachedImage
+            source={{ uri }}
+            contentFit="cover"
+            blurRadius={50}
+            accessible={false}
+            style={{ position: 'absolute', bottom: 0, width: width || '100%', height: height || '100%' }}
+          />
+        )}
+        <LinearGradient
+          pointerEvents="none"
+          colors={[
+            'transparent',
+            'rgba(0,0,0,0.12)',
+            'rgba(10,10,12,0.38)',
+            'rgba(10,10,12,0.68)',
+          ]}
+          locations={[0, 0.28, 0.65, 1.0]}
           style={StyleSheet.absoluteFill}
         />
       </MaskedView>
@@ -223,7 +323,7 @@ function Photo({ uri, identity, width, height, footerBlurHeight = 0, onPress }) 
       </View>
       {uri ? <Pressable accessibilityRole="button" accessibilityLabel="ลองโหลดรูปอีกครั้ง" onPress={(event) => { event?.stopPropagation?.(); setLoaded(false); setFailed(false); setAttempt(value => value + 1); }} style={styles.retry}><Text style={styles.white}>ลองอีกครั้ง</Text></Pressable> : null}
     </View> : (!loaded && showSpinner) ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center]}>
-      <ActivityIndicator color="#FFFFFF" />
+      <SkeletonBox width="100%" height="100%" borderRadius={0} />
     </View> : null}
   </>;
 }
@@ -259,5 +359,19 @@ const styles = StyleSheet.create({
   photoControls: { position: 'absolute', top: 38, bottom: '36%', left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-between' },
   photoTapZone: { width: '28%', minHeight: 48 },
   disabled: { opacity: 0.35 },
+  sideVignetteLeft: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 32,
+  },
+  sideVignetteRight: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 32,
+  },
 });
 

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeInDown, FadeOut, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import { CALM_SPRING, SWAP_FADE_MS } from '../activities/motion';
 import * as Haptics from 'expo-haptics';
 import { Pressable } from '../NativePressable';
 import Text, { AppTextInput as TextInput } from '../AppText';
@@ -153,7 +154,7 @@ export default function MeetupComposer({ visible, spots = [], campus, initialSpo
 
             <StaggerIn index={0}>
               <Section colors={colors} icon="mappin.and.ellipse" title="เจอกันที่ไหน">
-                <PlaceCard colors={colors} disabled={busy} onPick={() => setPickerVisible(true)} spot={spot} />
+                <PlaceCard colors={colors} disabled={busy} onPick={() => setPickerVisible(true)} reduceMotion={reduceMotion} spot={spot} />
                 {quickSpots.length ? (
                   <ScrollView contentContainerStyle={styles.chipRow} horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.bleed}>
                     {quickSpots.map((item) => (
@@ -307,9 +308,13 @@ export default function MeetupComposer({ visible, spots = [], campus, initialSpo
 
 function MascotGuide({ colors, guide, reduceMotion }) {
   const pop = useSharedValue(1);
+  const mounted = useRef(false);
+  // A light nudge when the guide's message changes (new place, time, error).
+  // The old bouncy spring wobbled the whole bubble on every place change.
   useEffect(() => {
+    if (!mounted.current) { mounted.current = true; return; }
     if (reduceMotion) return;
-    pop.set(withSequence(withTiming(0.94, { duration: 90 }), withSpring(1, motion.spring.bouncy)));
+    pop.set(withSequence(withTiming(0.985, { duration: 80 }), withSpring(1, CALM_SPRING)));
   }, [guide.text, pop, reduceMotion]);
   const bubbleStyle = useAnimatedStyle(() => ({ transform: [{ scale: pop.get() }] }));
   return (
@@ -317,7 +322,7 @@ function MascotGuide({ colors, guide, reduceMotion }) {
       <Mascot accessibilityLabel="มาสคอตผู้ช่วยนัดหมาย" mood={guide.mood} pose={guide.pose} size={76} />
       <Animated.View style={[styles.bubble, { backgroundColor: colors.card, borderColor: colors.line }, bubbleStyle]}>
         <View style={[styles.bubbleTail, { borderRightColor: colors.card }]} />
-        <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(motion.duration.base)} exiting={reduceMotion ? undefined : FadeOut.duration(motion.duration.fast)} key={guide.text}>
+        <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(SWAP_FADE_MS)} exiting={reduceMotion ? undefined : FadeOut.duration(motion.duration.fast)} key={guide.text}>
           <Text style={[styles.bubbleText, { color: colors.ink }]}>{guide.text}</Text>
         </Animated.View>
       </Animated.View>
@@ -338,7 +343,7 @@ function Section({ children, colors, icon, title, trailing }) {
   );
 }
 
-function PlaceCard({ colors, disabled, onPick, spot }) {
+function PlaceCard({ colors, disabled, onPick, reduceMotion, spot }) {
   if (!spot) {
     return (
       <PressScale>
@@ -357,30 +362,46 @@ function PlaceCard({ colors, disabled, onPick, spot }) {
     );
   }
   const meta = categoryMeta(spot.category);
+  // The card stays mounted when the place changes; only its photo and name
+  // crossfade, so a new place never slides or springs the card in again.
   return (
-    <Animated.View entering={FadeInDown.springify().damping(18)} key={spot.id} style={[styles.place, { backgroundColor: colors.card, borderColor: colors.line }]}>
-      <View style={styles.placePhoto}><PlacePhoto showCredit={false} spot={spot} style={StyleSheet.absoluteFill} /></View>
-      <View style={styles.flex}>
-        <Text numberOfLines={2} style={[styles.placeName, { color: colors.ink }]}>{spot.name}</Text>
-        <View style={styles.placeMetaRow}>
-          <FeatureIcon color={meta.color} name={meta.icon} size={12} />
-          <Text numberOfLines={1} style={[styles.placeMeta, { color: colors.inkMuted }]}>{spot.categoryLabel || meta.label || 'จุดที่ปักหมุด'}</Text>
+    <View style={[styles.place, { backgroundColor: colors.card, borderColor: colors.line }]}>
+      <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(SWAP_FADE_MS)} key={spot.id} style={styles.placeSwap}>
+        <View style={styles.placePhoto}><PlacePhoto showCredit={false} spot={spot} style={StyleSheet.absoluteFill} /></View>
+        <View style={styles.flex}>
+          <Text numberOfLines={2} style={[styles.placeName, { color: colors.ink }]}>{spot.name}</Text>
+          <View style={styles.placeMetaRow}>
+            <FeatureIcon color={meta.color} name={meta.icon} size={12} />
+            <Text numberOfLines={1} style={[styles.placeMeta, { color: colors.inkMuted }]}>{spot.categoryLabel || meta.label || 'จุดที่ปักหมุด'}</Text>
+          </View>
         </View>
-      </View>
-      <Pressable accessibilityLabel="เปลี่ยนสถานที่" accessibilityRole="button" disabled={disabled} onPress={onPick}
+      </Animated.View>
+      <Pressable accessibilityLabel={`เปลี่ยนสถานที่ ตอนนี้คือ ${spot.name}`} accessibilityRole="button" disabled={disabled} onPress={onPick}
         style={[styles.changeButton, { backgroundColor: colors.primarySoft }]}>
         <Text style={[styles.changeText, { color: colors.primary }]}>เปลี่ยน</Text>
       </Pressable>
-    </Animated.View>
+    </View>
   );
 }
 
-function Chip({ colors, compact = false, disabled = false, icon, iconColor, label, onPress, selected, style }) {
+/**
+ * A short press-in and a critically damped return when `selected` turns on
+ * after mount. Nothing on first render (the default plan's chips) and nothing
+ * with Reduce Motion.
+ */
+function useSelectNudge(selected, depth) {
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
+  const mounted = useRef(false);
   useEffect(() => {
-    if (selected) scale.set(withSequence(withTiming(0.92, { duration: 70 }), withSpring(1, motion.spring.bouncy)));
-  }, [scale, selected]);
-  const animated = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+    if (!mounted.current) { mounted.current = true; return; }
+    if (selected && !reduceMotion) scale.set(withSequence(withTiming(depth, { duration: 70 }), withSpring(1, CALM_SPRING)));
+  }, [depth, reduceMotion, scale, selected]);
+  return useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+}
+
+function Chip({ colors, compact = false, disabled = false, icon, iconColor, label, onPress, selected, style }) {
+  const animated = useSelectNudge(selected, 0.97);
   return (
     <Animated.View style={[animated, style]}>
       <Pressable
@@ -402,11 +423,7 @@ function Chip({ colors, compact = false, disabled = false, icon, iconColor, labe
 }
 
 function DayChip({ colors, day, disabled, onPress, selected }) {
-  const scale = useSharedValue(1);
-  useEffect(() => {
-    if (selected) scale.set(withSequence(withTiming(0.9, { duration: 70 }), withSpring(1, motion.spring.bouncy)));
-  }, [scale, selected]);
-  const animated = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+  const animated = useSelectNudge(selected, 0.96);
   const ink = selected ? colors.onPrimary : colors.ink;
   return (
     <Animated.View style={animated}>
@@ -480,6 +497,7 @@ const styles = StyleSheet.create({
   placeEmpty: { alignItems: 'center', borderRadius: radius.xl, borderStyle: 'dashed', borderWidth: 1.5, flexDirection: 'row', gap: spacing.md, minHeight: 76, padding: spacing.md },
   placeEmptyIcon: { alignItems: 'center', borderRadius: radius.pill, height: 46, justifyContent: 'center', width: 46 },
   place: { alignItems: 'center', borderRadius: radius.xl, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: spacing.md, padding: spacing.sm },
+  placeSwap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: spacing.md, minWidth: 0 },
   placePhoto: { borderRadius: radius.lg, height: 64, overflow: 'hidden', width: 64 },
   placeName: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
   placeMetaRow: { alignItems: 'center', flexDirection: 'row', gap: 5, marginTop: 2 },

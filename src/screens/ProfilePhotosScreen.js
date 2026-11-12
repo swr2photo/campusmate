@@ -557,7 +557,7 @@ export default function ProfilePhotosScreen({ onClose }) {
         gallery[index - 1] = uri;
         return { ...current, gallery: gallery.filter(Boolean).slice(0, MAX_PROFILE_PHOTOS - 1) };
       });
-      showToast('เพิ่มรูปภาพแล้ว กด ✓ เพื่อบันทึก', 'success');
+      showToast('เพิ่มรูปภาพแล้ว กดปุ่ม "บันทึกรูปภาพ" ด้านล่าง', 'success');
 
       const upload = prefetchGalleryImage(uri, ownerId);
       if (upload) {
@@ -676,7 +676,7 @@ export default function ProfilePhotosScreen({ onClose }) {
               avatarUri: nextAvatar,
               gallery: nextGallery,
             });
-            showToast('เลือกรูปถัดไปเป็นรูปหลักแล้ว กด ✓ เพื่อบันทึก', 'info');
+            showToast('เลือกรูปถัดไปเป็นรูปหลักแล้ว กดปุ่ม "บันทึกรูปภาพ" ด้านล่าง', 'info');
           },
         },
       ]);
@@ -700,7 +700,7 @@ export default function ProfilePhotosScreen({ onClose }) {
         gallery: gallery.filter((uri) => typeof uri === 'string' && uri).slice(0, MAX_PROFILE_PHOTOS - 1)
       };
     });
-    showToast('เปลี่ยนตำแหน่งรูปแล้ว กด ✓ เพื่อบันทึก', 'success');
+    showToast('เปลี่ยนตำแหน่งรูปแล้ว กดปุ่ม "บันทึกรูปภาพ" ด้านล่าง', 'success');
   }, [showToast]);
 
   const showTips = () => showAlert(
@@ -863,6 +863,31 @@ export default function ProfilePhotosScreen({ onClose }) {
           <FeatureIcon name="chevron.right" size={14} color={colors.inkSoft} />
         </Pressable>
       </ScrollView>
+      {dirty ? (
+        <View style={[styles.bottomSaveBar, { backgroundColor: isDark ? 'rgba(21, 18, 15, 0.96)' : 'rgba(255, 255, 255, 0.96)', borderTopColor: colors.line, paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <Pressable
+            accessibilityLabel="บันทึกรูปภาพทั้งหมด"
+            disabled={busy}
+            onPress={() => confirmRef.current?.()}
+            style={({ pressed }) => [
+              styles.bottomSaveBtn,
+              { backgroundColor: colors.primary },
+              (pressed || busy) && styles.pressed,
+            ]}
+          >
+            {saving ? (
+              <ActivityIndicator color={colors.onPrimary} size="small" />
+            ) : (
+              <>
+                <FeatureIcon color={colors.onPrimary} name="checkmark" size={18} />
+                <Text style={[styles.bottomSaveBtnText, { color: colors.onPrimary }]}>
+                  บันทึกรูปภาพโปรไฟล์ ({photoCount}/{MAX_PROFILE_PHOTOS})
+                </Text>
+              </>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
       {Platform.OS !== 'ios' ? (
         <Host colorScheme={isDark ? 'dark' : 'light'} style={styles.sheetHost}>
           <BottomSheet isPresented={sheet !== null} onDismiss={() => setSheet(null)} containerColor={background} contentPadding={16}>
@@ -995,4 +1020,27 @@ const styles = StyleSheet.create({
   actionText: { flex: 1, fontSize: 17 },
   sheetClose: { alignItems: 'center', justifyContent: 'center', minHeight: 50, borderRadius: 25, paddingHorizontal: 20, paddingVertical: 10, marginTop: 16 },
   pressed: { opacity: 0.55 },
+  bottomSaveBar: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    elevation: 8,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+  },
+  bottomSaveBtn: {
+    height: 52,
+    borderRadius: 26,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    elevation: 3,
+  },
+  bottomSaveBtnText: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
 });

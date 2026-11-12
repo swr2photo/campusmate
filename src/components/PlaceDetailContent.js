@@ -5,10 +5,12 @@ import Text from './AppText';
 import FeatureIcon from './FeatureIcon';
 import PlacePhoto from './PlacePhoto';
 import { useTheme } from '../theme';
-import { placeDetailRows } from '../utils/placeDetails';
+import { getSpotCampusLabel, placeDetailRows } from '../utils/placeDetails';
 
 export default function PlaceDetailContent({ spot, selected, onClose, onSchedule, onChoose, onOpenMap, bottomInset = 16 }) {
   const { colors } = useTheme();
+  const campusLabel = getSpotCampusLabel(spot);
+  const subtitle = [campusLabel, spot?.categoryLabel, spot?.distance].filter(Boolean).join(' · ');
   return <View style={[styles.page, { backgroundColor: colors.card }]}>
     <View style={styles.header}>
       <Text style={[styles.headerTitle, { color: colors.ink }]}>รายละเอียดสถานที่</Text>
@@ -16,7 +18,10 @@ export default function PlaceDetailContent({ spot, selected, onClose, onSchedule
     </View>
     <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <PlacePhoto spot={spot} style={styles.photo} />
-      <Text selectable style={[styles.title, { color: colors.ink }]}>{spot.name}</Text>
+      <View style={{ gap: 4 }}>
+        <Text selectable style={[styles.title, { color: colors.ink }]}>{spot.name}</Text>
+        {subtitle ? <Text style={[styles.subtitle, { color: colors.inkMuted }]}>{subtitle}</Text> : null}
+      </View>
       {selected ? <Text style={[styles.selected, { color: colors.mint }]}>✓ จุดนัดหมายที่เลือกไว้</Text> : null}
       {spot.description ? <Text selectable style={[styles.description, { color: colors.inkMuted }]}>{spot.description}</Text> : null}
       <View style={styles.rows}>{placeDetailRows(spot).map((row) => <View key={row.label} style={styles.row}>
@@ -49,6 +54,7 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 20, paddingBottom: 24, gap: 18 },
   photo: { width: '100%', height: 210, borderRadius: 20 },
   title: { fontSize: 22, fontWeight: '700' },
+  subtitle: { fontSize: 13, fontWeight: '500' },
   selected: { fontSize: 12, fontWeight: '600' },
   description: { fontSize: 15 },
   rows: { gap: 18 },

@@ -15,7 +15,7 @@ import ConversationInboxStatus from '../components/ConversationInboxStatus';
 import FilterSegment from '../components/FilterSegment';
 import AvatarStatusRing from '../components/status/AvatarStatusRing';
 import { presenceStatus } from '../utils/userStatus';
-import { compareConversationsByActivity } from '../utils/conversationOrder';
+import { compareConversationsByActivity, compareConversationsForInbox } from '../utils/conversationOrder';
 import { chatMemberSettings, chatUnreadState, latestChatSnippet, formatInboxTimestamp, chatReadStatus } from '../utils/inboxPresentation';
 import { useChatPresence } from '../context/ChatPresenceContext';
 import { showAlert } from '../utils/appAlert';
@@ -25,7 +25,9 @@ import { useConfirm } from '../context/ConfirmContext';
 import { useAppActions, useAppConversations, useAppProfile } from '../context/AppContext';
 import { IosLikeAvatar, IosLikeScreen } from '../components/iosLike';
 import { warmChatPreviewMedia } from '../services/chatPreviewMedia';
+import ChatStreakBadge from '../components/ChatStreakBadge';
 import FeatureIcon from '../components/FeatureIcon';
+import GroupAvatar from '../components/GroupAvatar';
 import { GroupChatInboxStatus } from '../components/GroupChatListSection';
 import useGroupChatInbox from '../hooks/useGroupChatInbox';
 import { spacing, type, radius, useTheme } from '../theme';
@@ -142,7 +144,10 @@ const ConversationRow = React.memo(function ConversationRow({
   const displayName = isGroup ? (conversation.title || 'แชตกลุ่มของตี้') : conversation.name;
 
   return (
-    <SwipeableConversationRow contentBackgroundColor={colors.canvas} onDelete={() => onDelete?.(conversation)}>
+    <SwipeableConversationRow
+      contentBackgroundColor={pinned ? (isDark ? 'rgba(99, 102, 241, 0.08)' : 'rgba(99, 102, 241, 0.04)') : colors.canvas}
+      onDelete={() => onDelete?.(conversation)}
+    >
       <Pressable
         accessibilityLabel={isGroup ? `แชตกลุ่ม ${displayName}${unreadCount > 0 ? ' มีข้อความที่ยังไม่อ่าน' : ''}` : `คุยกับ ${conversation.name}${readStatus ? `, ${readStatus}` : ''}`}
         accessibilityRole="button"
@@ -152,29 +157,63 @@ const ConversationRow = React.memo(function ConversationRow({
         onPress={() => onPress?.(conversation)}
         style={({ pressed }) => [
           styles.conversationRow,
+          pinned && styles.pinnedRow,
           {
             backgroundColor: pressed
               ? (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)')
-              : colors.canvas,
+              : (pinned
+                ? (isDark ? 'rgba(99, 102, 241, 0.08)' : 'rgba(99, 102, 241, 0.04)')
+                : colors.canvas),
+            borderColor: pinned
+              ? (isDark ? 'rgba(99, 102, 241, 0.28)' : 'rgba(99, 102, 241, 0.18)')
+              : 'transparent',
           },
         ]}
       >
-        <AvatarStatusRing status={isGroup ? null : presenceStatus(presence)} size={56}>
-          <IosLikeAvatar
-            cacheScope={isGroup ? `group:${conversation.id}` : conversation.profileId}
-            cacheVersion={isGroup ? undefined : conversation.participantProfiles?.[conversation.profileId]?.avatarRevision}
-            color={isGroup ? colors.primarySoft : conversation.avatarColor}
-            emoji={isGroup ? undefined : conversation.avatar}
-            icon={isGroup ? 'person.3.fill' : undefined}
-            size={56}
-            uri={isGroup ? undefined : conversation.avatarUri}
-          />
-        </AvatarStatusRing>
+        {isGroup ? (
+          <View style={styles.groupAvatarWrapper}>
+            <GroupAvatar
+              avatarUri={conversation.avatarUri || conversation.photoURL || null}
+              hostAvatar={conversation.hostAvatar || conversation.avatarUrls?.[0] || null}
+              memberAvatars={conversation.memberAvatars || conversation.avatarUrls?.slice(1) || []}
+              hostId={conversation.hostId || conversation.creatorId}
+              memberIds={conversation.memberIds || conversation.participants}
+              memberCount={conversation.memberCount}
+              partyId={conversation.id}
+              size={56}
+            />
+          </View>
+        ) : (
+          <AvatarStatusRing status={presenceStatus(presence)} size={56}>
+            <IosLikeAvatar
+              cacheScope={conversation.profileId}
+              cacheVersion={conversation.participantProfiles?.[conversation.profileId]?.avatarRevision}
+              color={conversation.avatarColor}
+              emoji={conversation.avatar}
+              size={56}
+              uri={conversation.avatarUri}
+            />
+          </AvatarStatusRing>
+        )}
         <View style={styles.conversationCopy}>
           <View style={styles.conversationHeading}>
-            <Text numberOfLines={1} style={[styles.conversationName, { color: colors.ink }, unread && styles.unreadName]}>{displayName}</Text>
-            {pinned ? <FeatureIcon name="pin.fill" size={12} color={colors.accentText} /> : null}
-            <Text style={[styles.conversationTime, { color: colors.inkMuted }]}>{timeLabel}</Text>
+            <View style={styles.nameStreakRow}>
+              <Text numberOfLines={1} style={[styles.conversationName, { color: colors.ink }, unread && styles.unreadName]}>{displayName}</Text>
+              {!isGroup ? <ChatStreakBadge compact streak={conversation.streak} /> : null}
+            </View>
+            {pinned ? (
+              <View style={[
+                styles.pinnedChip,
+                {
+                  backgroundColor: isDark ? 'rgba(99, 102, 241, 0.22)' : 'rgba(99, 102, 241, 0.1)',
+                  borderColor: isDark ? 'rgba(99, 102, 241, 0.4)' : 'rgba(99, 102, 241, 0.22)',
+                }
+              ]}>
+                <FeatureIcon name="pin.fill" size={10} color="#6366F1" />
+                <Text style={[styles.pinnedChipText, { color: isDark ? '#A5B4FC' : '#4F46E5' }]}>ปักหมุด</Text>
+              </View>
+            ) : null}
+            <Text style={[styles.conversationTime, { color: pinned ? (isDark ? '#A5B4FC' : '#4F46E5') : colors.inkMuted, fontWeight: pinned ? '700' : '400' }]}>{timeLabel}</Text>
           </View>
           <View style={styles.conversationPreviewRow}>
             <Text numberOfLines={1} style={[styles.partnerSubtitle, { color: unread ? colors.ink : colors.inkMuted }, unread && styles.unreadPreview]}>{snippet}</Text>
@@ -219,8 +258,14 @@ export default function ChatScreen() {
       if (unreadOnly && !chatUnreadState(conversation, currentUserId).unread) return false;
       if (!normalizedQuery) return true;
       return `${conversation.name || ''} ${conversation.lastMessage || ''}`.toLowerCase().includes(normalizedQuery);
-    }).sort((a, b) => Number(chatMemberSettings(b, currentUserId).isPinned === true) - Number(chatMemberSettings(a, currentUserId).isPinned === true) || compareConversationsByActivity(a, b));
-  }, [conversations, currentUserId, deferredQuery, unreadOnly]);
+    });
+  }, [conversations, deferredQuery, unreadOnly]);
+
+  const inboxItems = useMemo(() => {
+    return [...groupInbox.items, ...visibleConversations].sort((a, b) => (
+      compareConversationsForInbox(a, b, currentUserId)
+    ));
+  }, [groupInbox.items, visibleConversations, currentUserId]);
 
   const unreadConversationsCount = useMemo(() => {
     return conversations.reduce((count, conv) => {
@@ -377,7 +422,7 @@ export default function ChatScreen() {
         contentInsetAdjustmentBehavior="automatic"
         initialNumToRender={8}
         maxToRenderPerBatch={5}
-        data={[...groupInbox.items, ...visibleConversations].sort(compareConversationsByActivity)}
+        data={inboxItems}
         keyExtractor={(item) => `${item.kind === 'group' ? 'group' : 'direct'}:${item.id}`}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -406,7 +451,7 @@ export default function ChatScreen() {
         renderItem={renderConversation}
         ListFooterComponent={(
           <>
-            {groupInbox.items.length + visibleConversations.length > 0 ? (
+            {inboxItems.length > 0 ? (
               <ConversationInboxStatus
                 inbox={conversationInbox}
                 retry={retryConversations}
@@ -414,7 +459,7 @@ export default function ChatScreen() {
                 groupError={groupInbox.error}
               />
             ) : null}
-            {groupInbox.items.length + visibleConversations.length > 0 || groupInbox.error ? (
+            {inboxItems.length > 0 || groupInbox.error ? (
               <GroupChatInboxStatus inbox={groupInbox} />
             ) : null}
           </>
@@ -437,9 +482,29 @@ const styles = StyleSheet.create({
   swipeDeletePressed: { opacity: 0.8 },
   swipeDeleteText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', marginTop: 4 },
   conversationRow: { alignItems: 'center', borderRadius: 16, flexDirection: 'row', gap: spacing.md, minHeight: 76, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  pinnedRow: {
+    borderRadius: 18,
+    borderWidth: 1,
+    marginVertical: 2,
+  },
+  pinnedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pinnedChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  groupAvatarWrapper: { alignItems: 'center', height: 65, justifyContent: 'center', width: 65 },
   conversationCopy: { flex: 1, gap: 4, justifyContent: 'center' },
   conversationHeading: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
-  conversationName: { flex: 1, fontSize: 16, fontWeight: '600' },
+  nameStreakRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
+  conversationName: { flexShrink: 1, fontSize: 16, fontWeight: '600' },
   unreadName: { fontWeight: '700' },
   conversationTime: { fontSize: 12 },
   conversationPreviewRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },

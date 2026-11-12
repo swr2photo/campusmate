@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { KeyboardAwareScrollView, KeyboardStickyView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
 import Text, { AppTextInput as TextInput } from '../components/AppText';
@@ -24,10 +25,13 @@ import {
   getInterestCard,
   INTEREST_CARD_MAX_ITEMS,
   INTEREST_CARD_MAX_LENGTH,
+  interestCardEntries,
   interestCardItems,
+  interestCardsShown,
   sanitizeInterestCards,
 } from '../data/profileInterestCards';
 import { useEducationCatalog } from '../hooks/useEducationCatalog';
+import InterestSearchPicker from '../components/InterestSearchPicker';
 import { prefetchBrowseMusicTracks } from '../services/spotifyService';
 import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
 import {
@@ -40,6 +44,7 @@ import {
 import { AGES, GENDERS } from './ProfileScreen';
 import { canonicalGender } from '../data/genders';
 import { radius, spacing, type, useTheme } from '../theme';
+import { SkeletonRows } from '../components/SkeletonRows';
 
 const BIO_MAX = 500;
 const NAME_MAX = 50;
@@ -51,7 +56,18 @@ const BIO_IDEAS = [
   'กำลังหาเพื่อนเข้าชมรม',
 ];
 const Scroll = Platform.OS === 'web' ? ScrollView : KeyboardAwareScrollView;
-const scrollKeyboardProps = Platform.OS === 'web' ? {} : { bottomOffset: 32 };
+const Sticky = Platform.OS === 'web' ? View : KeyboardStickyView;
+// Room for the sticky save bar, so a focused field never hides behind it.
+const scrollKeyboardProps = Platform.OS === 'web' ? {} : { bottomOffset: 112 };
+const FIELD_ICONS = {
+  faculty: 'building.columns.fill',
+  year: 'graduationcap.fill',
+  basic: 'person.text.rectangle.fill',
+  activities: 'figure.run',
+  music: 'music.note',
+  bio: 'quote.bubble.fill',
+};
+const FieldAppearance = createContext({ icon: 'pencil', color: null });
 
 export function profileFieldTitle(field, card) {
   switch (field) {
@@ -87,7 +103,7 @@ export default function ProfileFieldScreen({ card, field, onDone, onToast }) {
   if (!profile) {
     return (
       <View style={[styles.center, { backgroundColor: colors.canvas }]}>
-        {profileLoading ? <ActivityIndicator color={colors.ink} /> : null}
+        {profileLoading ? <SkeletonRows count={3} label="กำลังโหลดโปรไฟล์" /> : null}
         <Text style={{ color: colors.inkMuted }}>{profileLoading ? 'กำลังโหลดโปรไฟล์…' : 'ยังไม่มีข้อมูลโปรไฟล์'}</Text>
       </View>
     );
@@ -114,23 +130,48 @@ export default function ProfileFieldScreen({ card, field, onDone, onToast }) {
     }
   };
 
-  return <Editor card={card} onToast={onToast} profile={profile} save={save} saving={saving} />;
+  const interestCard = field === 'interest' ? getInterestCard(card) : null;
+  const appearance = { icon: interestCard?.icon || FIELD_ICONS[field] || 'pencil', color: interestCard?.color || null };
+  return (
+    <FieldAppearance.Provider value={appearance}>
+      <Editor card={card} onToast={onToast} profile={profile} save={save} saving={saving} />
+    </FieldAppearance.Provider>
+  );
 }
 
-function FieldPage({ children, intro }) {
-  const { colors } = useTheme();
+function FieldPage({ children, footer, intro }) {
+  const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { icon, color } = useContext(FieldAppearance);
+  const tint = color || colors.accentText;
   return (
-    <Scroll
-      {...scrollKeyboardProps}
-      contentContainerStyle={styles.content}
-      contentInsetAdjustmentBehavior="automatic"
-      keyboardDismissMode="on-drag"
-      keyboardShouldPersistTaps="handled"
-      style={[styles.page, { backgroundColor: colors.canvas }]}
-    >
-      {intro ? <Text style={[styles.intro, { color: colors.inkMuted }]}>{intro}</Text> : null}
-      {children}
-    </Scroll>
+    <View style={[styles.page, { backgroundColor: colors.canvas }]}>
+      <Scroll
+        {...scrollKeyboardProps}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        style={styles.page}
+      >
+        {intro ? (
+          <View style={[styles.introCard, { backgroundColor: colors.card, borderColor: colors.line, borderWidth: isDark ? 0 : StyleSheet.hairlineWidth }]}>
+            <View style={[styles.introIcon, { backgroundColor: color ? `${color}26` : colors.primarySoft }]}>
+              <FeatureIcon color={tint} name={icon} size={20} />
+            </View>
+            <Text style={[styles.intro, { color: colors.inkMuted }]}>{intro}</Text>
+          </View>
+        ) : null}
+        {children}
+      </Scroll>
+      {footer ? (
+        <Sticky offset={Platform.OS === 'web' ? undefined : { closed: 0, opened: insets.bottom }}>
+          <View style={[styles.footer, { backgroundColor: colors.canvas, borderTopColor: colors.line, paddingBottom: Math.max(insets.bottom, spacing.md) }]}>
+            {footer}
+          </View>
+        </Sticky>
+      ) : null}
+    </View>
   );
 }
 
@@ -190,8 +231,10 @@ function ChoiceList({ onSelect, options, value }) {
           pressed && styles.pressed,
         ]}
       >
-        <Text style={[styles.rowLabel, styles.choiceLabel, { color: colors.ink, fontWeight: selected ? '700' : '400' }]}>{option.label}</Text>
-        {selected ? <FeatureIcon color={colors.primary} name="checkmark" size={18} /> : null}
+        <Text style={[styles.rowLabel, styles.choiceLabel, { color: selected ? colors.accentText : colors.ink, fontWeight: selected ? '700' : '400' }]}>{option.label}</Text>
+        <View style={[styles.radio, { borderColor: selected ? colors.primary : colors.outlineVariant || colors.line, backgroundColor: selected ? colors.primary : 'transparent' }]}>
+          {selected ? <FeatureIcon color={colors.onPrimary} name="checkmark" size={13} /> : null}
+        </View>
       </Pressable>
     );
   });
@@ -238,11 +281,11 @@ function LockedValue({ label, reason, value }) {
   );
 }
 
-function SaveButton({ disabled, onPress, saving }) {
+function SaveButton({ disabled = false, onPress, saving, label = 'บันทึก' }) {
   return (
     <PrimaryButton
-      disabled={disabled}
-      label={saving ? 'กำลังบันทึก…' : 'บันทึก'}
+      disabled={disabled || saving}
+      label={saving ? 'กำลังบันทึก…' : disabled ? 'ยังไม่มีการเปลี่ยนแปลง' : label}
       loading={saving}
       onPress={onPress}
       style={styles.save}
@@ -286,7 +329,7 @@ function FacultyEditor({ onToast, profile, save, saving }) {
   };
 
   return (
-    <FieldPage intro="คณะช่วยให้เพื่อนร่วมคณะและคนที่เรียนใกล้กันเจอคุณง่ายขึ้น">
+    <FieldPage intro="คณะช่วยให้เพื่อนร่วมคณะและคนที่เรียนใกล้กันเจอคุณง่ายขึ้น" footer={<SaveButton disabled={!dirty} onPress={submit} saving={saving} />}>
       {locked ? (
         <LockedValue
           label="คณะ"
@@ -305,7 +348,6 @@ function FacultyEditor({ onToast, profile, save, saving }) {
       <Group footer="ปิดไว้ เพื่อนจะไม่เห็นคณะและชั้นปีบนการ์ดของคุณ">
         <ToggleRow icon="eye.fill" label="แสดงคณะและชั้นปีบนโปรไฟล์" last onChange={setShow} value={show} />
       </Group>
-      <SaveButton disabled={!dirty} onPress={submit} saving={saving} />
     </FieldPage>
   );
 }
@@ -329,7 +371,7 @@ function YearEditor({ onToast, profile, save, saving }) {
   };
 
   return (
-    <FieldPage intro="ชั้นปีช่วยให้เจอเพื่อนรุ่นเดียวกันหรือรุ่นพี่ที่ช่วยแนะนำได้">
+    <FieldPage intro="ชั้นปีช่วยให้เจอเพื่อนรุ่นเดียวกันหรือรุ่นพี่ที่ช่วยแนะนำได้" footer={<SaveButton disabled={!dirty} onPress={submit} saving={saving} />}>
       {locked ? (
         <LockedValue
           label="ชั้นปี"
@@ -344,7 +386,6 @@ function YearEditor({ onToast, profile, save, saving }) {
       <Group footer="ใช้ค่าเดียวกับหน้าคณะ ปิดไว้ เพื่อนจะไม่เห็นทั้งคณะและชั้นปี">
         <ToggleRow icon="eye.fill" label="แสดงคณะและชั้นปีบนโปรไฟล์" last onChange={setShow} value={show} />
       </Group>
-      <SaveButton disabled={!dirty} onPress={submit} saving={saving} />
     </FieldPage>
   );
 }
@@ -381,7 +422,7 @@ function BasicEditor({ onToast, profile, save, saving }) {
   };
 
   return (
-    <FieldPage intro="ข้อมูลที่แสดงบนการ์ดจับคู่ เลือกได้ว่าจะให้เพื่อนเห็นอะไรบ้าง">
+    <FieldPage intro="ข้อมูลที่แสดงบนการ์ดจับคู่ เลือกได้ว่าจะให้เพื่อนเห็นอะไรบ้าง" footer={<SaveButton disabled={!dirty} onPress={submit} saving={saving} />}>
       <Labeled title="ชื่อที่แสดง">
         <FieldInput maxLength={NAME_MAX} onChangeText={setName} placeholder="ชื่อที่อยากให้เพื่อนเรียก" value={name} />
       </Labeled>
@@ -397,7 +438,6 @@ function BasicEditor({ onToast, profile, save, saving }) {
         <ToggleRow icon="calendar" label="แสดงอายุบนโปรไฟล์" onChange={setShowAge} value={showAge} />
         <ToggleRow icon="person.2.fill" label="แสดงเพศบนโปรไฟล์" last onChange={setShowGender} value={showGender} />
       </Group>
-      <SaveButton disabled={!dirty} onPress={submit} saving={saving} />
     </FieldPage>
   );
 }
@@ -472,7 +512,7 @@ function ActivitiesEditor({ onToast, profile, save, saving }) {
   };
 
   return (
-    <FieldPage intro="เลือกได้มากกว่าหนึ่งอย่าง ระบบใช้ข้อมูลนี้หาเพื่อนสายเดียวกันให้คุณ">
+    <FieldPage intro="เลือกได้มากกว่าหนึ่งอย่าง ระบบใช้ข้อมูลนี้หาเพื่อนสายเดียวกันให้คุณ" footer={<SaveButton disabled={!dirty} onPress={submit} saving={saving} />}>
       <View style={styles.activityGrid}>
         {SELECTABLE_ACTIVITY_CATEGORIES.map((category) => (
           <ProfileActivityChip
@@ -529,7 +569,6 @@ function ActivitiesEditor({ onToast, profile, save, saving }) {
       <Group footer="ปิดไว้ เพื่อนจะไม่เห็นกิจกรรมและการ์ด Interests ของคุณ">
         <ToggleRow icon="figure.run" label="แสดงกิจกรรมบนโปรไฟล์" last onChange={setShow} value={show} />
       </Group>
-      <SaveButton disabled={!dirty} onPress={submit} saving={saving} />
     </FieldPage>
   );
 }
@@ -556,7 +595,7 @@ function MusicEditor({ profile, save, saving }) {
   }
 
   return (
-    <FieldPage intro="เลือกเพลงที่บอกความเป็นคุณ เพื่อนที่ฟังเพลงคล้ายกันจะเห็นว่าคุณเข้ากันแค่ไหน">
+    <FieldPage intro="เลือกเพลงที่บอกความเป็นคุณ เพื่อนที่ฟังเพลงคล้ายกันจะเห็นว่าคุณเข้ากันแค่ไหน" footer={<SaveButton disabled={!dirty} onPress={() => save({ favoriteTracks: tracks })} saving={saving} />}>
       <SpotifyConnectCard />
       <Group title={`เพลงโปรด (${tracks.length}/${MAX_FAVORITE_TRACKS})`}>
         <View style={styles.groupBody}>
@@ -576,7 +615,6 @@ function MusicEditor({ profile, save, saving }) {
           )}
         </View>
       </Group>
-      <SaveButton disabled={!dirty} onPress={() => save({ favoriteTracks: tracks })} saving={saving} />
       {searching ? (
         <SpotifyTrackSearchSheet
           excludeIds={tracks.map((track) => track.id)}
@@ -606,7 +644,7 @@ function BioEditor({ profile, save, saving }) {
   });
 
   return (
-    <FieldPage intro="ประโยคสั้น ๆ ที่ชวนให้เพื่อนอยากทักมาคุย เช่น สิ่งที่ชอบ หรือเพื่อนแบบที่อยากเจอ">
+    <FieldPage intro="ประโยคสั้น ๆ ที่ชวนให้เพื่อนอยากทักมาคุย เช่น สิ่งที่ชอบ หรือเพื่อนแบบที่อยากเจอ" footer={<SaveButton disabled={!dirty} onPress={() => save({ bio: bio.trim() })} saving={saving} />}>
       <View>
         <FieldInput
           maxLength={maxLength}
@@ -623,19 +661,57 @@ function BioEditor({ profile, save, saving }) {
           <Pills onToggle={addIdea} options={BIO_IDEAS.filter((idea) => !bio.includes(idea))} selected={[]} />
         </View>
       </Group>
-      <SaveButton disabled={!dirty} onPress={() => save({ bio: bio.trim() })} saving={saving} />
     </FieldPage>
   );
 }
 
-function InterestCardEditor({ card, onToast, profile, save, saving }) {
+const CARD_SEARCH_CATEGORY = { artist: 'artist', movies: 'movie', games: 'game', team: 'sports', watching: 'anime' };
+
+function InterestCardEditor(props) {
+  if (CARD_SEARCH_CATEGORY[props.card]) return <MediaInterestEditor {...props} searchCategory={CARD_SEARCH_CATEGORY[props.card]} />;
+  return <LabelInterestEditor {...props} />;
+}
+
+function MediaInterestEditor({ card, profile, save, saving, searchCategory }) {
+  const { colors } = useTheme();
+  const definition = getInterestCard(card);
+  const saved = useMemo(() => interestCardEntries(profile.interestCards, card), [profile.interestCards, card]);
+  const [selected, setSelected] = useState(saved);
+
+  const submit = (itemsToSave = selected) => {
+    const cards = { ...sanitizeInterestCards(profile.interestCards), [card]: itemsToSave };
+    save({ interestCards: sanitizeInterestCards(cards) });
+  };
+
+  return (
+    <FieldPage
+      intro={`${definition.hint} ค้นหาและเลือกได้สูงสุด ${INTEREST_CARD_MAX_ITEMS} รายการ`}
+      footer={<SaveButton onPress={() => submit(selected)} saving={saving} />}
+    >
+      <InterestSearchPicker
+        cardTitle={definition.title}
+        categories={[searchCategory]}
+        hideBottomSave
+        initialItems={saved}
+        onSave={submit}
+        onSelectedChange={setSelected}
+        saving={saving}
+      />
+      {!interestCardsShown(profile.privacy) ? (
+        <Text style={[styles.intro, { color: colors.amber }]}>ตอนนี้คุณซ่อนสิ่งที่คุณสนใจไว้ เพื่อนจะยังไม่เห็นการ์ดนี้จนกว่าจะเปิด “แสดงสิ่งที่คุณสนใจ”</Text>
+      ) : null}
+    </FieldPage>
+  );
+}
+
+function LabelInterestEditor({ card, onToast, profile, save, saving }) {
   const { colors } = useTheme();
   const definition = getInterestCard(card);
   const savedItems = useMemo(() => interestCardItems(profile.interestCards, card), [profile.interestCards, card]);
   const [items, setItems] = useState(savedItems);
   const [draft, setDraft] = useState('');
   const full = items.length >= INTEREST_CARD_MAX_ITEMS;
-  const dirty = !sameList(items, savedItems);
+  const cardItemsToSave = useMemo(() => interestCardItems({ [card]: [...items, draft] }, card), [card, items, draft]);
 
   const add = (value) => {
     const label = String(value || '').replace(/\s+/g, ' ').trim().slice(0, INTEREST_CARD_MAX_LENGTH);
@@ -652,13 +728,35 @@ function InterestCardEditor({ card, onToast, profile, save, saving }) {
     setDraft('');
   };
   const submit = () => {
-    const cards = { ...sanitizeInterestCards(profile.interestCards), [card]: items };
+    const cards = { ...sanitizeInterestCards(profile.interestCards), [card]: cardItemsToSave };
     save({ interestCards: sanitizeInterestCards(cards) });
   };
   const suggestions = definition.examples.filter((example) => !items.some((item) => item.toLowerCase() === example.toLowerCase()));
 
   return (
-    <FieldPage intro={`${definition.hint} เพิ่มได้สูงสุด ${INTEREST_CARD_MAX_ITEMS} รายการ`}>
+    <FieldPage intro={`${definition.hint} เพิ่มได้สูงสุด ${INTEREST_CARD_MAX_ITEMS} รายการ`} footer={<SaveButton onPress={submit} saving={saving} />}>
+      <Group title={`ของฉัน (${items.length}/${INTEREST_CARD_MAX_ITEMS})`}>
+        <View style={styles.groupBody}>
+          {items.length ? (
+            <View style={styles.pills}>
+              {items.map((item) => (
+                <Pressable
+                  accessibilityLabel={`ลบ ${item}`}
+                  accessibilityRole="button"
+                  key={item}
+                  onPress={() => setItems((current) => current.filter((value) => value !== item))}
+                  style={({ pressed }) => [styles.pill, styles.removablePill, { backgroundColor: colors.primarySoft }, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.pillText, { color: colors.accentText }]}>{item}</Text>
+                  <FeatureIcon color={colors.accentText} name="xmark" size={13} />
+                </Pressable>
+              ))}
+            </View>
+          ) : (
+            <Text style={[styles.empty, { color: colors.inkMuted }]}>ยังไม่มีรายการ ลองเลือกจากไอเดียด้านล่าง</Text>
+          )}
+        </View>
+      </Group>
       <View style={styles.addRow}>
         <View style={styles.addInput}>
           <FieldInput
@@ -687,28 +785,6 @@ function InterestCardEditor({ card, onToast, profile, save, saving }) {
           <FeatureIcon color={colors.onPrimary} name="plus" size={22} />
         </Pressable>
       </View>
-      <Group title={`ของฉัน (${items.length}/${INTEREST_CARD_MAX_ITEMS})`}>
-        <View style={styles.groupBody}>
-          {items.length ? (
-            <View style={styles.pills}>
-              {items.map((item) => (
-                <Pressable
-                  accessibilityLabel={`ลบ ${item}`}
-                  accessibilityRole="button"
-                  key={item}
-                  onPress={() => setItems((current) => current.filter((value) => value !== item))}
-                  style={({ pressed }) => [styles.pill, styles.removablePill, { backgroundColor: colors.primarySoft }, pressed && styles.pressed]}
-                >
-                  <Text style={[styles.pillText, { color: colors.accentText }]}>{item}</Text>
-                  <FeatureIcon color={colors.accentText} name="xmark" size={13} />
-                </Pressable>
-              ))}
-            </View>
-          ) : (
-            <Text style={[styles.empty, { color: colors.inkMuted }]}>ยังไม่มีรายการ ลองเลือกจากไอเดียด้านล่าง</Text>
-          )}
-        </View>
-      </Group>
       {suggestions.length && !full ? (
         <Group title="ไอเดีย">
           <View style={styles.groupBody}>
@@ -716,10 +792,9 @@ function InterestCardEditor({ card, onToast, profile, save, saving }) {
           </View>
         </Group>
       ) : null}
-      {profile.privacy?.showActivity === false ? (
-        <Text style={[styles.intro, { color: colors.amber }]}>ตอนนี้คุณซ่อนกิจกรรมไว้ เพื่อนจะยังไม่เห็นการ์ดนี้จนกว่าจะเปิด “แสดงกิจกรรม”</Text>
+      {!interestCardsShown(profile.privacy) ? (
+        <Text style={[styles.intro, { color: colors.amber }]}>ตอนนี้คุณซ่อนสิ่งที่คุณสนใจไว้ เพื่อนจะยังไม่เห็นการ์ดนี้จนกว่าจะเปิด “แสดงสิ่งที่คุณสนใจ”</Text>
       ) : null}
-      <SaveButton disabled={!dirty} onPress={submit} saving={saving} />
     </FieldPage>
   );
 }
@@ -745,8 +820,12 @@ function FieldInput({ inset = false, multiline = false, style, ...props }) {
 const styles = StyleSheet.create({
   page: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  content: { gap: spacing.xl, padding: spacing.lg, paddingBottom: 48, width: '100%', maxWidth: 640, alignSelf: 'center' },
-  intro: { fontSize: type.bodySmall, lineHeight: 22 },
+  content: { gap: spacing.xl, padding: spacing.lg, paddingBottom: 32, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  intro: { flex: 1, fontSize: type.bodySmall, lineHeight: 22 },
+  introCard: { alignItems: 'center', borderCurve: 'continuous', borderRadius: radius.xl, flexDirection: 'row', gap: spacing.md, padding: spacing.lg },
+  introIcon: { alignItems: 'center', borderCurve: 'continuous', borderRadius: 14, height: 44, justifyContent: 'center', width: 44 },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  radio: { alignItems: 'center', borderRadius: 11, borderWidth: 2, height: 22, justifyContent: 'center', width: 22 },
   pressed: { opacity: 0.7 },
   group: { gap: spacing.sm },
   groupTitle: { fontSize: type.caption, fontWeight: '700', paddingHorizontal: spacing.xs },
@@ -760,7 +839,7 @@ const styles = StyleSheet.create({
   lockedLabel: { fontSize: type.caption },
   lockedValue: { fontSize: type.body, fontWeight: '600' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  pill: { borderRadius: radius.pill, minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8 },
+  pill: { borderRadius: radius.pill, minHeight: Platform.OS === 'android' ? 48 : 44, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8 },
   pillText: { fontSize: type.bodySmall },
   removablePill: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   activityGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
@@ -774,5 +853,5 @@ const styles = StyleSheet.create({
   addRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
   addInput: { flex: 1 },
   addButton: { alignItems: 'center', borderRadius: 26, height: 52, justifyContent: 'center', width: 52 },
-  save: { marginTop: spacing.xs },
+  save: { alignSelf: 'center', width: '100%', maxWidth: 608 },
 });

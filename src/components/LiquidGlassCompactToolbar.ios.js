@@ -12,10 +12,10 @@ export default function LiquidGlassCompactToolbar({ query = '', placeholder = '�
     labelStyle('iconOnly'), frame({ width: 48, height: 48 }), tint(colors.primary)];
   return <View style={[{ minHeight: 52, width: '100%' }, style]}>
     <Host colorScheme={isDark ? 'dark' : 'light'} matchContents={{ vertical: true }} style={{ minHeight: 52, width: '100%' }}>
-      <HStack spacing={8} modifiers={[frame({ maxWidth: Infinity, minHeight: 52 })]}>
+      <HStack spacing={8} modifiers={[frame({ minHeight: 52 }), frame({ maxWidth: Infinity })]}>
         <Button label={query || placeholder} systemImage="magnifyingglass" onPress={onPressSearch}
           modifiers={[buttonStyle('glass'), buttonBorderShape('capsule'), controlSize('large'),
-            frame({ maxWidth: Infinity, minHeight: 48 }), lineLimit(1), disabled(!onPressSearch),
+            frame({ minHeight: 48 }), frame({ maxWidth: Infinity }), lineLimit(1), disabled(!onPressSearch),
             accessibilityLabel('ค้นหาหรือเลื่อนกลับไปด้านบน')]} />
         {query ? <Button label="ล้างคำค้นหา" systemImage="xmark" onPress={onClearSearch} modifiers={[...iconModifiers, disabled(!onClearSearch)]} /> : null}
         {onOpenMap ? <Button label="เปิดแผนที่วิทยาเขต" systemImage="map.fill" onPress={onOpenMap} modifiers={iconModifiers} /> : null}

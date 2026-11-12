@@ -1,7 +1,7 @@
 import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,6 +12,7 @@ import { useAppActions, useAppBadges, useAppProfile } from '../context/AppContex
 import { useAuth } from '../context/AuthContext';
 import { TourTarget, useAppTour } from '../context/AppTourContext';
 import { useMembership } from '../context/MembershipContext';
+import { activateProfileBoost } from '../services/secureDiscoveryService';
 import { getActivityCategory } from '../data/activityCategories';
 import { FEATURE_UNLIMITED_REWIND } from '../data/plans';
 import { MAX_PROFILE_PHOTOS } from '../data/profilePhotos';
@@ -19,11 +20,13 @@ import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
 import { formatStudyYearLabel } from '../utils/studentId';
 import { useTheme } from '../theme';
 import { StatusBarScrim } from '../components/TabPageHeader';
+import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
 import { GlassBackground, useLiquidGlass } from '../components/LiquidGlassSurface';
 import ProfilePhotoThumbnail from '../components/ProfilePhotoThumbnail';
 import ProfileCompletionCard from '../components/ProfileCompletionCard';
 import ProfileSettingsSheet from '../components/ProfileSettingsSheet';
 import { INTEREST_CARDS, interestCardItems } from '../data/profileInterestCards';
+import { SkeletonRows } from '../components/SkeletonRows';
 
 const PHOTO_PREVIEW_SLOTS = 6;
 const RECOMMENDED_PHOTOS = 3;
@@ -139,6 +142,7 @@ function nextProfileStep(profile, { photos, interests, hasBio }) {
 export default function ProfileHubScreen({ onToast }) {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useFloatingTabBarInset();
   const { width } = useWindowDimensions();
   const isTablet = (Platform.OS === 'ios' && Boolean(Platform.isPad)) || width >= 700;
   const { profile, profileLoading } = useAppProfile();
@@ -165,7 +169,7 @@ export default function ProfileHubScreen({ onToast }) {
   if (!profile) {
     return (
       <View style={[styles.loading, { backgroundColor: palette.canvas }]}>
-        {profileLoading ? <ActivityIndicator color={palette.text} /> : null}
+        {profileLoading ? <SkeletonRows count={3} label="กำลังโหลดโปรไฟล์" /> : null}
         <Text style={{ color: palette.muted }}>{profileLoading ? 'กำลังโหลดโปรไฟล์…' : 'ยังไม่มีข้อมูลโปรไฟล์'}</Text>
         {!profileLoading ? (
           <Pressable accessibilityRole="button" onPress={() => router.push('/profile?tab=edit')} style={styles.emptyAction}>
@@ -195,7 +199,25 @@ export default function ProfileHubScreen({ onToast }) {
   const completion = Math.round(checklist.filter(Boolean).length / checklist.length * 100);
   const nextStep = nextProfileStep(profile, { photos, interests, hasBio });
   const isFaceVerified = profile.isFaceVerified === true;
-  const isAdmin = profile.isAdmin === true || profile.role === 'admin';
+  const userEmail = (user?.email || profile?.email || '').toLowerCase().trim();
+  const isSuperAdmin = userEmail === '6710210317@psu.ac.th' || userEmail === 'doralaikon.th@gmail.com';
+  const explicitlyUserMode = (profile.isAdmin === false || profile.role === 'user') && profile.isAdmin !== true && profile.role !== 'admin';
+  const isAdmin = !explicitlyUserMode && (
+    isSuperAdmin ||
+    profile.isAdmin === true ||
+    profile.role === 'admin' ||
+    user?.role === 'admin' ||
+    user?.isAdmin === true
+  );
+  const isPlus = Boolean(membership.plus || isAdmin);
+  const handleBoostProfile = async () => {
+    try {
+      await activateProfileBoost();
+      onToast?.('บูสต์โปรไฟล์สำเร็จ! คนจะเห็นคุณเป็นอันดับแรกในหน้าค้นหา 24 ชม.', 'success');
+    } catch (err) {
+      onToast?.(err.message || 'ไม่สามารถบูสต์โปรไฟล์ได้ กรุณาลองใหม่', 'error');
+    }
+  };
   const remainingRecommended = Math.max(RECOMMENDED_PHOTOS - photos.length, 0);
   const canUseSpotify = isSpotifyFeatureAllowed(user, profile);
   const activityLabel = interests.map((id) => getActivityCategory(id)?.shortLabel).filter(Boolean).slice(0, 2).join(' · ');
@@ -258,7 +280,7 @@ export default function ProfileHubScreen({ onToast }) {
           isTablet && { maxWidth: 960, paddingHorizontal: 28 },
           {
             paddingTop: Platform.OS === 'ios' ? (isTablet ? 28 : 18) : Math.max(insets.top, isTablet ? 36 : 24) + (isTablet ? 28 : 18),
-            paddingBottom: Platform.OS === 'ios' ? 32 : Math.max(insets.bottom + 32, 52),
+            paddingBottom: Platform.OS === 'ios' ? 32 : (tabBarInset ? tabBarInset + 16 : Math.max(insets.bottom + 32, 52)),
           },
         ]}
         showsVerticalScrollIndicator={false}
@@ -272,55 +294,107 @@ export default function ProfileHubScreen({ onToast }) {
               style={({ pressed }) => [styles.avatarStack, pressed && styles.pressed]}
             >
               <ProfilePhoto uri={photos[1] || photos[0]} profile={profile} index={1} style={styles.avatarBehind} />
-              <ProfilePhoto uri={photos[0]} profile={profile} index={0} style={styles.avatarFront} />
+              <ProfilePhoto uri={photos[0]} profile={profile} index={0} style={[styles.avatarFront, isPlus && styles.avatarPlusBorder]} />
             </Pressable>
             <View style={styles.identityCopy}>
               <View style={styles.nameLine}>
                 <View style={styles.nameRow}>
-                  <Text numberOfLines={1} style={[styles.name, { color: palette.text, fontSize: width < 360 ? 22 : 26 }]}>
+                  <Text numberOfLines={1} style={[styles.name, { color: palette.text, fontSize: width < 360 ? 20 : 24 }]}>
                     {profile.name || profile.nickname || user?.displayName || 'โปรไฟล์ของฉัน'}
                   </Text>
                   {isFaceVerified ? (
-                    <FeatureIcon color="#3B82F6" name="checkmark.seal.fill" size={20} />
+                    <View style={styles.verifiedBadgeContainer}>
+                      <FeatureIcon color="#3B82F6" name="checkmark.seal.fill" size={19} />
+                    </View>
+                  ) : null}
+                  {isPlus ? (
+                    <View style={styles.plusCrownBadge}>
+                      <FeatureIcon color="#F59E0B" name="crown.fill" size={11} />
+                      <Text style={styles.plusCrownText}>PLUS</Text>
+                    </View>
                   ) : null}
                 </View>
                 <View style={styles.headerActions}>
-                  <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 40 : 44} />
-                  <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 40 : 44} />
+                  <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 38 : 42} />
+                  <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 38 : 42} />
                 </View>
               </View>
-              <View style={styles.editRow}>
-                <Pressable
-                  accessibilityLabel="แก้ไขโปรไฟล์"
-                  accessibilityRole="button"
-                  onPress={() => router.push('/profile')}
-                  style={({ pressed }) => [styles.editProfileButton, { backgroundColor: palette.text }, pressed && styles.pressed]}
-                >
-                  <FeatureIcon color={palette.canvas} name="pencil" size={15} />
-                  <Text numberOfLines={1} style={[styles.editProfileText, { color: palette.canvas }]}>แก้ไขโปรไฟล์</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityLabel="เมนูการตั้งค่าโปรไฟล์"
-                  accessibilityRole="button"
-                  hitSlop={4}
-                  onPress={() => setShowSettings(true)}
-                  style={({ pressed }) => [styles.profileOptionsButton, { backgroundColor: palette.card, borderColor: palette.line }, pressed && styles.pressed]}
-                >
-                  <FeatureIcon color={palette.text} name="slider.horizontal.3" size={17} />
-                </Pressable>
-              </View>
+              <Text numberOfLines={1} style={[styles.profileSubtitle, { color: palette.muted }]}>
+                {profile.nickname && profile.nickname !== profile.name ? `@${profile.nickname} · ` : ''}
+                {profile.faculty || formatStudyYearLabel(profile.studentId) || 'นักศึกษา ม.อ.'}
+              </Text>
             </View>
           </View>
-          {(!isFaceVerified || isAdmin) ? (
-            <View style={styles.identityBadges}>
-              {!isFaceVerified ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="ยืนยันตัวตน" onPress={verifyFace} style={styles.verificationBadge}>
-                  <FeatureIcon color={palette.muted} name="person.crop.circle.badge.checkmark" size={16} />
-                  <Text style={{ color: palette.muted, fontSize: 12 }}>ยืนยันตัวตน</Text>
-                </Pressable>
-              ) : null}
-              {isAdmin ? <Text style={{ color: colors.amber, fontSize: 11, fontWeight: '700' }}>ADMIN</Text> : null}
-            </View>
+
+          {/* Profile Action Buttons - Full-width below header */}
+          <View style={styles.editRow}>
+            {isPlus ? (
+              <Pressable
+                accessibilityLabel="บูสต์โปรไฟล์ขึ้นอันดับหนึ่ง"
+                accessibilityRole="button"
+                hitSlop={4}
+                onPress={handleBoostProfile}
+                style={({ pressed }) => [styles.boostProfileButton, { backgroundColor: '#F59E0B' }, pressed && styles.pressed]}
+              >
+                <FeatureIcon color="#FFFFFF" name="bolt.fill" size={13} />
+                <Text numberOfLines={1} style={[styles.editProfileText, { color: '#FFFFFF' }]}>Boost</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityLabel="แก้ไขโปรไฟล์"
+              accessibilityRole="button"
+              hitSlop={4}
+              onPress={() => router.push('/profile')}
+              style={({ pressed }) => [styles.editProfileButton, { backgroundColor: palette.text }, pressed && styles.pressed]}
+            >
+              <FeatureIcon color={palette.canvas} name="pencil" size={14} />
+              <Text numberOfLines={1} style={[styles.editProfileText, { color: palette.canvas }]}>แก้ไขโปรไฟล์</Text>
+            </Pressable>
+            <Pressable
+              accessibilityHint="ดูการ์ดโปรไฟล์แบบที่เพื่อนเห็นในหน้าค้นหา"
+              accessibilityLabel="ดูตัวอย่างโปรไฟล์"
+              accessibilityRole="button"
+              hitSlop={5}
+              onPress={() => router.push('/profile?tab=preview')}
+              style={({ pressed }) => [styles.previewProfileButton, { backgroundColor: palette.card, borderColor: palette.line }, pressed && styles.pressed]}
+            >
+              <FeatureIcon color={palette.text} name="eye.fill" size={14} />
+              <Text numberOfLines={1} style={[styles.editProfileText, { color: palette.text }]}>ดูตัวอย่าง</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="เมนูการตั้งค่าโปรไฟล์"
+              accessibilityRole="button"
+              hitSlop={4}
+              onPress={() => setShowSettings(true)}
+              style={({ pressed }) => [styles.profileOptionsButton, { backgroundColor: palette.card, borderColor: palette.line }, pressed && styles.pressed]}
+            >
+              <FeatureIcon color={palette.text} name="slider.horizontal.3" size={16} />
+            </Pressable>
+          </View>
+
+          {isAdmin ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="สิทธิ์ผู้ดูแลระบบ แตะเพื่อเปิดเครื่องมือตรวจสอบข้อมูลผู้ใช้"
+              onPress={() => router.push('/admin-users')}
+              style={({ pressed }) => [
+                styles.adminVerificationBanner,
+                { backgroundColor: colors.danger },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.adminVerificationIcon}>
+                <FeatureIcon color="#FFFFFF" name="checkmark.shield.fill" size={21} />
+              </View>
+              <View style={styles.adminVerificationCopy}>
+                <Text style={styles.adminVerificationTitle}>ยืนยันระดับ ADMIN</Text>
+                <Text style={styles.adminVerificationSubtitle}>แตะเพื่อเปิดเครื่องมือแอดมิน · ตรวจสอบข้อมูล</Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={styles.adminVerificationBadge}>ADMIN</Text>
+                <FeatureIcon color="#FFFFFF" name="chevron.right" size={14} />
+              </View>
+            </Pressable>
           ) : null}
         </TourTarget>
 
@@ -426,15 +500,23 @@ export default function ProfileHubScreen({ onToast }) {
         <TourTarget id="me.plus" scrollRef={scrollRef}>
           <View style={styles.membershipSection}>
             <Pressable accessibilityLabel="ดูแพลน CampusMate Plus" accessibilityRole="button" onPress={() => router.push('/membership')} style={({ pressed }) => pressed && styles.pressed}>
-              <LinearGradient colors={['#A97A00', '#825D00']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.membershipBanner}>
+              <LinearGradient
+                colors={isDark ? ['#B45309', '#78350F'] : ['#F59E0B', '#D97706']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.membershipBanner}
+              >
                 <View style={styles.membershipCopy}>
                   <View style={styles.membershipBrand}>
+                    <FeatureIcon color="#FFEAA7" name="crown.fill" size={17} />
                     <Text style={styles.membershipName}>CAMPUSMATE</Text>
                     <View style={styles.plusPill}><Text style={styles.plusPillText}>PLUS</Text></View>
                   </View>
                   <Text style={styles.membershipSubtitle}>{membership.loading ? 'กำลังตรวจสอบสถานะสมาชิก…' : membership.plus ? 'สิทธิ์ Plus ของคุณพร้อมใช้งาน' : 'ดูว่าใครถูกใจ แล้วเริ่มรู้จักกันเร็วขึ้น'}</Text>
                 </View>
-                <FeatureIcon color="#FFFFFF" name="arrow.right" size={30} />
+                <View style={styles.membershipArrowBadge}>
+                  <FeatureIcon color="#FFFFFF" name="chevron.right" size={16} />
+                </View>
               </LinearGradient>
             </Pressable>
             <NativeCard style={[styles.statsCard, { backgroundColor: palette.card, borderColor: palette.line }]}>
@@ -488,15 +570,18 @@ const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   emptyAction: { padding: 14 },
   pressed: { opacity: 0.72 },
-  profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 88 },
-  identityCopy: { flex: 1, minWidth: 0, justifyContent: 'center', gap: 10 },
+  profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 82 },
+  identityCopy: { flex: 1, minWidth: 0, justifyContent: 'center', gap: 4 },
   nameLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  nameRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  editRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  editProfileButton: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 38, borderRadius: 99, paddingHorizontal: 15, paddingVertical: 7 },
-  editProfileText: { fontSize: 14, fontWeight: '700' },
-  profileOptionsButton: { alignItems: 'center', justifyContent: 'center', width: 38, height: 38, borderRadius: 19, borderWidth: StyleSheet.hairlineWidth },
-  name: { flexShrink: 1, fontWeight: '500', lineHeight: 34 },
+  nameRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  verifiedBadgeContainer: { justifyContent: 'center', alignItems: 'center', marginLeft: 2, marginRight: 3 },
+  profileSubtitle: { fontSize: 13, lineHeight: 18, marginTop: 1 },
+  editRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14, width: '100%' },
+  editProfileButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 8 },
+  editProfileText: { fontSize: 13, fontWeight: '700' },
+  previewProfileButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 99, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
+  profileOptionsButton: { flexShrink: 0, alignItems: 'center', justifyContent: 'center', width: 40, height: 40, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth },
+  name: { flexShrink: 1, fontWeight: '500', lineHeight: 30 },
   avatarStack: { width: 79, height: 82 },
   photo: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   avatarBehind: { position: 'absolute', width: 56, height: 70, borderRadius: 9, right: 2, top: 7, transform: [{ rotate: '10deg' }] },
@@ -505,9 +590,15 @@ const styles = StyleSheet.create({
   roundButton: { alignItems: 'center', justifyContent: 'center', borderRadius: 99, borderWidth: StyleSheet.hairlineWidth },
   identityBadges: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8 },
   verificationBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 32 },
+  adminVerificationBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 68, marginTop: 12, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 11 },
+  adminVerificationIcon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
+  adminVerificationCopy: { flex: 1, gap: 2 },
+  adminVerificationTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  adminVerificationSubtitle: { color: 'rgba(255,255,255,0.88)', fontSize: 12 },
+  adminVerificationBadge: { color: '#FFFFFF', fontSize: 11, fontWeight: '900', letterSpacing: 0.8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)', borderRadius: 99, paddingHorizontal: 8, paddingVertical: 4 },
   detailRows: { gap: 9, marginTop: -7 },
   detailRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 4 },
-  detailChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 99, paddingHorizontal: 13, paddingVertical: 10, minHeight: 42 },
+  detailChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 99, paddingHorizontal: 13, paddingVertical: 10, minHeight: Platform.OS === 'android' ? 48 : 44 },
   chipLabel: { fontSize: 15, maxWidth: 220 },
   section: { gap: 10 },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', gap: 9, flexWrap: 'wrap' },
@@ -520,7 +611,7 @@ const styles = StyleSheet.create({
   morePhotosText: { color: '#FFFFFF', fontSize: 23, fontWeight: '600' },
   photoCardFooter: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 5, paddingBottom: 8 },
   photoCardCopy: { flex: 1, fontSize: 14 },
-  editPhotosButton: { minWidth: 83, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 99, paddingHorizontal: 18, paddingVertical: 7 },
+  editPhotosButton: { minWidth: 83, minHeight: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center', borderRadius: 99, paddingHorizontal: 18, paddingVertical: 8 },
   interestGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   interestTile: { flexGrow: 1, flexBasis: '40%', minWidth: 140, minHeight: 132, borderRadius: 22, borderCurve: 'continuous', padding: 14, gap: 6 },
   interestTileWide: { flexBasis: '100%' },
@@ -537,17 +628,40 @@ const styles = StyleSheet.create({
   faceCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 25, borderCurve: 'continuous', padding: 18 },
   faceCopy: { flex: 1, gap: 3 },
   membershipSection: { gap: 9 },
-  membershipBanner: { borderRadius: 99, paddingHorizontal: 21, paddingVertical: 19, flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 88 },
-  membershipCopy: { flex: 1, gap: 3 },
+  membershipBanner: {
+    borderRadius: 24,
+    borderCurve: 'continuous',
+    paddingHorizontal: 18,
+    paddingVertical: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minHeight: 84,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  membershipCopy: { flex: 1, gap: 4 },
   membershipBrand: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
-  membershipName: { color: '#FFFFFF', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 },
-  plusPill: { backgroundColor: '#FFCF26', borderRadius: 99, paddingHorizontal: 10, paddingVertical: 1 },
-  plusPillText: { color: '#312400', fontSize: 11, fontWeight: '700' },
-  membershipSubtitle: { color: '#FFFFFF', fontSize: 13 },
+  membershipName: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', letterSpacing: -0.5 },
+  plusPill: { backgroundColor: '#FFCF26', borderRadius: 99, paddingHorizontal: 9, paddingVertical: 2 },
+  plusPillText: { color: '#312400', fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
+  membershipSubtitle: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 13, lineHeight: 18 },
+  membershipArrowBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   statsCard: { flexDirection: 'row', alignItems: 'stretch', borderRadius: 27, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, padding: 10 },
   stat: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 91, paddingHorizontal: 3, paddingVertical: 4 },
   statValue: { fontSize: 18, fontWeight: '500' },
   statLabel: { fontSize: 12, textAlign: 'center' },
   statDivider: { width: StyleSheet.hairlineWidth, marginVertical: 13 },
   replayButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, minHeight: 44, padding: 10 },
+  plusCrownBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(245, 158, 11, 0.15)', borderWidth: 1, borderColor: '#F59E0B', borderRadius: 99, paddingHorizontal: 7, paddingVertical: 2 },
+  plusCrownText: { color: '#F59E0B', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
+  avatarPlusBorder: { borderWidth: 2.5, borderColor: '#F59E0B' },
+  boostProfileButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 40, borderRadius: 99, paddingHorizontal: 13, paddingVertical: 8, flexShrink: 0 },
 });

@@ -86,7 +86,7 @@ export function canBypassPhotoVerification(profile, user, candidateUri) {
   if (profile?.isAdmin === false || profile?.role === 'user') {
     return false;
   }
-  if (isPrivilegedProfile(profile, user) || !profile?.avatarUri) {
+  if (isPrivilegedProfile(profile, user)) {
     return true;
   }
   return false;

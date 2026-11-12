@@ -17,3 +17,23 @@ export function overlayInboxReadReceipts(rows, receipts) {
     ...row, readAt: { seconds: Math.floor(pending.get(row.id) / 1000) },
   });
 }
+
+const readTime = value => value?.toMillis?.() ?? (typeof value === 'number' ? value : Number(value?.seconds || 0) * 1000);
+export function beginInboxBulkRead(uid, rows, count) {
+  return { uid, ids: rows.filter(row => !row.readAt).map(row => row.id), count: Math.max(0, count || 0),
+    before: Math.max(0, ...rows.map(row => readTime(row.createdAt))), readAt: Date.now() };
+}
+function bulkTargets(row, bulk) {
+  return bulk.ids.includes(row.id) || (readTime(row.createdAt) > 0 && readTime(row.createdAt) < bulk.before);
+}
+export function overlayInboxBulkRead(rows, bulk) {
+  if (!bulk) return rows;
+  return rows.map(row => row.readAt || !bulkTargets(row, bulk) ? row : {
+    ...row, readAt: { seconds: Math.floor(bulk.readAt / 1000) },
+  });
+}
+export function inboxBulkUnreadCount(count, rows, bulk) {
+  if (!bulk) return count;
+  const newUnread = rows.filter(row => !row.readAt && !bulkTargets(row, bulk)).length;
+  return Math.max(0, count - bulk.count, newUnread);
+}

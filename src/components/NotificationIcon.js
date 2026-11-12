@@ -39,6 +39,12 @@ export default function NotificationIcon({ name = 'bell', size = 22, color, styl
   const normalizedKey = notificationIconName(name);
   const iconConfig = ICON_MAP[name] || ICON_MAP[normalizedKey] || ICON_MAP.bell;
 
+  if (Platform.OS === 'android') {
+    // expo-image draws nothing for these SVG data URIs on Android (the header
+    // bell was blank), so use the same outline Ionicons as the other header icons.
+    return <FeatureIcon color={color || '#8E8E93'} name={`${iconConfig.android}-outline`} size={size} style={style} />;
+  }
+
   if (Platform.OS !== 'ios') {
     const key = Object.hasOwn(PATHS, name) ? name : normalizedKey;
     return <Image accessible={false} source={SOURCES[key]} tintColor={color || '#8E8E93'}

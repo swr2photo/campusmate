@@ -1,11 +1,11 @@
 import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
-import { getDiscoverySummary } from '../utils/discoveryPresentation';
+import { getDiscoveryInfoForPhoto, getDiscoveryInfoSlots, getDiscoverySummary, getProfilePhotos, getProfileUniversityLabel, getUniqueProfileTracks } from '../utils/discoveryPresentation';
 import Text from '../components/AppText';
 import { useToast } from '../context/ToastContext';
 import { showInAppNotification } from '../components/InAppNotificationBanner';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Easing, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Platform, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Image from '../components/CachedImage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
@@ -27,18 +27,18 @@ import {
 import { useAppActions, useAppConversations, useAppFeed, useAppProfile } from '../context/AppContext';
 import { IosLikeScreen } from '../components/iosLike';
 import FeatureIcon from '../components/FeatureIcon';
-import NativeAdCard from '../components/NativeAdCard';
-import { isDiscoveryAdDue } from '../utils/adPolicy';
+import NativeAdCard, { useNativeAdsEligible } from '../components/NativeAdCard';
+import { discoveryAdDue } from '../utils/adPolicy';
 import { useEntitlement } from '../context/MembershipContext';
-import { FEATURE_ADVANCED_FILTERS } from '../data/plans';
-import { allowedMatchingPreferences } from '../services/secureDiscoveryService';
+import { FEATURE_ADVANCED_FILTERS, FEATURE_SUPER_LIKE, FEATURE_CAMPUS_PASSPORT } from '../data/plans';
+import { allowedMatchingPreferences, recordSecureDiscoveryAction, refreshSecureDiscovery } from '../services/secureDiscoveryService';
+import GreetingComposerSheet from '../components/GreetingComposerSheet';
 import { TourTarget } from '../context/AppTourContext';
-import { HomeCardSkeleton } from '../components/LikesSkeleton';
+import { HomeCardSkeleton, SkeletonBox } from '../components/LikesSkeleton';
 import { useDiscoveryDeckState } from '../hooks/useDiscoveryDeckState';
 import { getImageRequestUri, useProfileImagePrefetch } from '../utils/useRemoteImage';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
-import { ACTIVITY_CATEGORY_BY_ID } from '../data/activityCategories';
-import { ACTIVITY_LABELS, formatDistance, formatReadableDate, getActivityLabel } from '../utils/formatters';
+import { formatReadableDate } from '../utils/formatters';
 import { dailyPick, getDailySeed, pickDailyProfile } from '../utils/dailyPick';
 import {
   noteDismissWithoutOpen,
@@ -49,19 +49,13 @@ import {
 import { radius, spacing, type, useTheme } from '../theme';
 import * as Haptics from 'expo-haptics';
 import CampusVibeBanner from '../components/discovery/CampusVibeBanner';
-import SpotifyMiniPlayer from '../components/discovery/SpotifyMiniPlayer';
+import PhotoInfoSwitcher from '../components/discovery/PhotoInfoSwitcher';
 import AnimatedStatusBadge from '../components/status/AnimatedStatusBadge';
 import ParticleBurst from '../components/effects/ParticleBurst';
+import { captureMatchSession, celebrateMatch, isMatchSessionCurrent } from '../utils/matchCelebration';
 import { statusBadgeFor } from '../utils/userStatus';
-
-function getTagDisplayLabel(tag) {
-  if (!tag) return '';
-  const cat = ACTIVITY_CATEGORY_BY_ID[tag];
-  if (cat?.shortLabel) return cat.shortLabel;
-  if (cat?.label) return cat.label;
-  if (ACTIVITY_LABELS[tag]) return ACTIVITY_LABELS[tag];
-  return getActivityLabel(tag);
-}
+import { useProfilePresence, isUserOnline } from '../hooks/useProfilePresence';
+import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
 
 // Quick activity categories with vector icons (100% Zero-Emoji)
 const QUICK_ACTIVITIES = [
@@ -101,6 +95,9 @@ export default function HomeScreen({ onOpenLikes }) {
   const { showToast } = useToast();
   const { colors, isDark } = useTheme();
   const advancedFilters = useEntitlement(FEATURE_ADVANCED_FILTERS);
+  const superLike = useEntitlement(FEATURE_SUPER_LIKE);
+  // Android: the glass tab bar floats over the scene; keep the last card clear of it.
+  const tabBarInset = useFloatingTabBarInset();
   const {
     availableProfiles = [],
     hasMoreProfiles = false,
@@ -110,7 +107,7 @@ export default function HomeScreen({ onOpenLikes }) {
     discoveryError = null,
     matchedProfileIds = [],
     selectedMeetup,
-    discoveryActionCount = 0,
+
     canRewindSkippedProfiles,
   } = useAppFeed();
   const {
@@ -126,6 +123,22 @@ export default function HomeScreen({ onOpenLikes }) {
 
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [actionInProgress, setActionInProgress] = useState(false);
+
+  // Free plan: now and then an ad takes one card's place (see discoveryAdDue).
+  const { eligible: adsEligible } = useNativeAdsEligible();
+  const adClock = useRef({ swipes: 0, lastAdSwipe: 0, lastAdAt: 0 });
+  const [adSlotKey, setAdSlotKey] = useState(null);
+  const noteSwipe = useCallback(() => {
+    const clock = adClock.current;
+    clock.swipes += 1;
+    const now = Date.now();
+    if (adsEligible && discoveryAdDue({ ...clock, now })) {
+      clock.lastAdSwipe = clock.swipes;
+      clock.lastAdAt = now;
+      setAdSlotKey(`deck-ad-${clock.swipes}`);
+    }
+  }, [adsEligible]);
+  const closeAdSlot = useCallback(() => setAdSlotKey(null), []);
 
   const recycleLock = useRef(false);
   const pinnedDailyRef = useRef({ day: getDailySeed(), id: null });
@@ -217,6 +230,10 @@ export default function HomeScreen({ onOpenLikes }) {
   ]);
 
   const currentProfile = filteredProfiles[0] || null;
+  const currentCandidateId = currentProfile?.id;
+  const nextCandidateId = filteredProfiles[1]?.id;
+  const presenceRecords = useProfilePresence([currentCandidateId, nextCandidateId]);
+  const isCurrentOnline = Boolean(currentCandidateId && isUserOnline(presenceRecords[currentCandidateId]));
   useProfileImagePrefetch(filteredProfiles.slice(1, 4));
   const deck = useDiscoveryDeckState({
     hasCandidate: isDiscoveryReady && Boolean(currentProfile),
@@ -269,8 +286,6 @@ export default function HomeScreen({ onOpenLikes }) {
       if (!result?.profile && !result?.busy && !result?.plusRequired) {
         rewindPending.current = false;
         showToast('ไม่มีรายการที่ย้อนกลับได้ในขณะนี้', 'info');
-      } else if (result?.profile) {
-        showToast(`ย้อนกลับไปยังโปรไฟล์ของ ${result.profile.name || 'เพื่อน'} แล้ว`, 'success');
       }
     } catch (error) {
       rewindPending.current = false;
@@ -300,21 +315,29 @@ export default function HomeScreen({ onOpenLikes }) {
     setActionInProgress(true);
     try {
       await dismissProfile(currentProfile.id);
+      noteSwipe();
     } catch (error) {
       console.warn('[HomeScreen] dismissProfile error:', error?.message || error);
     } finally {
       setActionInProgress(false);
     }
-  }, [actionInProgress, currentProfile, dismissProfile]);
+  }, [actionInProgress, currentProfile, dismissProfile, noteSwipe]);
 
-  const handleMatch = useCallback(async () => {
+  const [greetingOpen, setGreetingOpen] = useState(false);
+
+  const handleMatch = useCallback(async (greeting = '') => {
     if (!currentProfile || actionInProgress) return;
+    const matchSession = captureMatchSession();
     setActionInProgress(true);
     try {
-      const result = await matchProfile(currentProfile);
+      const result = await matchProfile(currentProfile, greeting);
+      if (!isMatchSessionCurrent(matchSession)) return;
+      noteSwipe();
       if (result?.queued) showToast('บันทึกถูกใจไว้แล้ว จะส่งเมื่อเชื่อมต่ออินเทอร์เน็ต', 'info');
       if (result?.matched && result?.conversationId) {
-        router.push({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+        const openChat = () => router.push({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+        const celebrated = await celebrateMatch({ partner: currentProfile, alreadyMatched: result.alreadyMatched, onOpenChat: openChat, session: matchSession });
+        if (!celebrated && isMatchSessionCurrent(matchSession)) openChat();
       }
     } catch (error) {
       console.warn('[HomeScreen] matchProfile error:', error?.message || error);
@@ -322,7 +345,36 @@ export default function HomeScreen({ onOpenLikes }) {
     } finally {
       setActionInProgress(false);
     }
-  }, [actionInProgress, currentProfile, matchProfile, showToast]);
+  }, [actionInProgress, currentProfile, matchProfile, noteSwipe, showToast]);
+
+
+  const handleSuperLike = useCallback(async (customMessage = '') => {
+    if (!currentProfile || actionInProgress) return;
+    if (!superLike.guard()) return;
+    setActionInProgress(true);
+    try {
+      const matchSession = captureMatchSession();
+      noteSwipe();
+      const result = await recordSecureDiscoveryAction(currentProfile.id, 'super_like', customMessage);
+      showToast('ส่ง Super Like ให้แล้ว! ⭐', 'success');
+      if (result?.matched && result?.conversationId) {
+        const openChat = () => router.push({ pathname: '/chat-room', params: { chatId: result.conversationId } });
+        const celebrated = await celebrateMatch({ partner: currentProfile, alreadyMatched: result.alreadyMatched, onOpenChat: openChat, session: matchSession });
+        if (!celebrated && isMatchSessionCurrent(matchSession)) openChat();
+      }
+    } catch (error) {
+      console.warn('[HomeScreen] superLike error:', error?.message || error);
+      showToast(error?.message || 'ส่ง Super Like ไม่สำเร็จ', 'error');
+    } finally {
+      setActionInProgress(false);
+    }
+  }, [actionInProgress, currentProfile, noteSwipe, showToast, superLike]);
+
+  const sendGreeting = useCallback((text, kind) => {
+    setGreetingOpen(false);
+    if (kind === 'super') handleSuperLike(text);
+    else handleMatch(text);
+  }, [handleMatch, handleSuperLike]);
 
   const handleDirectChat = useCallback(() => {
     if (!currentProfile || actionInProgress) return;
@@ -330,7 +382,7 @@ export default function HomeScreen({ onOpenLikes }) {
     if (isCurrentMatched && convo?.id) {
       router.push({ pathname: '/chat-room', params: { chatId: convo.id } });
     } else {
-      router.push({ pathname: '/discover-profile', params: { profileId: currentProfile.id } });
+      setGreetingOpen(true);
     }
   }, [actionInProgress, conversations, currentProfile, isCurrentMatched]);
 
@@ -346,12 +398,34 @@ export default function HomeScreen({ onOpenLikes }) {
     currentProfile?.isMatched || (currentProfile?.id && matchedProfileIds.includes(currentProfile.id))
   );
 
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const handlePullRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    try {
+      if (typeof refreshSecureDiscovery === 'function') {
+        await refreshSecureDiscovery();
+      }
+      retryDiscovery?.();
+    } catch (_) {}
+    finally {
+      setPullRefreshing(false);
+    }
+  }, [retryDiscovery]);
+
   return (
     <IosLikeScreen>
       <ScrollView
         ref={tourScrollRef}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, tabBarInset > 0 && { paddingBottom: tabBarInset + spacing.lg }]}
         contentInsetAdjustmentBehavior="automatic"
+        refreshControl={(
+          <RefreshControl
+            refreshing={pullRefreshing}
+            onRefresh={handlePullRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        )}
         showsVerticalScrollIndicator={false}
       >
 
@@ -371,18 +445,15 @@ export default function HomeScreen({ onOpenLikes }) {
           />
         </TourTarget>
 
-        {/* 3. Daily Pick Spotlight Banner (Redesigned) */}
+        {/* 3. Why this person: one line, so the card itself stays on screen */}
         <TourTarget id="home.dailyPick" scrollRef={tourScrollRef}>
-          <DailyPickBanner
-            candidate={deck.state === 'card' ? currentProfile : null}
-            state={deck.state}
-            onOpenCandidate={handleOpenProfile}
-          />
+          <DailyPickLine candidate={deck.state === 'card' && !adSlotKey ? currentProfile : null} state={deck.state} />
         </TourTarget>
 
-        {/* 4. Main Profile Card or Empty State */}
-        {isDiscoveryAdDue(discoveryActionCount) ? <NativeAdCard key={`discovery-ad-${discoveryActionCount}`} /> : null}
-        {deck.state === 'card' ? (
+        {/* 4. Main Profile Card, an occasional ad, or Empty State */}
+        {adSlotKey && adsEligible && deck.state === 'card' ? (
+          <DiscoveryAdCard key={adSlotKey} onDone={closeAdSlot} />
+        ) : deck.state === 'card' ? (
           <>
             <TourTarget id="home.deck" scrollRef={tourScrollRef}>
               <Animated.View style={{
@@ -399,6 +470,8 @@ export default function HomeScreen({ onOpenLikes }) {
                   key={currentProfile.id}
                   candidate={currentProfile}
                   isMatched={isCurrentMatched}
+                  isOnline={isCurrentOnline}
+                  nextCandidate={filteredProfiles[1] || null}
                   onPress={handleOpenProfile}
                 />
               </Animated.View>
@@ -412,6 +485,7 @@ export default function HomeScreen({ onOpenLikes }) {
                 isMatched={isCurrentMatched}
                 onChat={handleDirectChat}
                 onMatch={handleMatch}
+                onSuperLike={handleSuperLike}
                 onPass={handlePass}
                 onRestart={restartDeck}
               />
@@ -431,6 +505,7 @@ export default function HomeScreen({ onOpenLikes }) {
           </TourTarget>
         )}
       </ScrollView>
+      <GreetingComposerSheet visible={greetingOpen} profile={currentProfile} imageUri={currentProfile ? getImageRequestUri(currentProfile.avatarUri, currentProfile.avatarRevision) : null} onCancel={() => setGreetingOpen(false)} onSend={sendGreeting} colors={colors} isDark={isDark} />
     </IosLikeScreen>
   );
 }
@@ -478,6 +553,73 @@ function ActivityFilterStrip({ categories, selected, onSelect }) {
         );
       })}
     </ScrollView>
+  );
+}
+
+function DailyPickLine({ candidate, state }) {
+  const { colors, isDark } = useTheme();
+  const summary = getDiscoverySummary(candidate);
+  const text = candidate
+    ? summary.reason
+    : state === 'loading' ? 'กำลังค้นหาเพื่อนที่ตรงกับตัวกรอง…'
+      : state === 'error' ? 'เชื่อมต่อไม่สำเร็จ ลองโหลดอีกครั้งด้านล่าง'
+        : 'ลองเลือกกิจกรรมหรือปรับตัวกรอง';
+  return (
+    <View style={styles.pickLine}>
+      <View style={[styles.pickLineIcon, { backgroundColor: isDark ? 'rgba(245,158,11,0.2)' : '#FEF3C7' }]}>
+        <FeatureIcon color="#D97706" name="star.fill" size={11} />
+      </View>
+      <Text numberOfLines={1} style={[styles.pickLineText, { color: colors.inkMuted }]}>
+        <Text style={[styles.pickLineTitle, { color: colors.ink }]}>แนะนำให้รู้จัก</Text>
+        {text ? `  ·  ${text}` : ''}
+      </Text>
+      {candidate && summary.score !== null ? (
+        <View style={[styles.matchScoreBadge, { backgroundColor: isDark ? 'rgba(59,130,246,0.25)' : '#DBEAFE' }]}>
+          <Text style={[styles.matchScoreText, { color: colors.accentText }]}>เข้ากัน {summary.score}%</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * An ad in place of one card. "ดูโปรไฟล์ถัดไป" is there from the start, and
+ * no fill, an error or a slow load moves straight on, so the deck never waits.
+ */
+function DiscoveryAdCard({ onDone }) {
+  const { colors } = useTheme();
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const report = useCallback((status) => {
+    if (status === 'loaded') {
+      loadedRef.current = true;
+      setLoaded(true);
+    } else if (!loadedRef.current) {
+      onDone();
+    }
+  }, [onDone]);
+  useEffect(() => {
+    const timer = setTimeout(() => { if (!loadedRef.current) onDone(); }, 5000);
+    return () => clearTimeout(timer);
+  }, [onDone]);
+  return (
+    <View style={styles.deckAd}>
+      {!loaded ? (
+        <View style={[styles.deckAdLoading, { backgroundColor: colors.card, borderColor: colors.line }]}>
+          <SkeletonBox width="100%" height="100%" borderRadius={0} />
+        </View>
+      ) : null}
+      <NativeAdCard variant="deck" onStatus={report} />
+      <Pressable
+        accessibilityLabel="ข้ามโฆษณาและดูโปรไฟล์ถัดไป"
+        accessibilityRole="button"
+        onPress={onDone}
+        style={({ pressed }) => [styles.deckAdNext, { backgroundColor: colors.surfaceRaised || colors.card, borderColor: colors.line }, pressed && styles.pressed]}
+      >
+        <Text style={[styles.deckAdNextText, { color: colors.ink }]}>ดูโปรไฟล์ถัดไป</Text>
+        <FeatureIcon color={colors.ink} name="chevron.right" size={15} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -546,22 +688,32 @@ function DailyPickBanner({ candidate, state, onOpenCandidate }) {
   );
 }
 
-function DiscoverProfileCard({ candidate, isMatched, onPress }) {
-  const { colors } = useTheme();
-  const { width: windowWidth } = useWindowDimensions();
+function DiscoverProfileCard({ candidate, isMatched, isOnline, nextCandidate, onPress }) {
+  const { colors, isDark } = useTheme();
+  const { campus } = useAppFeed();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [photoWidth, setPhotoWidth] = useState(0);
+  const [photoIndex, setPhotoIndex] = useState(0);
   const cardWidth = photoWidth || Math.max(0, windowWidth - spacing.md * 2);
-  const cardHeight = Math.round(cardWidth * 4 / 3);
+  // 3:4 when it fits; on shorter phones the card shrinks so the action bar
+  // stays on screen with the banner and filters above it.
+  const cardHeight = Math.round(Math.min(cardWidth * 4 / 3, Math.max(380, windowHeight * 0.58)));
 
-  const rawTags = candidate.activities || [candidate.activity].filter(Boolean);
-  const displayTags = rawTags.map(stripEmojis).filter(Boolean);
-  const bioText = stripEmojis(candidate.bio);
-  const firstTrack = candidate.favoriteTracks?.[0];
+  const candidateUniversity = getProfileUniversityLabel(candidate, campus);
   const status = statusBadgeFor(candidate);
   const summary = getDiscoverySummary(candidate);
+  const photoCount = getProfilePhotos(candidate, getImageRequestUri).length;
+  const infoForPhoto = getDiscoveryInfoForPhoto(getDiscoveryInfoSlots(candidate, candidateUniversity), photoIndex, photoCount);
 
   return (
-    <View>
+    <View style={styles.deckStack}>
+      {/* The next person's card peeks out below: the deck reads as a stack. */}
+      {nextCandidate ? (
+        <View
+          pointerEvents="none"
+          style={[styles.deckPeek, { backgroundColor: nextCandidate.avatarColor || (isDark ? '#18181B' : '#E2E8F0') }]}
+        />
+      ) : null}
       <NativeCard style={[styles.profileCard, { backgroundColor: candidate.avatarColor || colors.card, height: cardHeight }]}>
         <View
           onLayout={(event) => {
@@ -578,29 +730,28 @@ function DiscoverProfileCard({ candidate, isMatched, onPress }) {
             onPress={onPress}
             swipePhotos
             tapToChangePhotos={false}
-            footerBlurHeight={Math.min(280, Math.max(180, Math.round(cardHeight * 0.46)))}
+            footerBlurHeight={Math.min(300, Math.max(200, Math.round(cardHeight * 0.40)))}
+            onSelectedIndexChange={setPhotoIndex}
           />
         </View>
 
-        {/* Top badges: only real signals (verification, distance, server match score). */}
+        {/* Top badges: only real signals (verification, boost, server match score). */}
         <View pointerEvents="none" style={styles.cardTopBadges}>
           <View style={styles.cardTopLeftBadges}>
             {status ? <AnimatedStatusBadge kind={status.kind} text={status.text} /> : null}
             <View style={styles.badgeRow}>
-              {candidate.isFaceVerified ? (
-                <View style={[styles.glassBadge, { borderColor: 'rgba(35, 123, 231, 0.4)' }]}>
-                  <FeatureIcon color="#5EA2FF" name="checkmark.seal.fill" size={11} />
-                  <Text style={[styles.glassBadgeText, { fontWeight: '700' }]}>ยืนยันใบหน้าแล้ว</Text>
+              {candidate.isBoosted ? (
+                <View style={[styles.glassBadge, { borderColor: 'rgba(245, 158, 11, 0.7)', backgroundColor: 'rgba(245, 158, 11, 0.25)' }]}>
+                  <FeatureIcon color="#F59E0B" name="bolt.fill" size={11} />
+                  <Text style={[styles.glassBadgeText, { color: '#F59E0B', fontWeight: '800' }]}>BOOSTED</Text>
                 </View>
               ) : null}
-              <View style={styles.glassBadge}>
-                <FeatureIcon color="#FFFFFF" name="mappin.and.ellipse" size={11} />
-                <Text style={styles.glassBadgeText}>
-                  {typeof candidate.distance === 'number' && candidate.distance > 100
-                    ? 'ในวิทยาเขต'
-                    : (formatDistance(candidate.distance) || 'ในวิทยาเขต')}
-                </Text>
-              </View>
+              {(candidate.isPlus || candidate.isVip) ? (
+                <View style={[styles.glassBadge, { borderColor: 'rgba(245, 158, 11, 0.7)', backgroundColor: 'rgba(245, 158, 11, 0.2)' }]}>
+                  <FeatureIcon color="#F59E0B" name="crown.fill" size={11} />
+                  <Text style={[styles.glassBadgeText, { color: '#F59E0B', fontWeight: '800' }]}>PLUS VIP</Text>
+                </View>
+              ) : null}
             </View>
           </View>
 
@@ -617,7 +768,7 @@ function DiscoverProfileCard({ candidate, isMatched, onPress }) {
           ) : null}
         </View>
 
-        {/* Bottom Gradient Overlay */}
+        {/* Bottom Details Overlay */}
         <Pressable
           accessibilityHint="แตะเพื่อเปิดโปรไฟล์"
           accessibilityLabel={`ดูรายละเอียดโปรไฟล์ของ ${candidate.name || 'เพื่อน'}`}
@@ -625,31 +776,35 @@ function DiscoverProfileCard({ candidate, isMatched, onPress }) {
           onPress={onPress}
           style={styles.cardBottomOverlay}
         >
-        <LinearGradient
-          colors={['transparent', 'rgba(10,18,32,0.25)', 'rgba(10,18,32,0.85)', '#0B132B']}
-          locations={[0, 0.38, 0.72, 1.0]}
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-        />
           <View pointerEvents="box-none" style={styles.heroHeaderRow}>
             <View pointerEvents="none" style={styles.heroHeaderCopy}>
               <View style={styles.nameRow}>
-                <Text numberOfLines={1} style={styles.heroName}>
+                {isOnline ? (
+                  <View
+                    accessibilityLabel="ออนไลน์"
+                    accessible
+                    style={styles.onlineDot}
+                  />
+                ) : null}
+                <Text
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  style={[
+                    styles.heroName,
+                    (candidate.name || '').length > 20 && { fontSize: 18, lineHeight: 24 },
+                    (candidate.name || '').length > 14 && (candidate.name || '').length <= 20 && { fontSize: 20, lineHeight: 26 },
+                  ]}
+                >
                   {stripEmojis(candidate.name)}{candidate.age ? ` ${candidate.age}` : ''}
                 </Text>
-              </View>
-
-              <View style={styles.identityChips}>
-                {candidate.faculty ? (
-                  <View style={[styles.identityChip, { backgroundColor: facultyColor(candidate.faculty) }]}>
-                    <FeatureIcon color="#FFFFFF" name="building.columns.fill" size={10} />
-                    <Text numberOfLines={1} style={styles.identityChipText}>คณะ{candidate.faculty.replace(/^คณะ/, '')}</Text>
-                  </View>
+                {candidate.isFaceVerified ? (
+                  <FeatureIcon
+                    accessibilityLabel="ยืนยันใบหน้าแล้ว"
+                    color="#38BDF8"
+                    name="checkmark.seal.fill"
+                    size={20}
+                  />
                 ) : null}
-                <View style={[styles.identityChip, { backgroundColor: 'rgba(255,255,255,0.22)' }]}>
-                  <FeatureIcon color="#FFFFFF" name="graduationcap.fill" size={10} />
-                  <Text numberOfLines={1} style={styles.identityChipText}>{candidate.year || 'นักศึกษา'}</Text>
-                </View>
               </View>
             </View>
 
@@ -658,39 +813,27 @@ function DiscoverProfileCard({ candidate, isMatched, onPress }) {
             </View>
           </View>
 
-          {bioText ? (
-            <Text numberOfLines={1} pointerEvents="none" style={styles.heroBio}>
-              {bioText}
-            </Text>
-          ) : null}
-
-          {/* Tags */}
-          {displayTags.length > 0 ? (
-            <View pointerEvents="none" style={styles.tagsContainer}>
-              {displayTags.slice(0, 4).map((tag, idx) => (
-                <View key={idx} style={styles.tagPill}>
-                  <Text style={styles.tagText}>{getTagDisplayLabel(tag)}</Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
-
-          {/* Favourite track: the record spins only while the preview plays. */}
-          {firstTrack?.name ? <SpotifyMiniPlayer track={firstTrack} style={styles.miniPlayer} /> : null}
+          <PhotoInfoSwitcher slots={infoForPhoto.slots} group={infoForPhoto.group} />
         </Pressable>
       </NativeCard>
     </View>
   );
 }
 
-function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass, onMatch, onChat }) {
+function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass, onSuperLike, onMatch, onChat }) {
   const { colors, isDark } = useTheme();
   const [heartBurst, setHeartBurst] = useState(0);
+  const [starBurst, setStarBurst] = useState(0);
   const [helloBurst, setHelloBurst] = useState(0);
   const like = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setHeartBurst((value) => value + 1);
     onMatch?.();
+  };
+  const superLike = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    setStarBurst((value) => value + 1);
+    onSuperLike?.();
   };
   const greet = () => {
     Haptics.selectionAsync().catch(() => {});
@@ -715,18 +858,18 @@ function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass,
             pressed && styles.pressed,
           ]}
         >
-          <FeatureIcon color={colors.inkMuted || '#64748B'} name="arrow.counterclockwise" size={19} />
+          <FeatureIcon color={colors.inkMuted || '#64748B'} name="arrow.counterclockwise" size={17} />
         </Pressable>
       ) : null}
 
-      {/* 2. Pass / Skip */}
+      {/* 2. ปุ่มข้าม (✕) */}
       <Pressable
         accessibilityLabel="ข้ามคนนี้"
         accessibilityRole="button"
         disabled={disabled}
         onPress={onPass}
         style={({ pressed }) => [
-          styles.actionBtnMedium,
+          styles.actionBtnCircle,
           {
             backgroundColor: isDark ? 'rgba(239,68,68,0.15)' : '#FFF1F2',
             borderColor: isDark ? 'rgba(239,68,68,0.35)' : 'rgba(239,68,68,0.25)',
@@ -737,39 +880,62 @@ function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass,
         <FeatureIcon color="#EF4444" name="xmark" size={24} />
       </Pressable>
 
-      {/* 4. Connect / Match (Hero Button) */}
+      {/* 3. แถบส่งข้อความ (ส่งข้อความ...) */}
+      <Pressable
+        accessibilityLabel={isMatched ? "เปิดห้องแชต" : "ส่งข้อความทักทาย"}
+        accessibilityRole="button"
+        disabled={disabled}
+        onPress={greet}
+        style={({ pressed }) => [
+          styles.actionMsgPill,
+          {
+            backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(241,245,249,0.95)',
+            borderColor: isDark ? 'rgba(255,255,255,0.12)' : colors.line,
+          },
+          pressed && styles.pressed,
+        ]}
+      >
+        <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.actionMsgText, { color: isDark ? 'rgba(255,255,255,0.75)' : colors.inkMuted }]}>
+          {isMatched ? "ไปที่ห้องแชต..." : "ส่งข้อความ..."}
+        </Text>
+      </Pressable>
+
+      {/* 4. ปุ่ม Super Like (★) */}
+      <Pressable
+        accessibilityLabel="ส่ง Super Like"
+        accessibilityRole="button"
+        disabled={disabled}
+        onPress={superLike}
+        style={({ pressed }) => [
+          styles.actionBtnCircle,
+          {
+            backgroundColor: isDark ? 'rgba(59,130,246,0.15)' : '#EFF6FF',
+            borderColor: isDark ? 'rgba(59,130,246,0.45)' : '#93C5FD',
+          },
+          pressed && styles.pressed,
+        ]}
+      >
+        <FeatureIcon color="#3B82F6" name="star.fill" size={22} />
+        <ParticleBurst burstKey={starBurst} icon="star.fill" color="#3B82F6" distance={44} />
+      </Pressable>
+
+      {/* 5. ปุ่มถูกใจ (♥) */}
       <Pressable
         accessibilityLabel="ถูกใจและขอเชื่อมต่อเป็นเพื่อน"
         accessibilityRole="button"
         disabled={disabled}
         onPress={like}
         style={({ pressed }) => [
-          styles.actionBtnLarge,
-          { backgroundColor: colors.primary },
-          pressed && styles.pressed,
-        ]}
-      >
-        <FeatureIcon color={colors.onPrimary || '#FFFFFF'} name="heart.fill" size={28} />
-        <ParticleBurst burstKey={heartBurst} icon="heart.fill" color="#FF5A7A" distance={52} />
-      </Pressable>
-
-      {/* 5. Direct Message / Send */}
-      <Pressable
-        accessibilityLabel={isMatched ? "เปิดห้องแชต" : "ดูรายละเอียดโปรไฟล์"}
-        accessibilityRole="button"
-        disabled={disabled}
-        onPress={greet}
-        style={({ pressed }) => [
-          styles.actionBtnSmall,
+          styles.actionBtnCircle,
           {
-            backgroundColor: isDark ? 'rgba(37,99,235,0.15)' : '#EFF6FF',
-            borderColor: isDark ? 'rgba(37,99,235,0.35)' : 'rgba(37,99,235,0.25)',
+            backgroundColor: isDark ? 'rgba(239,68,68,0.18)' : '#FFF1F2',
+            borderColor: isDark ? 'rgba(239,68,68,0.45)' : '#FECDD3',
           },
           pressed && styles.pressed,
         ]}
       >
-        <FeatureIcon color={colors.accentText} name={isMatched ? "bubble.left.fill" : "info.circle"} size={22} />
-        <ParticleBurst burstKey={helloBurst} icon="star.fill" color="#5EA2FF" distance={40} />
+        <FeatureIcon color="#EF4444" name="heart.fill" size={24} />
+        <ParticleBurst burstKey={heartBurst} icon="heart.fill" color="#FF5A7A" distance={48} />
       </Pressable>
     </View>
   );
@@ -908,7 +1074,7 @@ function EmptyState({ loading = false, onReset }) {
     <View style={[styles.emptyState, { backgroundColor: colors.surfaceRaised }]}>
       <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
         {loading ? (
-          <ActivityIndicator color={colors.accentText} />
+          <SkeletonBox width={28} height={28} borderRadius={14} />
         ) : (
           <FeatureIcon color={colors.accentText} name="person.2.slash" size={28} />
         )}
@@ -944,8 +1110,17 @@ function EmptyState({ loading = false, onReset }) {
     </View>
   );
 }
-
 const styles = StyleSheet.create({
+  pickLine: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28, paddingHorizontal: 2 },
+  pickLineIcon: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  pickLineText: { flex: 1, minWidth: 0, fontSize: 13 },
+  pickLineTitle: { fontSize: 13, fontWeight: '800' },
+  deckStack: { paddingBottom: 10 },
+  deckPeek: { position: 'absolute', left: 18, right: 18, bottom: 0, height: 48, borderRadius: 26, opacity: 0.55 },
+  deckAd: { gap: 12 },
+  deckAdLoading: { height: 380, borderRadius: 28, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  deckAdNext: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 50, borderRadius: 25, borderWidth: StyleSheet.hairlineWidth },
+  deckAdNextText: { fontSize: 15, fontWeight: '800' },
   content: {
     alignSelf: 'center',
     gap: 14,
@@ -1036,6 +1211,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
+  // 
   // 3. Daily Pick Card (Collegiate Spotlight Banner)
   dailyPickCard: {
     borderCurve: 'continuous',
@@ -1143,7 +1319,7 @@ const styles = StyleSheet.create({
   },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   identityChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
-  identityChip: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', borderRadius: 12, paddingHorizontal: 9, paddingVertical: 3 },
+  identityChip: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 9, paddingVertical: 3, backgroundColor: 'rgba(20, 20, 24, 0.68)' },
   identityChipText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', flexShrink: 1 },
   miniPlayer: { marginTop: 10 },
   cardTopBadges: {
@@ -1163,7 +1339,7 @@ const styles = StyleSheet.create({
   },
   glassBadge: {
     alignItems: 'center',
-    backgroundColor: 'rgba(16,32,58,0.7)',
+    backgroundColor: 'rgba(20, 20, 24, 0.72)',
     borderColor: 'rgba(255,255,255,0.18)',
     borderRadius: radius.pill,
     borderWidth: 0,
@@ -1224,15 +1400,21 @@ const styles = StyleSheet.create({
   },
   onlineDot: {
     backgroundColor: '#10B981',
+    borderColor: '#FFFFFF',
     borderRadius: radius.pill,
-    height: 9,
-    width: 9,
+    borderWidth: 1.5,
+    height: 11,
+    width: 11,
   },
   heroName: {
     color: '#FFFFFF',
     fontSize: 22,
     fontWeight: '700',
     letterSpacing: -0.3,
+    flexShrink: 1,
+    textShadowColor: 'rgba(0, 0, 0, 0.75)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
   },
   heroFaculty: {
     color: 'rgba(255,255,255,0.82)',
@@ -1252,7 +1434,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   tagPill: {
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: 'rgba(255,255,255,0.22)',
     borderColor: 'rgba(255,255,255,0.25)',
     borderRadius: radius.pill,
     borderWidth: 0,
@@ -1287,30 +1469,63 @@ const styles = StyleSheet.create({
   actionBar: {
     alignItems: 'center',
     flexDirection: 'row',
-    justifyContent: 'space-evenly',
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    width: '100%',
   },
   actionBtnSmall: {
     alignItems: 'center',
-    borderRadius: radius.pill,
+    borderRadius: 21,
     borderWidth: 1,
-    height: 48,
+    height: 42,
     justifyContent: 'center',
-    width: 48,
+    width: 42,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
     elevation: 2,
   },
+  actionBtnCircle: {
+    alignItems: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    height: 48,
+    justifyContent: 'center',
+    width: 48,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  actionMsgPill: {
+    flex: 1,
+    alignItems: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    flexDirection: 'row',
+    height: 48,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  actionMsgText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
   actionBtnMedium: {
     alignItems: 'center',
     borderRadius: radius.pill,
     borderWidth: 1,
-    height: 56,
+    height: 50,
     justifyContent: 'center',
-    width: 56,
+    width: 50,
     shadowColor: '#EF4444',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.15,
@@ -1320,14 +1535,14 @@ const styles = StyleSheet.create({
   actionBtnLarge: {
     alignItems: 'center',
     borderRadius: radius.pill,
-    height: 66,
+    height: 50,
     justifyContent: 'center',
     shadowColor: '#2563EB',
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.35,
     shadowRadius: 10,
     elevation: 6,
-    width: 66,
+    width: 50,
   },
 
   // Meetup Banner

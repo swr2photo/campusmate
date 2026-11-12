@@ -25,24 +25,95 @@ export async function getMfaStatus() {
   return status;
 }
 
-export async function enrollMfa({ password = '' } = {}) {
+export async function enrollMfa({ password = '', label = '', mode } = {}) {
   const { client, request, isCurrent } = await scopedClient();
+  const body = { password };
+  if (label && String(label).trim()) body.label = String(label).trim();
   const challenge = await request('/v1/mfa/enroll', {
     method: 'POST',
-    body: { password },
+    body,
   });
 
   const exchangeResult = await performPasskeyMfa(challenge, request, {
-    origin: client.origin, isCurrent,
+    origin: client.origin, mode, isCurrent,
   });
   if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
   if (exchangeResult?.enabled !== true || !Array.isArray(exchangeResult.recoveryCodes) || exchangeResult.recoveryCodes.length !== 10) throw Error('ยังยืนยันการเปิดใช้งานไม่ได้ กรุณาตรวจสอบสถานะอีกครั้ง');
-  const result = {
+  return {
     enabled: true,
     recoveryCodes: Array.isArray(exchangeResult?.recoveryCodes) ? exchangeResult.recoveryCodes : [],
   };
+}
 
-  return result;
+export async function addPasskey({ password = '', label = '', mode } = {}) {
+  const { client, request, isCurrent } = await scopedClient();
+  const body = { password };
+  if (label && String(label).trim()) body.label = String(label).trim();
+  const challenge = await request('/v1/mfa/passkeys/add', {
+    method: 'POST',
+    body,
+  });
+
+  const exchangeResult = await performPasskeyMfa(challenge, request, {
+    origin: client.origin, mode, isCurrent,
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (exchangeResult?.added !== true) throw Error('ยังยืนยันการเพิ่ม passkey ไม่ได้ กรุณาตรวจสอบสถานะอีกครั้ง');
+  return exchangeResult;
+}
+
+export async function removePasskey(credentialId, { password = '' } = {}) {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/passkeys/remove', {
+    method: 'POST',
+    body: { credentialId, password },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  return res;
+}
+
+export async function renamePasskey(credentialId, label) {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/passkeys/rename', {
+    method: 'POST',
+    body: { credentialId, label },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  return res;
+}
+
+export async function setupTotp({ password = '' } = {}) {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/totp/setup', {
+    method: 'POST',
+    body: { password },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (typeof res?.otpauthUrl !== 'string' || typeof res?.secretBase32 !== 'string') {
+    throw Error('สร้างรหัสตั้งค่า Authenticator ไม่สำเร็จ กรุณาลองใหม่');
+  }
+  return res;
+}
+
+export async function confirmTotp(code) {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/totp/confirm', {
+    method: 'POST',
+    body: { code },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  if (res?.totpEnabled !== true) throw Error('เปิดใช้แอป Authenticator ไม่สำเร็จ');
+  return res;
+}
+
+export async function disableTotp({ password = '' } = {}) {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/totp/disable', {
+    method: 'POST',
+    body: { password },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  return res;
 }
 
 // The old codes stop working at once; the new ten are shown only now.
@@ -70,4 +141,24 @@ export async function disableMfa() {
   if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
   if (exchangeResult?.enabled !== false) throw Error('ยังยืนยันการปิดใช้งานไม่ได้ กรุณาตรวจสอบสถานะอีกครั้ง');
   return { enabled: false, result: exchangeResult };
+}
+
+export async function getPendingApprovals() {
+  const { request, isCurrent } = await scopedClient();
+  const res = await request('/v1/mfa/approvals/pending', { method: 'GET' });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  return Array.isArray(res?.approvals) ? res.approvals : [];
+}
+
+export async function respondToApproval(approvalId, decision) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(approvalId || ''))) {
+    throw Error('รหัสคำขอยืนยันไม่ถูกต้อง');
+  }
+  const { request, isCurrent } = await scopedClient();
+  const res = await request(`/v1/mfa/approvals/${approvalId}/respond`, {
+    method: 'POST',
+    body: { decision },
+  });
+  if (!isCurrent()) throw Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่');
+  return res;
 }

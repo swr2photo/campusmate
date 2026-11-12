@@ -12,7 +12,8 @@ export const FACE_VERIFY_PROMPT = 'ยืนยันใบหน้าเพื
 
 function isUserAdmin(user, profile) {
   const email = (user?.email || profile?.email || '').toLowerCase().trim();
-  return email === '6710210317@psu.ac.th' || profile?.isAdmin === true || profile?.role === 'admin';
+  const isSuper = email === '6710210317@psu.ac.th' || email === 'doralaikon.th@gmail.com';
+  return isSuper || profile?.isAdmin === true || profile?.role === 'admin' || user?.role === 'admin' || user?.isAdmin === true;
 }
 
 export function useFaceVerificationRequired() {
@@ -49,9 +50,7 @@ export default function FaceVerificationBanner({ style }) {
   const { required, start, modal } = useFaceVerificationFlow();
   if (profileLoading || !profile?.id || profile.isNewUser) return null;
 
-  const userEmail = (user?.email || profile?.email || '').toLowerCase().trim();
-  const isSuperAdmin = userEmail === '6710210317@psu.ac.th';
-  const isAdmin = isSuperAdmin || profile?.isAdmin === true || profile?.role === 'admin';
+  const isAdmin = isUserAdmin(user, profile);
 
   // Do not show the banner if already verified or if the user is an admin
   if (!required || isAdmin) return null;

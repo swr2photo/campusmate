@@ -804,6 +804,8 @@ export default function ChatImageEditorModal({
         { compress: 0.92, format: ImageManipulator.SaveFormat.JPEG }
       );
       setActiveUri(result.uri);
+      baseCropUriRef.current = result.uri;
+      baseDimensionsRef.current = { width: result.width, height: result.height };
       setDimensions({ width: result.width, height: result.height });
       bakedFilesMap.current = {};
       setHasEdits(true);
@@ -939,7 +941,11 @@ export default function ChatImageEditorModal({
   // Immediate Apply crop button
   const handleApplyCropNow = async () => {
     triggerHaptic('impact');
-    await commitCurrentCropBox();
+    const croppedUri = await commitCurrentCropBox();
+    if (croppedUri) {
+      setSelectedCropRatio('original');
+      setActiveTab('tools');
+    }
   };
 
   // 4. Instant Filter Selection
@@ -989,6 +995,14 @@ export default function ChatImageEditorModal({
     setProcessingLabel('กำลังเตรียมรูปภาพ...');
     try {
       let finalUri = activeUri;
+
+      // Auto-commit crop changes if user is currently on crop tab
+      if (activeTab === 'crop') {
+        const cropped = await commitCurrentCropBox();
+        if (cropped) {
+          finalUri = cropped;
+        }
+      }
 
       // If a color filter is active, get the baked JPEG file
       if (selectedFilter !== 'normal') {
@@ -1814,23 +1828,23 @@ const styles = StyleSheet.create({
   cropScaleBadge: {
     alignItems: 'center',
     alignSelf: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.82)',
-    borderColor: 'rgba(96, 165, 250, 0.45)',
-    borderRadius: 12,
+    backgroundColor: 'rgba(15, 23, 42, 0.90)',
+    borderColor: 'rgba(96, 165, 250, 0.50)',
+    borderRadius: 14,
     borderWidth: 1,
     flexDirection: 'row',
-    gap: 5,
+    gap: 6,
     marginTop: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.4,
     shadowRadius: 4,
   },
   cropScaleBadgeText: {
-    color: '#E2E8F0',
-    fontSize: 11,
+    color: '#F1F5F9',
+    fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.2,
   },
@@ -1999,34 +2013,38 @@ const styles = StyleSheet.create({
   cropPresetsContent: {
     gap: 10,
     paddingHorizontal: 16,
+    paddingVertical: 4,
   },
   cropPresetBtn: {
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderColor: 'rgba(255, 255, 255, 0.06)',
+    borderColor: 'rgba(255, 255, 255, 0.10)',
     borderRadius: 14,
     borderWidth: 1,
-    minWidth: 64,
+    minHeight: 54,
+    minWidth: 72,
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 8,
   },
   cropPresetBtnActive: {
     backgroundColor: 'rgba(37, 99, 235, 0.35)',
     borderColor: '#3B82F6',
   },
   cropPresetRatio: {
-    color: '#FFFFFF',
-    fontSize: 13,
+    color: '#F8FAFC',
+    fontSize: 13.5,
     fontWeight: '700',
   },
   cropPresetRatioActive: {
     color: '#60A5FA',
   },
   cropPresetLabel: {
-    color: '#94A3B8',
-    fontSize: 10,
-    fontWeight: '500',
-    marginTop: 2,
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    fontWeight: '600',
+    lineHeight: 15,
+    marginTop: 3,
   },
   cropPresetLabelActive: {
     color: '#93C5FD',

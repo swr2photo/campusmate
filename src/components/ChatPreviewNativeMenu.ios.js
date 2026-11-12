@@ -35,7 +35,7 @@ export default function ChatPreviewNativeMenu({
     buttonBorderShape(isIcon ? 'circle' : 'capsule'),
     controlSize(isIcon ? 'small' : 'regular'),
     menuIndicator('hidden'),
-    frame(isIcon ? { width: 36, height: 36 } : { maxWidth: Infinity, minHeight: 44 }),
+    ...(isIcon ? [frame({ width: 36, height: 36 })] : [frame({ minHeight: 44 }), frame({ maxWidth: Infinity })]),
     accessibilityLabel('เมนูจัดการแชต'),
     tint(accentColor),
   ], [accentColor, isIcon]);
@@ -55,7 +55,7 @@ export default function ChatPreviewNativeMenu({
             isIcon ? (
               <Image color={accentColor} size={20} systemName="ellipsis.circle.fill" />
             ) : (
-              <HStack spacing={8} alignment="center" modifiers={[padding({ horizontal: 14, vertical: 8 }), frame({ maxWidth: Infinity, minHeight: 40 })]}>
+              <HStack spacing={8} alignment="center" modifiers={[padding({ horizontal: 14, vertical: 8 }), frame({ minHeight: 40 }), frame({ maxWidth: Infinity })]}>
                 <Image color={accentColor} size={18} systemName="ellipsis.circle.fill" />
                 <Text modifiers={[foregroundStyle(accentColor), font({ size: 14, weight: 'semibold' })]}>
                   เมนูจัดการแชต

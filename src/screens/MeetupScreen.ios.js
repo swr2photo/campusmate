@@ -1,13 +1,14 @@
 import { Pressable } from '../components/NativePressable';
 import { useNativePalette } from '../theme';
 import RNText from '../components/AppText';
-import PlacePreviewCard from '../components/PlacePreviewCard';
 import PlaceDetailSheet from '../components/PlaceDetailSheet';
 import ActivityCategoryChips from '../components/activities/ActivityCategoryChips';
 import ActivitiesEmptyState from '../components/activities/ActivitiesEmptyState';
 import { filterActivitySpots } from '../utils/spotSearch.mjs';
 import ActivitySectionTitle from '../components/activities/ActivitySectionTitle';
 import NearbySpotsCarousel from '../components/activities/NearbySpotsCarousel';
+import PlaceListRow, { PLACE_ROW_GAP, rowPosition } from '../components/activities/PlaceListRow';
+import PlaceSearchSummary from '../components/activities/PlaceSearchSummary';
 import { SPOT_CATEGORIES, countByCategory } from '../components/activities/categories';
 import { StaggerIn } from '../components/activities/motion';
 import { Modal, Platform, useColorScheme, View, ScrollView as RNScrollView, useWindowDimensions } from 'react-native';
@@ -21,7 +22,6 @@ import { Stack, useRouter } from 'expo-router';
 import { useAppActions, useAppFeed, useAppProfile } from '../context/AppContext';
 import PartyFinderSection, { sortAndRefitMeetups } from '../components/PartyFinderSection';
 import PartyFinderEntry from '../components/PartyFinderEntry';
-import NativeTourTarget from '../components/NativeTourTarget.ios';
 import { TourTarget } from '../context/AppTourContext';
 import usePartyFeed from '../hooks/usePartyFeed';
 import AnalyticsManager from '../services/analyticsManager';
@@ -37,7 +37,7 @@ const FEATURED_COUNT = 5;
 const usePalette = useNativePalette;
 
 
-export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId = null }) {
+export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId = null, searchTrigger }) {
   const router = useRouter();
   const isTabPreview = useIsTabPreview();
   const tourScrollRef = useRef(null);
@@ -65,6 +65,15 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   const [query, setQuery] = useState('');
   const searchBarRef = useRef(null);
   const setSearchQuery = useCallback(value => { setQuery(value); searchBarRef.current?.setText(value); }, []);
+
+  useEffect(() => {
+    if (searchTrigger > 0) {
+      tourScrollRef.current?.scrollTo?.({ y: 0, animated: true });
+      setTimeout(() => {
+        searchBarRef.current?.focus?.();
+      }, 200);
+    }
+  }, [searchTrigger]);
   const [showPartySearch, setShowPartySearch] = useState(false);
   const filteredParties = useMemo(() => {
     if (!query.trim()) return parties;
@@ -153,8 +162,13 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
   // Distances exist only when the profile has a location; without them the
   // carousel must not claim to show what is nearest.
   const hasDistance = visibleSpots.some((spot) => Number.isFinite(spot.distanceKm));
-  const featuredSpots = selectedCategory !== 'popular' && !query.trim() && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
+  // While a query is typed the tab becomes a results list: no appointment,
+  // party or carousel blocks pushing the matches below the fold.
+  const searching = Boolean(query.trim());
+  const featuredSpots = selectedCategory !== 'popular' && !searching && visibleSpots.length >= FEATURED_MIN ? visibleSpots.slice(0, FEATURED_COUNT) : [];
   const listSpots = featuredSpots.length ? visibleSpots.slice(featuredSpots.length) : visibleSpots;
+  const placesLabel = campus?.name ? `สถานที่จริงใน${campus.name}` : 'สถานที่จริงในวิทยาเขต';
+  const categoryLabel = selectedCategory === 'all' ? '' : SPOT_CATEGORIES.find((item) => item.id === selectedCategory)?.label || '';
 
   const openMapForSpot = useCallback((spot) => {
     setMapTargetSpot(spot || selectedMeetup || visibleSpots[0]);
@@ -229,7 +243,7 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
               onCancelButtonPress={() => setSearchQuery('')}
               onChangeText={(event) => setQuery(event.nativeEvent.text)}
               placeholder="ค้นหาสถานที่หรือกิจกรรม"
-              placement="automatic"
+              placement="stacked"
               textColor={palette.text}
               tintColor={palette.accent}
             />
@@ -281,89 +295,111 @@ export default function MeetupScreen({ onToast, partyOnly = false, targetPartyId
         scrollEventThrottle={16}
       >
         {!partyOnly && (
-          <View style={{ gap: 18 }}>
-            <UpcomingAppointmentCard />
-            <StaggerIn index={0}>
-              <TourTarget id="meetup.party" scrollRef={tourScrollRef} scrollOffset={16}>
-                <PartyFinderEntry onCreateParty={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
-              </TourTarget>
-            </StaggerIn>
-
-            {selectedMeetup && (
-              <StaggerIn index={1}>
-                <SelectedMeetup
-                  meetup={{ ...selectedMeetup, ...campusSpots.find((spot) => spot.id === selectedMeetup.id) }}
-                  onClear={handleClear}
-                  onPress={setDetailSpot}
+          <View style={{ gap: searching ? 12 : 20 }}>
+            {searching ? (
+              <>
+                <PlaceSearchSummary categoryLabel={categoryLabel} count={visibleSpots.length} query={query} />
+                <ActivityCategoryChips
+                  bleed={contentPadding}
+                  categories={SPOT_CATEGORIES}
+                  counts={categoryCounts}
+                  onSelect={setSelectedCategory}
+                  selected={selectedCategory}
                 />
-              </StaggerIn>
+              </>
+            ) : (
+              <>
+                <UpcomingAppointmentCard />
+                <StaggerIn index={0}>
+                  <TourTarget id="meetup.party" scrollRef={tourScrollRef} scrollOffset={16}>
+                    <PartyFinderEntry onCreateParty={() => openScheduleFor(visibleSpots[0] || campusSpots[0])} />
+                  </TourTarget>
+                </StaggerIn>
+
+                {selectedMeetup && (
+                  <StaggerIn index={1}>
+                    <SelectedMeetup
+                      meetup={{ ...selectedMeetup, ...campusSpots.find((spot) => spot.id === selectedMeetup.id) }}
+                      onClear={handleClear}
+                      onPress={setDetailSpot}
+                    />
+                  </StaggerIn>
+                )}
+
+                <View style={{ gap: 12 }}>
+                  <TourTarget id="meetup.spots">
+                    <ActivitySectionTitle
+                      subtitle={
+                        selectedCategory === 'popular'
+                          ? 'ยอดนัดหมายและตี้จริงใน 30 วัน ไม่รวมรายการที่ยกเลิก'
+                          : hasDistance ? `${placesLabel} เรียงจากใกล้ไปไกล` : placesLabel
+                      }
+                      title="สถานที่"
+                      trailing={`${visibleSpots.length} แห่ง`}
+                    />
+                  </TourTarget>
+                  <ActivityCategoryChips
+                    bleed={contentPadding}
+                    categories={SPOT_CATEGORIES}
+                    counts={categoryCounts}
+                    onSelect={setSelectedCategory}
+                    selected={selectedCategory}
+                  />
+                </View>
+
+                {featuredSpots.length ? (
+                  <View style={{ gap: 12 }}>
+                    <ActivitySectionTitle
+                      title={hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ'}
+                      trailing={`${featuredSpots.length} แห่ง`}
+                    />
+                    <NearbySpotsCarousel
+                      bleed={contentPadding}
+                      key={selectedCategory}
+                      onPress={setDetailSpot}
+                      selectedId={selectedMeetup?.id}
+                      spots={featuredSpots}
+                      width={layoutWidth}
+                    />
+                  </View>
+                ) : null}
+              </>
             )}
 
-            <View style={{ gap: 12 }}>
-              <TourTarget id="meetup.spots">
-                <ActivitySectionTitle
-                  icon={selectedCategory === 'popular' ? 'flame.fill' : 'mappin.and.ellipse'}
-                  iconColor={selectedCategory === 'popular' ? palette.coral : palette.coral}
-                  subtitle={
-                    selectedCategory === 'popular'
-                      ? 'ยอดนัดหมายและตี้จริงใน 30 วัน ไม่รวมรายการที่ยกเลิก'
-                      : hasDistance ? 'สถานที่จริงใน ม.อ. เรียงจากใกล้ไปไกล' : 'สถานที่จริงใน ม.อ.'
-                  }
-                  title="เลือกกิจกรรมที่สนใจ"
-                />
-              </TourTarget>
-              <ActivityCategoryChips
-                bleed={contentPadding}
-                categories={SPOT_CATEGORIES}
-                counts={categoryCounts}
-                onSelect={setSelectedCategory}
-                selected={selectedCategory}
-              />
-            </View>
-
-            {featuredSpots.length ? (
-              <View style={{ gap: 12 }}>
-                <ActivitySectionTitle
-                  icon={selectedCategory === 'popular' ? 'flame.fill' : (hasDistance ? 'location.fill' : 'sparkles')}
-                  iconColor={palette.coral}
-                  title={selectedCategory === 'popular' ? 'ยอดนิยมใน 30 วัน' : (hasDistance ? 'ใกล้คุณที่สุด' : 'สถานที่แนะนำ')}
-                  trailing={`${featuredSpots.length} แห่ง${selectedCategory === 'popular' ? ' · นัดหมายและตี้จริง' : ''}`}
-                />
-                <NearbySpotsCarousel
-                  bleed={contentPadding}
-                  key={selectedCategory}
-                  onPress={setDetailSpot}
-                  selectedId={selectedMeetup?.id}
-                  spots={featuredSpots}
-                  width={layoutWidth}
-                />
-              </View>
-            ) : null}
-
             {listSpots.length ? (
-              <View style={{ gap: 12 }}>
-                <ActivitySectionTitle
-                  title={
-                    selectedCategory === 'popular'
-                      ? 'ยอดนิยมใน 30 วัน'
-                      : (featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ')
-                  }
-                  trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · เรียงตามยอดนัดหมายและตี้' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
-                />
+              <View style={{ gap: 10 }}>
+                {searching ? null : (
+                  <ActivitySectionTitle
+                    title={
+                      selectedCategory === 'popular'
+                        ? 'ยอดนิยมใน 30 วัน'
+                        : (featuredSpots.length ? 'สถานที่อื่น ๆ' : 'จุดนัดพบแนะนำ')
+                    }
+                    trailing={`${listSpots.length} แห่ง${selectedCategory === 'popular' ? ' · ตามยอดนัด' : (hasDistance ? ' · ใกล้สุดก่อน' : '')}`}
+                  />
+                )}
+                {/* One inset grouped section on phones; separate rounded rows in two columns on iPad. */}
                 <View style={[
-                  { gap: 12 },
+                  { gap: isTablet ? 12 : PLACE_ROW_GAP },
                   isTablet && { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
                 ]}>
-                  {listSpots.map((spot, index) => (
-                    <StaggerIn index={index} key={`${selectedCategory}:${spot.id}`} style={isTablet ? { width: '48.8%' } : { width: '100%' }}>
-                      <PlacePreviewCard
-                        spot={spot}
-                        showUsage={selectedCategory === 'popular'}
-                        selected={selectedMeetup?.id === spot.id}
+                  {listSpots.map((spot, index) => {
+                    const row = (
+                      <PlaceListRow
                         onPress={setDetailSpot}
+                        position={isTablet ? 'single' : rowPosition(index, listSpots.length)}
+                        query={query}
+                        selected={selectedMeetup?.id === spot.id}
+                        showUsage={selectedCategory === 'popular'}
+                        spot={spot}
                       />
-                    </StaggerIn>
-                  ))}
+                    );
+                    const width = isTablet ? { width: '48.8%' } : { width: '100%' };
+                    // Results follow each keystroke, so they appear at once instead of fading in.
+                    return searching
+                      ? <View key={spot.id} style={width}>{row}</View>
+                      : <StaggerIn index={index} key={`${selectedCategory}:${spot.id}`} style={width}>{row}</StaggerIn>;
+                  })}
                 </View>
               </View>
             ) : null}
@@ -464,6 +500,6 @@ function SelectedMeetup({ meetup, onClear, onPress }) {
         </View>
       </Pressable>
     </View>
-    <PlacePreviewCard spot={meetup} selected onPress={onPress} />
+    <PlaceListRow spot={meetup} selected onPress={onPress} />
   </View>;
 }

@@ -11,6 +11,7 @@ import PlacePhoto from './PlacePhoto';
 import { PIN_KINDS } from './map/AnimatedPin';
 import { CAMPUS_CENTER, externalMapUrl, getSpotCoordinates } from '../utils/mapCoordinates';
 import { useTheme } from '../theme';
+import { SkeletonBox } from './LikesSkeleton';
 
 // Android campus map (Material 3). Google Maps draws the tiles; when it
 // cannot (no API key in this build, a key not authorised for this signature,
@@ -182,7 +183,7 @@ export default function CampusMapView({ spots = [], selectedSpot, onSelectSpot, 
     </View> : null}
 
     {configured && status === 'loading' && !mapReady ? <View pointerEvents="none" style={[styles.loading, { backgroundColor: colors.card }]}>
-      <ActivityIndicator color={colors.primary} size="small" /><Text style={[styles.loadingText, { color: colors.ink }]}>กำลังโหลดแผนที่</Text>
+      <SkeletonBox width="100%" height="100%" borderRadius={0} />
     </View> : null}
 
     {notice ? <View accessibilityLiveRegion="polite" style={[styles.notice, { backgroundColor: colors.ink }]}>

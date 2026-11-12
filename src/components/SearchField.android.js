@@ -1,40 +1,51 @@
 import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
-import Text from './AppText';
 import FeatureIcon from './FeatureIcon';
 import { useTheme } from '../theme';
 
+/**
+ * Material 3 search bar: a 56dp pill on a tonal surface. While focused the
+ * leading search icon turns into a Back arrow that closes the search
+ * (clears it and hides the keyboard), as in Material's search view; the
+ * trailing button clears the text. A 2dp outline marks keyboard focus.
+ */
 const SearchField = forwardRef(function SearchField({ value = '', onChangeText,
   placeholder = 'ค้นหาสถานที่หรือกิจกรรม', onClear, onCancel, autoFocus = false, style, autoCapitalize = 'none', showCancelButton = true }, ref) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const input = useRef(null);
   const [focused, setFocused] = useState(Boolean(autoFocus));
   const clear = () => { onChangeText?.(''); onClear?.(); };
+  const cancel = () => { input.current?.blur(); Keyboard.dismiss(); setFocused(false); clear(); onCancel?.(); };
   useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), blur: () => input.current?.blur(), clear }));
+  const ripple = { color: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.1)', borderless: true, radius: 22 };
+  const closable = showCancelButton && focused;
   return (
-    <View style={[styles.row, style]}>
-      <View style={[styles.field, { backgroundColor: colors.surfaceRaised, borderColor: focused ? colors.primary : colors.line }]}>
-        <FeatureIcon name="magnifyingglass" size={20} color={colors.inkMuted} />
-        <TextInput ref={input} value={value} onChangeText={onChangeText} placeholder={placeholder} autoFocus={autoFocus}
-          accessibilityLabel={placeholder} placeholderTextColor={colors.inkMuted} autoCapitalize={autoCapitalize}
-          autoCorrect={false} returnKeyType="search" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-          style={[styles.input, { color: colors.ink }]} />
-        {value.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel="ล้างคำค้นหา" onPress={clear} style={styles.action}>
-          <FeatureIcon name="xmark.circle.fill" size={20} color={colors.inkMuted} />
-        </Pressable> : null}
-      </View>
-      {showCancelButton && focused ? <Pressable accessibilityRole="button" accessibilityLabel="ยกเลิกการค้นหา"
-        onPress={() => { input.current?.blur(); Keyboard.dismiss(); setFocused(false); clear(); onCancel?.(); }} style={styles.cancel}>
-        <Text style={{ color: colors.ink, fontWeight: '600' }}>ยกเลิก</Text>
-      </Pressable> : null}
+    <View style={[styles.field, { backgroundColor: colors.surfaceContainerHigh, borderColor: focused ? colors.primary : 'transparent' }, style]}>
+      {closable ? (
+        <Pressable accessibilityLabel="ยกเลิกการค้นหา" accessibilityRole="button" android_ripple={ripple} onPress={cancel} style={styles.action}>
+          <FeatureIcon color={colors.ink} name="arrow.left" size={22} />
+        </Pressable>
+      ) : (
+        <View importantForAccessibility="no" style={styles.action}>
+          <FeatureIcon color={colors.inkMuted} name="magnifyingglass" size={22} />
+        </View>
+      )}
+      <TextInput ref={input} value={value} onChangeText={onChangeText} placeholder={placeholder} autoFocus={autoFocus}
+        accessibilityLabel={placeholder} placeholderTextColor={colors.inkMuted} autoCapitalize={autoCapitalize}
+        autoCorrect={false} cursorColor={colors.primary} returnKeyType="search" selectionColor={`${colors.primary}59`}
+        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onSubmitEditing={() => Keyboard.dismiss()}
+        style={[styles.input, { color: colors.ink }]} />
+      {value.length > 0 ? (
+        <Pressable accessibilityLabel="ล้างคำค้นหา" accessibilityRole="button" android_ripple={ripple} onPress={clear} style={styles.action}>
+          <FeatureIcon color={colors.inkMuted} name="xmark.circle.fill" size={20} />
+        </Pressable>
+      ) : null}
     </View>
   );
 });
 export default SearchField;
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', width: '100%', gap: 8 },
-  field: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingLeft: 16, paddingRight: 4, borderRadius: 24, borderWidth: 1, gap: 8 },
-  input: { flex: 1, minWidth: 0, fontSize: 16, minHeight: 48, paddingVertical: 8 },
-  action: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-  cancel: { minHeight: 48, paddingHorizontal: 8, justifyContent: 'center' },
+  field: { alignItems: 'center', borderRadius: 28, borderWidth: 2, flexDirection: 'row', minHeight: 56, paddingHorizontal: 2, width: '100%' },
+  input: { flex: 1, fontSize: 16, minHeight: 48, minWidth: 0, paddingHorizontal: 4, paddingVertical: 8 },
+  action: { alignItems: 'center', height: 48, justifyContent: 'center', width: 48 },
 });

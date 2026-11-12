@@ -5,7 +5,11 @@ use campusmate_backend::identity_provider::{
 
 async fn check() -> anyhow::Result<()> {
     let required =
-        |name| std::env::var(name).map_err(|_| anyhow::anyhow!("missing diagnostic configuration"));
+        |name| {
+        std::env::var(name)
+            .map(|value| value.trim().to_owned())
+            .map_err(|_| anyhow::anyhow!("missing diagnostic configuration"))
+    };
     let region = required("AWS_REGION")?;
     anyhow::ensure!(
         region == "ap-southeast-7",

@@ -444,7 +444,16 @@ impl FaceProvider for AwsFaceProvider {
                 .policy(STREAM_SESSION_POLICY)
                 .send()
                 .await
-                .map_err(|_| ProviderError::Transient)?;
+                .map_err(|error| {
+                    tracing::warn!(
+                        code = error
+                            .as_service_error()
+                            .and_then(|service| service.meta().code())
+                            .unwrap_or("unknown"),
+                        "streaming credentials assume-role failed"
+                    );
+                    ProviderError::Transient
+                })?;
             let credentials = output.credentials().ok_or(ProviderError::Transient)?;
             let expiration = DateTime::<Utc>::from_timestamp(credentials.expiration().secs(), 0)
                 .ok_or(ProviderError::Transient)?;
@@ -522,7 +531,10 @@ impl R2ReferenceStore {
             .await
             .map_err(|error| match error.as_service_error() {
                 Some(service) if service.is_no_such_key() => ProviderError::NotFound,
-                Some(_) => ProviderError::Rejected,
+                Some(service) => {
+                    tracing::warn!(code = service.meta().code().unwrap_or("unknown"), key_prefix = key.split('/').next().unwrap_or_default(), "profile photo read rejected by object store");
+                    ProviderError::Rejected
+                }
                 None => ProviderError::Transient,
             })?;
         if output
@@ -567,7 +579,16 @@ impl ReferenceStore for R2ReferenceStore {
                 .send()
                 .await
                 .map(|_| ())
-                .map_err(|_| ProviderError::Transient)
+                .map_err(|error| {
+                    tracing::warn!(
+                        code = error
+                            .as_service_error()
+                            .and_then(|service| service.meta().code())
+                            .unwrap_or("unknown"),
+                        "private snapshot write failed"
+                    );
+                    ProviderError::Transient
+                })
         })
     }
 

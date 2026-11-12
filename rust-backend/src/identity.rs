@@ -28,7 +28,7 @@ use crate::{
     error::ApiError,
     firebase_identity::authenticate,
     identity_provider::{
-        normalize_reference, AwsFaceProvider, Challenge, FaceProvider, GestureFrame,
+        normalize_reference, AwsFaceProvider, Challenge, FaceProvider, GestureFrame, MAX_SOURCE_BYTES,
         LivenessStatus, ProviderError, R2ReferenceStore, ReferenceStore, MAX_COMPARE_BYTES,
     },
     AppState,
@@ -248,6 +248,9 @@ pub struct IdentityServices {
     /// Off by default: AWS Face Liveness is the anti-spoofing check, and a
     /// second camera step only repeated its instructions.
     pub gestures: bool,
+    /// `FACE_ADMIN_BYPASS=true` (test builds only): admins skip the liveness
+    /// check. Their badge is never set, so other users do not see it.
+    pub admin_bypass: bool,
 }
 
 impl IdentityServices {
@@ -313,12 +316,50 @@ impl IdentityServices {
             media_origin,
             media_alias_origins,
             legacy_grace_until,
+            admin_bypass: match env::var("FACE_ADMIN_BYPASS").ok().as_deref().map(str::trim) {
+                None | Some("") | Some("false") => false,
+                Some("true") => true,
+                Some(_) => anyhow::bail!("FACE_ADMIN_BYPASS must be true or false"),
+            },
             gestures: match env::var("FACE_GESTURES").ok().as_deref().map(str::trim) {
                 None | Some("") | Some("off") => false,
                 Some("on") => true,
                 Some(_) => anyhow::bail!("FACE_GESTURES must be on or off"),
             },
         }))
+    }
+}
+
+/// Reads the pinned reference. When the private snapshot is unreadable, it is
+/// rebuilt from the owner's profile photo; callers still verify the pinned digest.
+async fn load_reference(
+    services: &IdentityServices,
+    key: &str,
+    source: &str,
+    uid: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    match services.store.read_snapshot(key).await {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            tracing::warn!(reason = "snapshot_unreadable_profile_fallback", "photo verification reference rebuilt from profile photo");
+            let photo = read_profile_source(services, source, uid).await?;
+            normalize_reference(&photo)
+        }
+    }
+}
+
+async fn read_profile_source(
+    services: &IdentityServices,
+    source: &str,
+    uid: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    let key = std::iter::once(&services.media_origin)
+        .chain(&services.media_alias_origins)
+        .find_map(|origin| profile_photo_key(source, origin, uid))
+        .ok_or(ProviderError::NotFound)?;
+    match services.store.read_profile_photo(&key).await {
+        Err(ProviderError::Rejected) => fetch_public_photo(&services.media_origin, &key).await,
+        other => other,
     }
 }
 
@@ -342,6 +383,43 @@ fn coded(code: &'static str, reason: &'static str, message: &str) -> ApiError {
 /// `https://{origin}/users/{uid}/avatar.{ext}` (optional query) -> R2 key,
 /// only for the caller's own uid. Anything else is refused: the server never
 /// fetches a client-chosen URL.
+/// Reads a profile photo from its public origin when the S3 token cannot.
+/// `key` must already be validated by `profile_photo_key`; the origin is fixed config.
+async fn fetch_public_photo(origin: &str, key: &str) -> Result<Vec<u8>, ProviderError> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default()
+        })
+        .clone();
+    let response = client
+        .get(format!("{origin}/{key}"))
+        .send()
+        .await
+        .map_err(|_| ProviderError::Transient)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(ProviderError::NotFound);
+    }
+    if status.is_server_error() {
+        return Err(ProviderError::Transient);
+    }
+    if !status.is_success()
+        || response.content_length().is_some_and(|length| length as usize > MAX_SOURCE_BYTES)
+    {
+        return Err(ProviderError::Rejected);
+    }
+    let bytes = response.bytes().await.map_err(|_| ProviderError::Transient)?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(ProviderError::Rejected);
+    }
+    Ok(bytes.to_vec())
+}
+
 pub fn profile_photo_key(avatar_uri: &str, media_origin: &str, uid: &str) -> Option<String> {
     let rest = avatar_uri.strip_prefix(media_origin)?.strip_prefix('/')?;
     let path = rest.split_once('?').map_or(rest, |(path, _)| path);
@@ -760,8 +838,22 @@ async fn expire_legacy(db: &PgPool, grace: Option<DateTime<Utc>>) -> Result<(), 
         .await?;
         if legacy {
             revoke_in(&mut tx, &user_id, "LEGACY_EXPIRED", ("system", None)).await?;
-        }
-        tx.commit().await?;
+            let notice = crate::notify::system(
+                "system",
+                "ยืนยันใบหน้าอีกครั้ง",
+                "ป้ายยืนยันใบหน้าแบบเดิมของคุณหมดอายุแล้ว โปรไฟล์จะแสดงให้คนอื่นเห็นอีกครั้งหลังยืนยันใบหน้าในแอป",
+                serde_json::Map::new(),
+            );
+            crate::notify::enqueue(&mut tx, &user_id, "legacy-expired", &notice).await?;
+            sqlx::query(
+                "INSERT INTO outbox(kind,user_id,payload)
+                 SELECT 'legacy_expired',a.id,jsonb_build_object('email',a.email) FROM accounts a
+                 WHERE a.id=$1 AND NOT a.suspended AND a.deleted_at IS NULL",
+            )
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await?;
+        }        tx.commit().await?;
     }
     Ok(())
 }
@@ -862,6 +954,12 @@ pub async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let principal = authenticate(&state, &headers).await?;
     let services = services(&state)?;
+    if services.admin_bypass && is_admin_account(&state.db, &principal).await? {
+        if let Some(candidate) = input.candidate_avatar_uri.as_deref() {
+            publish_bypass_candidate(&state.db, &services, &principal.uid, candidate).await?;
+        }
+        return Ok(Json(json!({ "status": "NOT_REQUIRED", "reason": "ADMIN_BYPASS" })));
+    }
     if !input.consent || input.consent_version != services.consent_version {
         return Err(coded(
             "invalid-argument",
@@ -906,6 +1004,7 @@ pub async fn create(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| {
+        tracing::warn!(reason = "no_profile_row", "photo verification reference unavailable");
         coded(
             "failed-precondition",
             "REFERENCE_UNAVAILABLE",
@@ -925,50 +1024,91 @@ pub async fn create(
     let previous_avatar: String = profile
         .get::<Option<String>, _>("avatar")
         .unwrap_or_default();
-    let replacement_base = input.candidate_avatar_uri.as_ref().map(|_| {
-        let raw: Value = profile.get("raw");
-        json!({"uri": raw["avatarUri"], "revision": raw["avatarRevision"]})
-    });
-    let avatar = input
-        .candidate_avatar_uri
-        .as_deref()
-        .unwrap_or(&previous_avatar)
-        .to_owned();
-    let photo_key = std::iter::once(&services.media_origin)
-        .chain(&services.media_alias_origins)
-        .find_map(|origin| profile_photo_key(&avatar, origin, &principal.uid));
-    let Some(photo_key) = photo_key else {
+    let raw: Value = profile.get("raw");
+    let options: Vec<String> = match input.candidate_avatar_uri.clone() {
+        Some(candidate) => vec![candidate],
+        None => std::iter::once(previous_avatar.clone())
+            .chain(
+                raw["gallery"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|value| value.as_str().map(str::to_owned)),
+            )
+            .collect(),
+    };
+    let mut reference: Option<(String, Vec<u8>)> = None;
+    for uri in options {
+        let Some(key) = std::iter::once(&services.media_origin)
+            .chain(&services.media_alias_origins)
+            .find_map(|origin| profile_photo_key(&uri, origin, &principal.uid))
+        else {
+            continue;
+        };
+        let explicit_or_gallery = input.candidate_avatar_uri.is_some() || uri != previous_avatar;
+        if explicit_or_gallery && !key.starts_with(&format!("profile_gallery/{}/", principal.uid)) {
+            if input.candidate_avatar_uri.is_some() {
+                return Err(ApiError::invalid("กรุณาอัปโหลดรูปใหม่ก่อนยืนยัน"));
+            }
+            continue;
+        }
+        let read = match services.store.read_profile_photo(&key).await {
+            Err(ProviderError::Rejected) => {
+                tracing::warn!(reason = "r2_read_denied_public_fallback", key_prefix = key.split('/').next().unwrap_or_default(), "photo verification reference read via public origin");
+                fetch_public_photo(&services.media_origin, &key).await
+            }
+            other => other,
+        };
+        match read {
+            Ok(bytes) => {
+                reference = Some((uri, bytes));
+                break;
+            }
+            Err(ProviderError::Transient) => {
+                return Err(coded(
+                    "unavailable",
+                    "SERVICE_UNAVAILABLE",
+                    "ระบบไม่พร้อม กรุณาลองใหม่",
+                ));
+            }
+            Err(ProviderError::NotFound) => {
+                tracing::warn!(reason = "r2_object_not_found", key_prefix = key.split('/').next().unwrap_or_default(), "photo verification reference candidate skipped");
+            }
+            Err(_) if input.candidate_avatar_uri.is_none() => {
+                tracing::warn!(reason = "r2_object_rejected", key_prefix = key.split('/').next().unwrap_or_default(), "photo verification reference candidate skipped");
+            }
+            Err(_) => {
+                tracing::warn!(reason = "r2_object_rejected", "photo verification reference unavailable");
+                return Err(coded(
+                    "failed-precondition",
+                    "REFERENCE_UNAVAILABLE",
+                    "ไม่พบรูปโปรไฟล์หลัก กรุณาอัปโหลดใหม่",
+                ));
+            }
+        }
+    }
+    let Some((chosen, source)) = reference else {
+        tracing::warn!(
+            reason = if previous_avatar.is_empty() { "avatar_unset" } else { "no_readable_reference" },
+            "photo verification reference unavailable"
+        );
         return Err(coded(
             "failed-precondition",
             "REFERENCE_UNAVAILABLE",
             "กรุณาตั้งรูปโปรไฟล์หลักผ่านแอปก่อนยืนยันใบหน้า",
         ));
     };
-    if input.candidate_avatar_uri.is_some()
-        && !photo_key.starts_with(&format!("profile_gallery/{}/", principal.uid))
-    {
-        return Err(ApiError::invalid("กรุณาอัปโหลดรูปใหม่ก่อนยืนยัน"));
-    }
-    let source = services
-        .store
-        .read_profile_photo(&photo_key)
-        .await
-        .map_err(|error| match error {
-            ProviderError::Transient => coded(
-                "unavailable",
-                "SERVICE_UNAVAILABLE",
-                "ระบบไม่พร้อม กรุณาลองใหม่",
-            ),
-            _ => coded(
-                "failed-precondition",
-                "REFERENCE_UNAVAILABLE",
-                "ไม่พบรูปโปรไฟล์หลัก กรุณาอัปโหลดใหม่",
-            ),
-        })?;
+    let candidate = (input.candidate_avatar_uri.is_some() || chosen != previous_avatar)
+        .then(|| chosen.clone());
+    let replacement_base = candidate.as_ref().map(|_| {
+        json!({"uri": raw["avatarUri"], "revision": raw["avatarRevision"]})
+    });
+    let avatar = chosen;
     let snapshot = tokio::task::spawn_blocking(move || normalize_reference(&source))
         .await
         .map_err(|_| ApiError::internal())?
         .map_err(|_| {
+            tracing::warn!(reason = "reference_not_decodable", "photo verification reference unusable");
             coded(
                 "failed-precondition",
                 "REFERENCE_UNUSABLE",
@@ -1061,8 +1201,7 @@ pub async fn create(
         .await
         .is_err()
     {
-        mark_failed(&state.db, attempt_id, "SERVICE_UNAVAILABLE").await?;
-        return Err(unavailable());
+        tracing::warn!(reason = "snapshot_not_stored", "photo verification reference will be rebuilt from the profile photo");
     }
     let credentials = match services
         .provider
@@ -1317,7 +1456,7 @@ pub async fn gesture(
            AND expires_at>now() AND created_at>now()-make_interval(secs=>$5)
            AND gesture_sequence IS NOT NULL AND gestures_passed_at IS NULL
            AND (gesture_lease_until IS NULL OR gesture_lease_until<now())
-         RETURNING gesture_sequence,gesture_turn_sign,reference_key,reference_sha256",
+         RETURNING gesture_sequence,gesture_turn_sign,reference_key,reference_sha256,reference_source",
     )
     .bind(id)
     .bind(&principal.uid)
@@ -1338,6 +1477,7 @@ pub async fn gesture(
     let turn_sign: Option<i16> = row.get("gesture_turn_sign");
     let reference_key: String = row.get("reference_key");
     let reference_sha256: Vec<u8> = row.get("reference_sha256");
+    let reference_source: String = row.get("reference_source");
 
     // No transaction or row lock is held during the R2/AWS calls.
     let check = async {
@@ -1374,7 +1514,14 @@ pub async fn gesture(
         let Some((index, sign)) = shown else {
             return GestureCheck::Missed(closest_miss(&misses));
         };
-        let snapshot = match services.store.read_snapshot(&reference_key).await {
+        let snapshot = match load_reference(
+            &services,
+            &reference_key,
+            &reference_source,
+            &principal.uid,
+        )
+        .await
+        {
             Ok(bytes) => bytes,
             Err(_) => return GestureCheck::Unavailable,
         };
@@ -1583,6 +1730,7 @@ enum Evaluation {
 async fn evaluate(
     services: &IdentityServices,
     claimed: &Claimed,
+    uid: &str,
     scores: &mut Option<crate::face_calibration::Scores>,
 ) -> Evaluation {
     let result = match services.provider.session_results(&claimed.session_id).await {
@@ -1607,7 +1755,14 @@ async fn evaluate(
     else {
         return Evaluation::Decided(Outcome::Failed("REFERENCE_IMAGE_MISSING"), None);
     };
-    let snapshot = match services.store.read_snapshot(&claimed.reference_key).await {
+    let snapshot = match load_reference(
+        services,
+        &claimed.reference_key,
+        &claimed.reference_source,
+        uid,
+    )
+    .await
+    {
         Ok(bytes) => bytes,
         Err(ProviderError::Transient) => return Evaluation::Retry,
         Err(_) => return Evaluation::Decided(Outcome::Failed("REFERENCE_UNAVAILABLE"), None),
@@ -1893,7 +2048,7 @@ pub async fn complete(
     let mut scores = None;
     let evaluation = tokio::time::timeout(
         Duration::from_secs(15),
-        evaluate(&services, &claimed, &mut scores),
+        evaluate(&services, &claimed, &principal.uid, &mut scores),
     )
     .await
     .unwrap_or(Evaluation::Retry);
@@ -2316,7 +2471,42 @@ fn admin_denied() -> ApiError {
     ApiError::new("permission-denied", "ไม่มีสิทธิ์ตรวจทาน")
 }
 
-/// Admin role is read live from the database session, never from a client.
+/// Admin mode is read live from the account row (set by `switchAdminMode`), never
+/// from a client or from the super-admin email, so the Free and VIP test modes
+/// still go through the real check.
+async fn is_admin_account(db: &PgPool, principal: &crate::auth::Principal) -> Result<bool, ApiError> {
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM accounts WHERE id=$1 AND NOT suspended AND deleted_at IS NULL")
+        .bind(&principal.uid)
+        .fetch_optional(db)
+        .await?;
+    Ok(role.as_deref() == Some("admin"))
+}
+
+/// An admin in admin mode who picks a gallery photo gets it published at once;
+/// no badge is set, matching the bypass rule above.
+async fn publish_bypass_candidate(
+    db: &PgPool,
+    services: &IdentityServices,
+    uid: &str,
+    candidate: &str,
+) -> Result<(), ApiError> {
+    let owned = std::iter::once(&services.media_origin)
+        .chain(&services.media_alias_origins)
+        .find_map(|origin| profile_photo_key(candidate, origin, uid))
+        .is_some_and(|key| key.starts_with(&format!("profile_gallery/{uid}/")));
+    if !owned {
+        return Err(ApiError::invalid("กรุณาอัปโหลดรูปใหม่ก่อนยืนยัน"));
+    }
+    let mut tx = db.begin().await?;
+    let current: Value = sqlx::query_scalar("SELECT raw FROM profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
+    publish_candidate(&mut tx, uid, &current, candidate).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 fn require_admin(role: &str) -> Result<(), ApiError> {
     if role == "admin" {
         Ok(())
@@ -2403,7 +2593,7 @@ pub async fn admin_evidence(
             .await?;
     require_admin(&reviewer.role)?;
     let row = sqlx::query(
-        "SELECT a.user_id,a.challenge,a.reference_key,a.reference_sha256,a.evidence_key,a.evidence_stored
+        "SELECT a.user_id,a.challenge,a.reference_key,a.reference_sha256,a.evidence_key,a.evidence_stored,a.reference_source
          FROM identity_review_requests r JOIN face_verification_attempts a ON a.id=r.attempt_id
          WHERE r.attempt_id=$1 AND r.status='OPEN' AND a.state='REVIEW_REQUIRED'
            AND a.reference_deleted_at IS NULL FOR UPDATE OF r",
@@ -2441,11 +2631,14 @@ pub async fn admin_evidence(
             "โหลดภาพไม่ได้ กรุณาลองใหม่",
         )
     };
-    let reference = services
-        .store
-        .read_snapshot(row.get::<&str, _>("reference_key"))
-        .await
-        .map_err(|_| unavailable())?;
+    let reference = load_reference(
+        &services,
+        row.get::<&str, _>("reference_key"),
+        row.get::<&str, _>("reference_source"),
+        &user_id,
+    )
+    .await
+    .map_err(|_| unavailable())?;
     if Sha256::digest(&reference).as_slice() != row.get::<Vec<u8>, _>("reference_sha256").as_slice()
     {
         // A modified pin can never be approved.

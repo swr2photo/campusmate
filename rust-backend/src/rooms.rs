@@ -65,6 +65,9 @@ pub fn message_meta(raw: Option<&Value>) -> Result<Value, ApiError> {
             "callStatus" => value.as_str().is_some_and(|s| s.len() <= 40),
             "callTime" => value.as_str().is_some_and(|s| s.len() <= 40) || value.as_f64().is_some(),
             "isSystem" | "forwarded" | "isEdited" => value == &Value::Bool(true),
+            "replyTo" => value
+                .as_str()
+                .is_some_and(|id| chat::identifier(id, 128)),
             "editedAt" => value.as_f64().is_some_and(|n| n > 0.0),
             "forwardedFrom" => value.as_object().is_some_and(|from| {
                 from.len() == 2
@@ -1244,11 +1247,15 @@ mod tests {
     fn metadata_allowlist_rejects_text_and_unknown_fields() {
         assert!(message_meta(Some(&json!({"videoMode":"once","videoDuration":1000}))).is_ok());
         assert!(message_meta(Some(&json!({"isSystem":true,"forwarded":true,"forwardedFrom":{"conversationId":"c-1","messageId":"m-1"}}))).is_ok());
+        assert!(message_meta(Some(&json!({"replyTo":"m-1"}))).is_ok());
         for bad in [
             json!({"text":"hello"}),
             json!({"preview":"hello"}),
             json!({"videoDuration":120000}),
             json!({"isSystem":false}),
+            json!({"replyTo":"reply text with spaces"}),
+            json!({"replyTo":"x".repeat(129)}),
+            json!({"replyTo":{"text":"hello"}}),
             json!({"forwardedFrom":{"conversationId":"c 1","messageId":"m"}}),
             json!("string"),
         ] {

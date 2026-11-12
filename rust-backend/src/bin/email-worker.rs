@@ -36,6 +36,7 @@ enum ActionKind {
     ChangeEmail,
     DeleteAccountOtp,
     MfaRecoveryOtp,
+    LegacyExpired,
 }
 
 impl ActionKind {
@@ -46,6 +47,7 @@ impl ActionKind {
             "change_email" => Some(Self::ChangeEmail),
             "delete_account_otp" => Some(Self::DeleteAccountOtp),
             "mfa_recovery_otp" => Some(Self::MfaRecoveryOtp),
+            "legacy_expired" => Some(Self::LegacyExpired),
             _ => None,
         }
     }
@@ -57,6 +59,7 @@ impl ActionKind {
             | Self::DeleteAccountOtp
             | Self::MfaRecoveryOtp => "/auth/verify-email",
             Self::ResetPassword => "/auth/reset-password",
+            Self::LegacyExpired => "/",
         }
     }
 
@@ -67,12 +70,18 @@ impl ActionKind {
             Self::ChangeEmail => "ยืนยันอีเมลมหาวิทยาลัยสำหรับบัญชี CampusMate",
             Self::DeleteAccountOtp => "รหัสยืนยันการลบบัญชี CampusMate",
             Self::MfaRecoveryOtp => "รหัสกู้คืนการยืนยันสองชั้น CampusMate",
+            Self::LegacyExpired => "ยืนยันใบหน้าอีกครั้งเพื่อแสดงโปรไฟล์ CampusMate",
         }
     }
 
     /// Mails a six-digit code instead of a link.
     fn is_code(self) -> bool {
         matches!(self, Self::DeleteAccountOtp | Self::MfaRecoveryOtp)
+    }
+
+    /// Notices carry neither a secret nor a link, so they need no token.
+    fn is_notice(self) -> bool {
+        self == Self::LegacyExpired
     }
 }
 
@@ -259,6 +268,14 @@ CampusMate");
 CampusMate"
         );
     }
+    if kind == ActionKind::LegacyExpired {
+        return "สวัสดี
+
+ป้ายยืนยันใบหน้าแบบเดิมของบัญชี CampusMate หมดอายุแล้ว โปรไฟล์จะแสดงให้คนอื่นเห็นอีกครั้งหลังคุณยืนยันใบหน้าในแอป
+
+CampusMate"
+            .to_owned();
+    }
     if kind == ActionKind::MfaRecoveryOtp {
         return format!(
             "สวัสดี
@@ -276,7 +293,7 @@ CampusMate"
         ActionKind::VerifyEmail => "กรุณายืนยันว่าคุณเป็นเจ้าของอีเมลที่ใช้สมัครบัญชี CampusMate",
         ActionKind::ResetPassword => "เราได้รับคำขอตั้งรหัสผ่านบัญชี CampusMate ใหม่",
         ActionKind::ChangeEmail => "กรุณายืนยันอีเมลมหาวิทยาลัยนี้เพื่อใช้กับบัญชี CampusMate ของคุณ",
-        ActionKind::DeleteAccountOtp | ActionKind::MfaRecoveryOtp => "",
+        ActionKind::DeleteAccountOtp | ActionKind::MfaRecoveryOtp | ActionKind::LegacyExpired => "",
     };
     format!("สวัสดี\n\n{introduction}\n\nเปิดลิงก์นี้: {action}\n\nลิงก์ใช้ได้ครั้งเดียวและมีวันหมดอายุ หากไม่ได้เป็นผู้ดำเนินการ สามารถละเว้นอีเมลนี้ได้\n\nCampusMate")
 }
@@ -343,6 +360,12 @@ fn message_html(kind: ActionKind, action: &str, code: Option<&str>) -> String {
             "กดปุ่มด้านล่างเพื่อใช้อีเมลมหาวิทยาลัยนี้กับบัญชี CampusMate ของคุณ",
             button(&action, "ยืนยันอีเมลนี้"),
         ),
+        (ActionKind::LegacyExpired, _) => (
+            "ยืนยันใบหน้าอีกครั้งเพื่อแสดงโปรไฟล์",
+            "ป้ายยืนยันใบหน้าหมดอายุแล้ว",
+            "ป้ายยืนยันใบหน้าแบบเดิมของบัญชี CampusMate หมดอายุแล้ว โปรไฟล์จะแสดงให้คนอื่นเห็นอีกครั้งหลังคุณยืนยันใบหน้าในแอป",
+            String::new(),
+        ),
         (ActionKind::MfaRecoveryOtp, _) => (
             "รหัสกู้คืนการยืนยันสองชั้น CampusMate",
             "รหัสกู้คืนการยืนยันสองชั้น",
@@ -360,12 +383,14 @@ fn message_html(kind: ActionKind, action: &str, code: Option<&str>) -> String {
         "รหัสและลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง อีเมลฉบับใหม่จะแทนที่ฉบับเก่า อย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ หากคุณไม่ได้เป็นผู้สมัคร ละเว้นอีเมลนี้ได้เลย"
     } else if kind == ActionKind::DeleteAccountOtp {
         "หากคุณไม่ได้เป็นผู้ขอลบบัญชี กรุณาเปลี่ยนรหัสผ่านทันที และอย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ"
+    } else if kind.is_notice() {
+        "อีเมลนี้แจ้งการเปลี่ยนแปลงสถานะเท่านั้น ไม่ต้องดำเนินการเพิ่มเติม หากต้องการแสดงโปรไฟล์ ให้ยืนยันใบหน้าในแอป CampusMate"
     } else if kind == ActionKind::MfaRecoveryOtp {
         "หากคุณไม่ได้เป็นผู้ขอ แปลว่ามีคนรู้รหัสผ่านของคุณ กรุณาเปลี่ยนรหัสผ่านทันที และอย่าบอกรหัสนี้กับใคร ทีมงานจะไม่ขอรหัสนี้จากคุณ"
     } else {
         "ลิงก์ใช้ได้ครั้งเดียวและมีวันหมดอายุ หากคุณไม่ได้เป็นผู้ดำเนินการ ละเว้นอีเมลนี้ได้เลย บัญชีของคุณจะไม่ถูกเปลี่ยนแปลง"
     };
-    let fallback = if kind.is_code() {
+    let fallback = if kind.is_code() || kind.is_notice() {
         String::new()
     } else {
         format!(
@@ -436,7 +461,9 @@ impl Configuration {
         kind: ActionKind,
         payload: &ChallengePayload,
     ) -> Result<(), DeliveryFailure> {
-        let action = if kind.is_code() {
+        let action = if kind.is_notice() {
+            String::new()
+        } else if kind.is_code() {
             if !valid_code(&payload.code) {
                 return Err(DeliveryFailure {
                     code: "invalid-payload",
@@ -546,10 +573,10 @@ impl Configuration {
 
 async fn claim(pool: &PgPool) -> Result<Option<Job>, WorkerError> {
     // Recover crashed final attempts; their sensitive payload must not remain.
-    sqlx::query("UPDATE outbox SET payload='{}'::jsonb,finished_at=now(),lease_id=NULL,locked_until=NULL,last_error_code='attempt-limit' WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts>=$1 AND (locked_until IS NULL OR locked_until<=now())")
+    sqlx::query("UPDATE outbox SET payload='{}'::jsonb,finished_at=now(),lease_id=NULL,locked_until=NULL,last_error_code='attempt-limit' WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp','legacy_expired') AND finished_at IS NULL AND delivered_at IS NULL AND attempts>=$1 AND (locked_until IS NULL OR locked_until<=now())")
         .bind(MAX_ATTEMPTS).execute(pool).await.map_err(|_| WorkerError::Database)?;
     let lease = Uuid::new_v4();
-    let row = sqlx::query("WITH candidate AS (SELECT id FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1 AND next_attempt_at<=now() AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE outbox o SET lease_id=$2,locked_until=now()+make_interval(secs=>$3),attempts=o.attempts+1 FROM candidate c WHERE o.id=c.id RETURNING o.id,o.user_id,o.kind,o.payload,o.attempts,o.created_at")
+    let row = sqlx::query("WITH candidate AS (SELECT id FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp','legacy_expired') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1 AND next_attempt_at<=now() AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE outbox o SET lease_id=$2,locked_until=now()+make_interval(secs=>$3),attempts=o.attempts+1 FROM candidate c WHERE o.id=c.id RETURNING o.id,o.user_id,o.kind,o.payload,o.attempts,o.created_at")
         .bind(MAX_ATTEMPTS).bind(lease).bind(LEASE_SECONDS as f64)
         .fetch_optional(pool).await.map_err(|_| WorkerError::Database)?;
     row.map(|row| {
@@ -581,6 +608,11 @@ async fn still_valid(
         let digest = Sha256::digest(payload.code.as_bytes()).to_vec();
         return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox o JOIN accounts a ON a.id=o.user_id JOIN account_otps t ON t.user_id=a.id AND t.purpose=$6 WHERE o.id=$1 AND o.lease_id=$2 AND o.locked_until>now() AND o.finished_at IS NULL AND o.delivered_at IS NULL AND a.id=$3 AND a.email=$4 AND NOT a.suspended AND a.deleted_at IS NULL AND t.code_hash=$5 AND t.used_at IS NULL AND t.expires_at>now()+interval '30 seconds')")
             .bind(job.id).bind(job.lease).bind(&job.user_id).bind(&payload.email).bind(digest).bind(purpose)
+            .fetch_one(pool).await.map_err(|_| WorkerError::Database);
+    }
+    if job.kind == "legacy_expired" {
+        return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox o JOIN accounts a ON a.id=o.user_id WHERE o.id=$1 AND o.lease_id=$2 AND o.locked_until>now() AND o.finished_at IS NULL AND o.delivered_at IS NULL AND a.id=$3 AND a.email=$4 AND NOT a.suspended AND a.deleted_at IS NULL)")
+            .bind(job.id).bind(job.lease).bind(&job.user_id).bind(&payload.email)
             .fetch_one(pool).await.map_err(|_| WorkerError::Database);
     }
     if job.kind == "change_email" {
@@ -642,7 +674,9 @@ async fn process_one(pool: &PgPool, config: &Configuration) -> Result<bool, Work
             return Ok(true);
         }
     };
-    let secret_valid = if kind.is_code() {
+    let secret_valid = if kind.is_notice() {
+        true
+    } else if kind.is_code() {
         valid_code(&payload.code)
     } else {
         valid_token(&payload.token)
@@ -744,7 +778,7 @@ const IDLE_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Time until the earliest queued account email may be sent or retried.
 async fn next_due(pool: &PgPool) -> Result<Option<Duration>, WorkerError> {
-    let seconds: Option<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM min(GREATEST(next_attempt_at,COALESCE(locked_until,next_attempt_at)))-now())::float8 FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1")
+    let seconds: Option<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM min(GREATEST(next_attempt_at,COALESCE(locked_until,next_attempt_at)))-now())::float8 FROM outbox WHERE kind IN ('verify_email','reset_password','change_email','delete_account_otp','mfa_recovery_otp','legacy_expired') AND finished_at IS NULL AND delivered_at IS NULL AND attempts<$1")
         .bind(MAX_ATTEMPTS)
         .fetch_one(pool)
         .await
@@ -830,6 +864,9 @@ mod tests {
         let recovery = message_html(ActionKind::MfaRecoveryOtp, "654321", None);
         assert!(recovery.contains(">654321<") && !recovery.contains("href=\"654321\""));
         assert!(message_text(ActionKind::MfaRecoveryOtp, "654321", None).contains("654321"));
+        let legacy = ActionKind::parse("legacy_expired").unwrap();
+        assert!(legacy.is_notice() && !legacy.is_code());
+        assert!(!message_html(legacy, "", None).contains("href=\"\""));
         assert_eq!(
             ActionKind::parse("mfa_recovery_otp").map(ActionKind::is_code),
             Some(true)

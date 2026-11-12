@@ -683,7 +683,7 @@ async fn signals_are_delivered_only_after_commit(pool: PgPool) {
     assert_eq!(&*signal.topic, "conversations");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[#[sqlx::test(migrations = "./migrations")]
 async fn the_listener_never_listens_through_a_transaction_pooler(pool: PgPool) {
     // PgBouncer's server connections carry its name; a LISTEN left on one
     // would reach the next unrelated request that commits on it.
@@ -707,9 +707,7 @@ async fn the_listener_never_listens_through_a_transaction_pooler(pool: PgPool) {
     // Clients are told to poll rather than wait on a silent stream.
     assert!(!hub.is_listening());
     task.abort();
-}
-
-#[sqlx::test(migrations = "./migrations")]
+}qlx::test(migrations = "./migrations")]
 async fn view_once_media_and_room_ids(pool: PgPool) {
     let profile = json!({"name":"Student","age":21});
     let alice = seed(&pool, "alice", profile.clone()).await;

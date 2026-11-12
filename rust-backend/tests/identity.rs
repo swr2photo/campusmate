@@ -77,6 +77,7 @@ async fn harness_with(
         media_alias_origins: vec![ALIAS.into()],
         legacy_grace_until,
         gestures,
+        admin_bypass: false,
     });
     let mut state = new_state(pool.clone(), vec![47; 32]).await.unwrap();
     state.identity = Some(services.clone());
@@ -991,6 +992,18 @@ async fn imported_badges_are_legacy_until_reverified(pool: PgPool) {
     assert!(verified(&pool, "bob").await);
     assert_eq!(my_status(&h, &bob).await["status"], "VERIFIED");
     assert!(!verified(&pool, "carol").await);
+    let queued: Vec<String> = sqlx::query_scalar("SELECT user_id FROM outbox WHERE kind='legacy_expired' ORDER BY user_id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, vec!["alice", "carol", "dave"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE type='system' AND title='ยืนยันใบหน้าอีกครั้ง' AND user_id IN ('alice','carol','dave')")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        2
+    );
     // Carol's open attempt survives the sweep and can still succeed.
     assert_eq!(
         finish(&h, &carol, &carol_attempt).await.1["status"],
@@ -1900,4 +1913,41 @@ async fn pass_until_turn(h: &Harness, token: &str, id: &str) {
         let (_, body) = gesture(h, token, id, step.into(), &gesture_frame(name)).await;
         assert_eq!(body["passed"], true, "{name}: {body}");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admins_skip_the_check_only_when_the_bypass_is_on(pool: PgPool) {
+    let h = harness(&pool).await;
+    let token = seed(&pool, &h.store, "admin-kim", "admin").await;
+    let (status, body) = start(&h, &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "NOT_REQUIRED");
+    assert_eq!(body["reason"], "ADMIN_BYPASS");
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM face_verification_attempts WHERE user_id=$1")
+        .bind("admin-kim")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+    assert!(!verified(&pool, "admin-kim").await);
+
+    let bypass = Arc::new(IdentityServices {
+        provider: h.services.provider.clone(),
+        store: h.services.store.clone(),
+        policy: h.services.policy.clone(),
+        region: h.services.region.clone(),
+        consent_version: h.services.consent_version.clone(),
+        media_origin: h.services.media_origin.clone(),
+        media_alias_origins: h.services.media_alias_origins.clone(),
+        legacy_grace_until: None,
+        gestures: false,
+        admin_bypass: true,
+    });
+    let mut state = new_state(pool.clone(), vec![47; 32]).await.unwrap();
+    state.identity = Some(bypass);
+    let app = router(state);
+    let member = seed(&pool, &h.store, "alice", "user").await;
+    let (status, body) = call(&app, "POST", "/v1/identity/photo-verifications", &member, json!({"consent": true, "consentVersion": CONSENT})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "CREATED");
 }

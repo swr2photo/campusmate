@@ -97,7 +97,7 @@ impl MediaServices {
     }
 
     pub async fn from_env() -> anyhow::Result<Option<Self>> {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
         let (Some(endpoint), Some(key), Some(secret), Some(bucket), Some(origin)) = (
             var("R2_ENDPOINT"),
             var("R2_MEDIA_ACCESS_KEY_ID"),

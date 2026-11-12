@@ -559,6 +559,69 @@ pub async fn unmatch(
     Ok(Json(json!({"removed":true})))
 }
 
+/// Closes the pair's relationship for a block, inside the caller's block
+/// transaction. Unlike unmatch it keeps the timeline, so lifting the block
+/// can bring the chat back as it was. Only rows still open are stamped with
+/// this transaction's time; a room an earlier unmatch closed keeps its older
+/// `updated_at`, which is how `reopen_after_unblock` tells the two apart.
+pub async fn close_for_block(
+    connection: &mut PgConnection,
+    actor: &str,
+    target: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE decisions SET status='removed',updated_at=now() WHERE status<>'removed' AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+        .bind(actor).bind(target).execute(&mut *connection).await?;
+    // A room the other member's block already closed is re-stamped too, so
+    // whichever block is lifted last still counts as the one that closed it.
+    let rooms: Vec<String> = sqlx::query_scalar("UPDATE conversations SET active=false,updated_at=now() WHERE ((member_a=$1 AND member_b=$2) OR (member_a=$2 AND member_b=$1)) AND (active OR EXISTS(SELECT 1 FROM blocks b WHERE b.actor_id=$2 AND b.target_id=$1)) RETURNING id")
+        .bind(actor).bind(target).fetch_all(&mut *connection).await?;
+    sqlx::query("UPDATE conversation_members SET hidden=true,unread=0 WHERE conversation_id=ANY($1)")
+        .bind(&rooms).execute(&mut *connection).await?;
+    sqlx::query("UPDATE appointments SET status='cancelled',cancelled_by=$2,cancelled_at=now(),updated_at=now() WHERE conversation_id=ANY($1) AND status='active'")
+        .bind(&rooms).bind(actor).execute(&mut *connection).await?;
+    retire_history(&mut *connection, actor, target).await?;
+    signal(&mut *connection, actor, target).await?;
+    crate::events::publish(&mut *connection, &[actor, target], "conversations", None).await?;
+    Ok(())
+}
+
+/// Runs inside the unblock transaction after the actor's block row is gone.
+/// When that block is what closed the pair's room and no block remains in
+/// either direction, the room reopens for both members with its timeline and
+/// the match is restored. Otherwise the pair simply becomes discoverable
+/// again, as before. Returns whether a room was reopened.
+pub async fn reopen_after_unblock(
+    connection: &mut PgConnection,
+    actor: &str,
+    target: &str,
+    blocked_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, ApiError> {
+    let still_blocked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blocks WHERE (actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+        .bind(actor).bind(target).fetch_one(&mut *connection).await?;
+    if still_blocked {
+        // The other member's block stands; leave everything for whichever
+        // unblock comes last.
+        return Ok(false);
+    }
+    let rooms: Vec<String> = sqlx::query_scalar("UPDATE conversations SET active=true,updated_at=now() WHERE NOT active AND updated_at>=$3 AND ((member_a=$1 AND member_b=$2) OR (member_a=$2 AND member_b=$1)) RETURNING id")
+        .bind(actor).bind(target).bind(blocked_at).fetch_all(&mut *connection).await?;
+    if !rooms.is_empty() {
+        sqlx::query("UPDATE conversation_members SET hidden=false WHERE conversation_id=ANY($1)")
+            .bind(&rooms).execute(&mut *connection).await?;
+        sqlx::query("UPDATE decisions SET status='accepted',updated_at=now() WHERE status='removed' AND kind IN ('like','super_like') AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+            .bind(actor).bind(target).execute(&mut *connection).await?;
+    }
+    // Any decision still 'removed' would keep the pair unmatched (or hidden
+    // from discovery), so it goes, exactly as unblock always did.
+    sqlx::query("DELETE FROM decisions WHERE status='removed' AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+        .bind(actor).bind(target).execute(&mut *connection).await?;
+    if !rooms.is_empty() {
+        signal(&mut *connection, actor, target).await?;
+        crate::events::publish(&mut *connection, &[actor, target], "conversations", None).await?;
+    }
+    Ok(!rooms.is_empty())
+}
+
 async fn rewind_profile(
     connection: &mut PgConnection,
     actor: &str,
@@ -611,7 +674,39 @@ pub async fn restored_profiles(
     }
     Ok(profiles)
 }
+
+/// Pending skips the rewind button can still undo, newest first. Used to
+/// rebuild the rewind history after a reload; the discovery queue is unchanged.
+pub async fn skipped_profiles(
+    connection: &mut PgConnection,
+    actor: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let (viewer_email, viewer_verified, viewer_role): (String, bool, String) = sqlx::query_as("SELECT email,email_verified,role FROM accounts WHERE id=$1")
+        .bind(actor).fetch_one(&mut *connection).await?;
+    let viewer_school = crate::education::id(&viewer_email);
+    let viewer_staff = viewer_role == "admin" || crate::admin::is_super_admin(&viewer_email, viewer_verified);
+    let history = sqlx::query("SELECT h.target_id FROM matching_history h JOIN decisions d ON d.actor_id=h.actor_id AND d.target_id=h.target_id AND d.last_action_id=h.action_id WHERE h.actor_id=$1 AND h.undoable AND d.kind='skip' AND d.status='pending' ORDER BY h.sequence DESC LIMIT 20")
+        .bind(actor).fetch_all(&mut *connection).await?;
+    let mut profiles = Vec::new();
+    for entry in history {
+        let target: String = entry.get("target_id");
+        let target_email: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE id=$1")
+            .bind(&target).fetch_optional(&mut *connection).await?;
+        let target_school = crate::education::id(&target_email.unwrap_or_default());
+        if target_school != viewer_school && !(viewer_school == "__unresolved__" && viewer_staff) {
+            continue;
+        }
+        let current = pair(connection, actor, &target).await?;
+        if current.visible && !current.matched && current.outgoing.as_ref().is_some_and(|d| d.kind == "skip" && d.status == "pending") {
+            let mut profile = current.profile;
+            profile["universityId"] = json!(target_school);
+            profiles.push(profile);
+        }
+    }
+    Ok(profiles)
+}
 pub async fn rewind(
+
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(input): Json<RewindRequest>,

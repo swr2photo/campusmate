@@ -144,6 +144,7 @@ pub async fn dispatch(
         "getAppConfig" => social::app_config(state, headers, data).await?,
         "getMembershipState" => membership::get_state(state, headers, data).await?,
         "syncMembership" => membership::sync_rpc(state, headers, data).await?,
+        "createWebCheckout" => membership::web_checkout(state, headers, data).await?,
 
         // Account.
         "checkCampusEmailAvailability" => {

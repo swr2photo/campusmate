@@ -707,3 +707,42 @@ async fn unblock_after_block_allows_rediscovery_and_rematch_reopens_room(pool: P
         1
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pending_skips_return_in_decision_state_after_reload(pool: PgPool) {
+    let alice = seed(&pool, "alice").await;
+    for target in ["first", "second"] {
+        seed(&pool, target).await;
+    }
+    plus(&pool, "alice", true).await;
+    let app = app(&pool).await;
+    for target in ["first", "second"] {
+        call(&app, "/actions", &alice, action(target, "skip", Uuid::new_v4())).await;
+    }
+    let state = new_state(pool.clone(), vec![94; 32]).await.unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {alice}").parse().unwrap());
+    let snapshot = campusmate_backend::social::decision_state(&state, &headers, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["canRewind"], true);
+    assert!(snapshot["rewoundProfiles"].as_array().unwrap().is_empty());
+    let skipped: Vec<&str> = snapshot["skippedProfiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(skipped, vec!["second", "first"]);
+    call(&app, "/actions", &alice, action("second", "like", Uuid::new_v4())).await;
+    let snapshot = campusmate_backend::social::decision_state(&state, &headers, json!({}))
+        .await
+        .unwrap();
+    let skipped: Vec<&str> = snapshot["skippedProfiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(skipped, vec!["first"]);
+}

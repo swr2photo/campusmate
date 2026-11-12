@@ -103,6 +103,12 @@ pub async fn switch_mode(
         .bind(if next { "admin" } else { "user" })
         .execute(&mut *tx)
         .await?;
+    if next {
+        sqlx::query("UPDATE entitlements SET record=record-'testTier' WHERE user_id=$1")
+            .bind(&actor.uid)
+            .execute(&mut *tx)
+            .await?;
+    }
     let patch_role = if next { "admin" } else { "user" };
     sqlx::query(
         "UPDATE profiles 
@@ -790,7 +796,7 @@ pub async fn console(
             let audits = sqlx::query("SELECT id::text AS id,actor_id,action,details,(extract(epoch FROM created_at)*1000)::bigint AS ms FROM admin_audit WHERE target_id=$1 ORDER BY created_at DESC LIMIT 25")
                 .bind(&uid).fetch_all(&state.db).await?;
             let face_attempts = sqlx::query(
-                "SELECT id::text AS id,aws_session_id,state::text AS state,failure_code,challenge,
+                "SELECT id::text AS id,aws_session_id,state::text AS state,
                         (extract(epoch FROM created_at)*1000)::bigint AS created_ms,
                         (extract(epoch FROM COALESCE(finished_at, updated_at))*1000)::bigint AS updated_ms
                  FROM face_verification_attempts
@@ -811,25 +817,10 @@ pub async fn console(
             let record: Option<Value> = row.get("record");
             let email: String = row.get("email");
             let face_sessions: Vec<Value> = face_attempts.iter().map(|f| {
-                let state_str: String = f.get("state");
-                let failure_code: Option<String> = f.get("failure_code");
-                let challenge: String = f.get("challenge");
-                let aws_id: Option<String> = f.get("aws_session_id");
-                let reason = failure_code.unwrap_or_else(|| {
-                    if state_str == "VERIFIED" {
-                        "ผ่านการยืนยันตัวตน".to_string()
-                    } else if state_str == "CREATED" || state_str == "IN_PROGRESS" || state_str == "PROCESSING" {
-                        format!("กำลังดำเนินการ ({challenge})")
-                    } else {
-                        challenge
-                    }
-                });
                 json!({
-                    "id": aws_id.unwrap_or_else(|| f.get::<String, _>("id")),
+                    "id": f.get::<Option<String>, _>("aws_session_id").unwrap_or_else(|| f.get::<String, _>("id")),
                     "attemptId": f.get::<String, _>("id"),
-                    "status": state_str,
-                    "similarity": if state_str == "VERIFIED" { raw["faceMatchScore"].as_i64() } else { None },
-                    "reason": reason,
+                    "status": f.get::<String, _>("state"),
                     "createdAt": iso(f.get("created_ms")),
                     "updatedAt": iso(f.get("updated_ms")),
                 })
@@ -950,7 +941,7 @@ pub async fn console(
             let grant = json!({"activeUntil": until, "grantedAt": now, "grantedBy": actor.uid, "note": note(&data)});
             let mut tx = state.db.begin().await?;
             sqlx::query("INSERT INTO entitlements(user_id,record) VALUES($1,jsonb_build_object('adminGrant',$2::jsonb))
-                ON CONFLICT(user_id) DO UPDATE SET record=entitlements.record||jsonb_build_object('adminGrant',$2::jsonb)")
+                ON CONFLICT(user_id) DO UPDATE SET record=(entitlements.record-'testTier')||jsonb_build_object('adminGrant',$2::jsonb)")
                 .bind(&uid).bind(&grant).execute(&mut *tx).await?;
             audit(&mut tx, &actor.uid, "grantPlus", Some(&uid), json!({"activeUntil": until, "note": note(&data)})).await?;
             events::publish_one(&mut tx, &uid, "membership", None).await?;
@@ -960,7 +951,8 @@ pub async fn console(
         "revokePlus" => {
             let uid = id(&data["uid"])?;
             let mut tx = state.db.begin().await?;
-            sqlx::query("UPDATE entitlements SET record=record-'adminGrant' WHERE user_id=$1")
+            sqlx::query("INSERT INTO entitlements(user_id,record) VALUES($1,jsonb_build_object('testTier','free'))
+                ON CONFLICT(user_id) DO UPDATE SET record=(entitlements.record-'adminGrant')||jsonb_build_object('testTier','free')")
                 .bind(&uid).execute(&mut *tx).await?;
             audit(&mut tx, &actor.uid, "revokePlus", Some(&uid), json!({"note": note(&data)})).await?;
             events::publish_one(&mut tx, &uid, "membership", None).await?;

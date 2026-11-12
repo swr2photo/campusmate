@@ -66,16 +66,12 @@ pub fn constrain(
         }
         return Ok(());
     }
-    if filters.universities.is_empty() {
-        filters.universities = vec![own];
+    if filters.universities.is_empty() || filters.universities == ["all"] {
+        filters.universities.clear();
         return Ok(());
     }
     if !paid && filters.universities.iter().any(|id| id != &own) {
         return Err(ApiError::plus_required("campusPassport"));
-    }
-    if filters.universities == ["all"] {
-        filters.universities.clear();
-        return Ok(());
     }
     if filters
         .universities
@@ -124,12 +120,13 @@ mod tests {
     fn university_scope_is_enforced_for_free_and_paid_accounts() {
         let mut filters = crate::filters::validate(&json!({}), None, 0).unwrap();
         constrain(&mut filters, "student@psu.ac.th", false, false).unwrap();
-        assert_eq!(filters.universities, ["psu"]);
+        assert!(filters.universities.is_empty());
         filters.universities = vec!["cu".into()];
         assert!(constrain(&mut filters, "student@psu.ac.th", false, false).is_err());
         constrain(&mut filters, "student@psu.ac.th", true, false).unwrap();
         filters.universities = vec!["all".into()];
-        assert!(constrain(&mut filters, "student@psu.ac.th", false, false).is_err());
+        constrain(&mut filters, "student@psu.ac.th", false, false).unwrap();
+        assert!(filters.universities.is_empty());
         constrain(&mut filters, "student@psu.ac.th", true, false).unwrap();
         assert!(filters.universities.is_empty());
         assert_eq!(id("student@psu.ac.th.evil.test"), "__unresolved__");
@@ -141,8 +138,10 @@ mod tests {
         assert_ne!(id("a@mail.ubru.ac.th"), id("b@mail.pkru.ac.th"));
         let mut filters = crate::filters::validate(&json!({}), None, 0).unwrap();
         constrain(&mut filters, "someone@std.ubru.ac.th", false, false).unwrap();
-        assert_eq!(filters.universities, ["domain:ubru.ac.th"]);
+        assert!(filters.universities.is_empty());
+        filters.universities = vec!["domain:ubru.ac.th".into()];
         constrain(&mut filters, "someone@std.ubru.ac.th", false, false).unwrap();
+        assert_eq!(filters.universities, ["domain:ubru.ac.th"]);
         assert!(validate_faculty("someone@std.ubru.ac.th", "คณะครุศาสตร์").is_ok());
     }
     #[test]

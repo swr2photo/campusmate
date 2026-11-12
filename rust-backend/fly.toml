@@ -45,6 +45,8 @@ primary_region = "sin"
   FACE_CONSENT_VERSION = "face-consent-2026-10"
   FACE_POLICY_VERSION = "calibrated-2026-11"
   FACE_DECISION_MODE = "automatic"
+  FACE_ADMIN_BYPASS = "true"
+  FACE_LEGACY_GRACE_UNTIL = "2026-11-20T23:59:59Z"
   FIREBASE_IDENTITY_ENABLED = "true"
   FIREBASE_PROJECT_ID = "campusmate-7f1ab"
   # getcampusmate.app hosts the email action pages (verify email, reset

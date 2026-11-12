@@ -20,6 +20,11 @@ const PLUS_FEATURES: [&str; 11] = [
     "vipBadge",
 ];
 
+/// Set by the admin console's test revoke. It forces the free plan even when a RevenueCat, admin grant, or admin role would otherwise unlock Plus.
+fn test_tier_free(record: &Value) -> bool {
+    record.get("testTier").and_then(Value::as_str) == Some("free")
+}
+
 fn is_admin(record: &Value) -> bool {
     record.get("isAdmin") == Some(&Value::Bool(true))
         || record.get("isSuperAdmin") == Some(&Value::Bool(true))
@@ -52,6 +57,9 @@ pub fn effective_record(record: &Value, now_ms: i64) -> Value {
 
 pub fn is_plus_active(record: Option<&Value>, now_ms: i64) -> bool {
     let Some(record) = record else { return false };
+    if test_tier_free(record) {
+        return false;
+    }
     if is_admin(record) {
         return true;
     }
@@ -60,6 +68,9 @@ pub fn is_plus_active(record: Option<&Value>, now_ms: i64) -> bool {
 
 /// Free plan unlocks nothing; unknown features never unlock.
 pub fn has_plan_feature(record: Option<&Value>, feature: &str, now_ms: i64) -> bool {
+    if record.is_some_and(test_tier_free) {
+        return false;
+    }
     if record.is_some_and(is_admin) {
         return true;
     }
@@ -142,6 +153,13 @@ mod tests {
             "anything",
             NOW
         ));
+    }
+
+    #[test]
+    fn test_tier_free_overrides_admin_and_active_plus() {
+        let forced_free = json!({ "testTier": "free", "role": "admin", "isPlus": true, "adminGrant": { "activeUntil": NOW + 1, "grantedAt": 1 } });
+        assert!(!is_plus_active(Some(&forced_free), NOW));
+        assert!(!has_plan_feature(Some(&forced_free), "incognito", NOW));
     }
 
     #[test]

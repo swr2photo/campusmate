@@ -102,7 +102,7 @@ pub fn entitlement_from_subscriber(
     });
     let permitted = subscription.as_ref().is_some_and(|s| {
         (s["is_sandbox"] == false || (allow_sandbox && s["is_sandbox"] == true))
-            && ["app_store", "play_store"].contains(&s["store"].as_str().unwrap_or_default())
+            && ["app_store", "play_store", "rc_billing"].contains(&s["store"].as_str().unwrap_or_default())
     });
     let refunded = subscription
         .as_ref()
@@ -233,7 +233,7 @@ async fn fetch_v2(
                 && item["pending_payment"] != true
                 && ["production", "sandbox"]
                     .contains(&item["environment"].as_str().unwrap_or_default())
-                && ["play_store", "app_store"].contains(&item["store"].as_str().unwrap_or_default())
+                && ["play_store", "app_store", "rc_billing"].contains(&item["store"].as_str().unwrap_or_default())
                 && item["entitlements"]["items"].as_array().is_some_and(|e| {
                     e.iter()
                         .any(|x| x["lookup_key"] == policy::PLUS_ENTITLEMENT)
@@ -315,8 +315,8 @@ pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Resul
             .fetch_optional(&state.db)
             .await?;
     let now = Utc::now().timestamp_millis();
-    let record = record.map(|r| policy::effective_record(&r, now));
     let mut result = membership_state(record.as_ref(), now);
+    let record = record.map(|r| policy::effective_record(&r, now));
     // The verified record (same fields the app read from entitlements/{uid}).
     let mut public = serde_json::Map::new();
     if let Some(record) = record.as_ref().and_then(Value::as_object) {
@@ -340,10 +340,40 @@ pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Resul
     } else {
         Value::Object(public)
     };
-    result["isAdmin"] = json!(
-        user.role == "admin" || crate::admin::is_super_admin(&user.email, user.email_verified)
-    );
+    let stored_role: String = sqlx::query_scalar("SELECT role FROM accounts WHERE id=$1")
+        .bind(&user.uid)
+        .fetch_one(&state.db)
+        .await?;
+    result["isAdmin"] = json!(stored_role == "admin");
     Ok(result)
+}
+
+/// Web checkout links are configured per package in `REVENUECAT_WEB_PURCHASE_LINKS`
+/// (JSON object: package key to https link) and tagged with the verified user id.
+pub async fn web_checkout(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
+    let user = auth::authenticate_session(state, headers).await?;
+    if std::env::var("CAMPUSMATE_PLUS_ENABLED").as_deref() != Ok("true") {
+        return Err(ApiError::new(
+            "failed-precondition",
+            "ระบบสมาชิกยังไม่เปิดให้ใช้งาน",
+        ));
+    }
+    let package = data["package"].as_str().unwrap_or_default();
+    if !["monthly", "term"].contains(&package) {
+        return Err(ApiError::invalid("แพ็กเกจไม่ถูกต้อง"));
+    }
+    let links: Value = std::env::var("REVENUECAT_WEB_PURCHASE_LINKS")
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let link = links[package]
+        .as_str()
+        .and_then(|value| url::Url::parse(value).ok())
+        .filter(|url| url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
+        .ok_or_else(|| ApiError::unavailable("ระบบชำระเงินยังไม่พร้อมใช้งาน"))?;
+    let mut checkout = link;
+    checkout.query_pairs_mut().append_pair("app_user_id", &user.uid);
+    Ok(json!({ "url": checkout.to_string(), "package": package }))
 }
 
 pub async fn sync_rpc(state: &AppState, headers: &HeaderMap, _: Value) -> Result<Value, ApiError> {
@@ -507,6 +537,15 @@ mod tests {
             .unwrap()["activeUntil"],
             0
         );
+    }
+
+    #[test]
+    fn admin_grant_survives_state_projection() {
+        let now = 1_000;
+        let record = json!({"adminGrant":{"activeUntil":now + 1_000,"grantedAt":1}});
+        assert_eq!(membership_state(Some(&record), now)["plus"], true);
+        let forced_free = json!({"testTier":"free","role":"admin","adminGrant":{"activeUntil":now + 1_000,"grantedAt":1}});
+        assert_eq!(membership_state(Some(&forced_free), now)["plus"], false);
     }
 
     #[test]

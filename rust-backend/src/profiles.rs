@@ -172,9 +172,8 @@ pub fn validate_profile_patch_keys(patch: &serde_json::Map<String, Value>) -> Re
 // Admin verification metadata can already exist in raw. A normal profile edit
 // must preserve it, while no client patch (including null) may write it.
 pub fn validate_profile_update(profile: &Value, current: &Value) -> Result<(), ApiError> {
-    let mut editable = profile
+    let merged = profile
         .as_object()
-        .cloned()
         .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?;
     for field in [
         "isFaceVerified",
@@ -191,9 +190,27 @@ pub fn validate_profile_update(profile: &Value, current: &Value) -> Result<(), A
         if profile.get(field) != current.get(field) {
             return Err(ApiError::invalid("มีฟิลด์ที่ไม่ได้รับอนุญาต"));
         }
-        editable.remove(field);
     }
-    validate_profile(&Value::Object(editable))
+    if serde_json::to_vec(profile)
+        .map_err(|_| ApiError::invalid("โปรไฟล์ไม่ถูกต้อง"))?
+        .len()
+        > 32_768
+    {
+        return Err(ApiError::invalid("ข้อมูลโปรไฟล์มากเกินไป"));
+    }
+    // Only fields this save writes are validated. Keys already stored outside the
+    // writable list (legacy or server-written) must not block unrelated edits.
+    let changed: serde_json::Map<String, Value> = merged
+        .iter()
+        .filter(|(key, value)| current.get(key.as_str()) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    for key in changed.keys() {
+        if !is_writable_profile_key(key) {
+            tracing::warn!(field = %key, "profile patch rejected: field not writable");
+        }
+    }
+    validate_profile(&Value::Object(changed))
 }
 
 pub fn validate_profile(profile: &Value) -> Result<(), ApiError> {
@@ -506,9 +523,11 @@ pub async fn block(
     }
     sqlx::query("INSERT INTO blocks(actor_id,target_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
         .bind(&principal.uid)
-        .bind(id)
+        .bind(&id)
         .execute(&mut *tx)
         .await?;
+    // Same transaction as the block row, so both carry the same now().
+    crate::matching::close_for_block(&mut tx, &principal.uid, &id).await?;
     tx.commit().await?;
     Ok(Json(json!({"blocked":true})))
 }
@@ -529,18 +548,26 @@ pub async fn unblock(
     let mut tx = state.db.begin().await?;
     crate::matching::lock_pair(&mut tx, &principal.uid, &id).await?;
     crate::auth::lock_business_session(&mut tx, &headers, &principal.uid).await?;
-    sqlx::query("DELETE FROM blocks WHERE actor_id=$1 AND target_id=$2")
-        .bind(&principal.uid)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM decisions WHERE status='removed' AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
-        .bind(&principal.uid)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+    let blocked_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "DELETE FROM blocks WHERE actor_id=$1 AND target_id=$2 RETURNING created_at",
+    )
+    .bind(&principal.uid)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let reopened = match blocked_at {
+        Some(at) => crate::matching::reopen_after_unblock(&mut tx, &principal.uid, &id, at).await?,
+        None => {
+            sqlx::query("DELETE FROM decisions WHERE status='removed' AND ((actor_id=$1 AND target_id=$2) OR (actor_id=$2 AND target_id=$1))")
+                .bind(&principal.uid)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            false
+        }
+    };
     tx.commit().await?;
-    Ok(Json(json!({"blocked":false})))
+    Ok(Json(json!({"blocked":false,"chatRestored":reopened})))
 }
 pub async fn membership(
     State(state): State<AppState>,
@@ -579,6 +606,21 @@ mod tests {
         edited["isFaceVerified"] = json!(false);
         assert!(validate_profile_update(&edited, &current).is_err());
         assert!(validate_profile_update(&json!({"age":17}), &json!({})).is_err());
+    }
+    #[test]
+    fn legacy_stored_keys_do_not_block_unrelated_edits() {
+        let current = json!({"name":"Before","age":21,"photoURL":"https://x/y.jpg",
+            "updatedAt":123,"isDiscoverable":true,"lastActiveAt":456,"avatarUri":"https://x/a.jpg"});
+        let mut gallery_edit = current.clone();
+        gallery_edit["gallery"] = json!(["https://x/g.jpg"]);
+        assert!(validate_profile(&gallery_edit).is_err());
+        assert!(validate_profile_update(&gallery_edit, &current).is_ok());
+        let mut name_edit = current.clone();
+        name_edit["name"] = json!("After");
+        assert!(validate_profile_update(&name_edit, &current).is_ok());
+        let mut unknown_edit = current.clone();
+        unknown_edit["unknown"] = json!(true);
+        assert!(validate_profile_update(&unknown_edit, &current).is_err());
     }
     #[test]
     fn server_flags_cannot_be_written() {

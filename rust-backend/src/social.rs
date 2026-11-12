@@ -111,7 +111,6 @@ pub async fn save_profile(
         .fetch_one(&mut *tx)
         .await?;
     let current: Value = profile_row.get("raw");
-    let is_face_verified: bool = profile_row.get("face_verified");
     let mut merged = current.as_object().cloned().unwrap_or_default();
     for (key, value) in patch {
         if value.is_null() {
@@ -227,12 +226,7 @@ pub async fn save_profile(
         || current.get("role").and_then(Value::as_str) == Some("admin")
     );
 
-    let is_account_face_verified = is_privileged_profile
-        || is_face_verified
-        || current.get("isFaceVerified").and_then(Value::as_bool).unwrap_or(false);
-
-    let is_gallery_swap = next_avatar.map_or(false, already_saved);
-    let may_change_photo = is_privileged_profile || (is_account_face_verified && is_gallery_swap);
+    let may_change_photo = is_privileged_profile;
 
     if !may_change_photo
         && previous_avatar.is_some()
@@ -616,6 +610,7 @@ pub async fn decision_state(
     .fetch_one(&state.db)
     .await?;
     let mut connection = state.db.acquire().await?;
+    let skipped_profiles = crate::matching::skipped_profiles(&mut connection, &user.uid).await?;
     let rewound_profiles = crate::matching::restored_profiles(&mut connection, &user.uid).await?;
     let can_rewind: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM matching_history h JOIN decisions d ON d.actor_id=h.actor_id AND d.target_id=h.target_id AND d.last_action_id=h.action_id WHERE h.actor_id=$1 AND h.undoable AND d.kind='skip' AND d.status='pending')")
         .bind(&user.uid).fetch_one(&mut *connection).await?;
@@ -624,6 +619,7 @@ pub async fn decision_state(
         "pendingCount": summary["pendingCount"], "pendingProfiles": pending_profiles, "discoveryActionCount": actions,
         "hasMorePending": summary["hasMore"], "nextPendingCursor": summary["nextCursor"],
         "rewoundProfiles": rewound_profiles,
+        "skippedProfiles": skipped_profiles,
         "canRewind": can_rewind,
     }))
 }
@@ -698,7 +694,8 @@ pub async fn blocked_profiles(state: &AppState, headers: &HeaderMap, _: Value) -
         .collect();
     Ok(json!({"profiles": profiles}))
 }
-/// Block, then end any match (legacy blockUserAccount + unmatchUser).
+/// Block; the block itself closes any match and hides the chat
+/// (`matching::close_for_block`), and unblocking brings that chat back.
 pub async fn block(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
     let target = data["targetUserId"].as_str().unwrap_or_default().to_owned();
     let _ = profiles::block(
@@ -707,14 +704,6 @@ pub async fn block(state: &AppState, headers: &HeaderMap, data: Value) -> Result
         axum::extract::Path(target.clone()),
     )
     .await?;
-    let _ = crate::matching::unmatch(
-        axum::extract::State(state.clone()),
-        headers.clone(),
-        Json(crate::matching::TargetRequest {
-            target_user_id: target.clone(),
-        }),
-    )
-    .await;
     let user = auth::authenticate_session(state, headers).await?;
     let mut tx = state.db.begin().await?;
     events::publish(&mut tx, &[&user.uid, &target], "blocks", None).await?;
@@ -728,7 +717,7 @@ pub async fn unblock(
     data: Value,
 ) -> Result<Value, ApiError> {
     let target = data["targetUserId"].as_str().unwrap_or_default().to_owned();
-    let _ = profiles::unblock(
+    let Json(result) = profiles::unblock(
         axum::extract::State(state.clone()),
         headers.clone(),
         axum::extract::Path(target.clone()),
@@ -738,7 +727,7 @@ pub async fn unblock(
     let mut tx = state.db.begin().await?;
     events::publish_one(&mut tx, &user.uid, "blocks", None).await?;
     tx.commit().await?;
-    Ok(json!({"blocked":false}))
+    Ok(json!({"blocked":false,"chatRestored":result["chatRestored"].as_bool().unwrap_or(false)}))
 }
 
 fn short(data: &Value, key: &str, max: usize) -> Option<String> {

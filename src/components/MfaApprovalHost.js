@@ -27,11 +27,16 @@ export default function MfaApprovalHost() {
 
   const dismissedRef = useRef(new Set());
   const inFlightRef = useRef(false);
+  const queuedRefreshRef = useRef(false);
   const ownerRef = useRef(uid);
   ownerRef.current = uid;
 
   const refresh = useCallback(async () => {
-    if (!RUST_BACKEND || !uid || inFlightRef.current) return;
+    if (!RUST_BACKEND || !uid) return;
+    if (inFlightRef.current) {
+      queuedRefreshRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
     try {
       const list = await getPendingApprovals();
@@ -42,18 +47,25 @@ export default function MfaApprovalHost() {
       // Quietly ignore transient offline checks; next SSE/foreground trigger retries.
     } finally {
       inFlightRef.current = false;
+      if (queuedRefreshRef.current && ownerRef.current === uid) {
+        queuedRefreshRef.current = false;
+        void refresh();
+      }
     }
   }, [uid]);
 
   useEffect(() => {
     dismissedRef.current.clear();
+    queuedRefreshRef.current = false;
     setApprovals([]);
     setSubmitting('');
     setErrorText('');
     if (!RUST_BACKEND || !uid) return undefined;
 
     void refresh();
-    const stopEvents = onBackendChange('mfa', () => {
+    const stopEvents = onBackendChange('mfa', (event) => {
+      // Clear dismissed flag when a resent approval or push tap targets this approvalId.
+      if (event?.id) dismissedRef.current.delete(event.id);
       void refresh();
     });
     const appSub = AppState.addEventListener('change', (state) => {

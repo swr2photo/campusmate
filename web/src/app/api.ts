@@ -19,6 +19,7 @@ export type MfaMethods = {
   usablePasskeys?: number;
   totp: boolean;
   appApproval: boolean;
+  emailRecovery?: boolean;
 };
 type MfaChallenge = {
   required?: boolean;
@@ -411,7 +412,9 @@ type MfaRun = {
   uid: string;
   institution?: SelectableInstitution;
   popup: Window | null;
-  lastMode: '' | 'hybrid';
+  lastMode: '' | 'hybrid' | 'email';
+  methods?: MfaMethods;
+  expiresAt: number;
   watch: number | null;
   pollTimer: number | null;
   pollToken: number;
@@ -427,7 +430,9 @@ type ActionRun = {
   state: string;
   uid: string;
   popup: Window | null;
-  lastMode: '' | 'hybrid';
+  lastMode: '' | 'hybrid' | 'email';
+  methods?: MfaMethods;
+  expiresAt: number;
   watch: number | null;
   pollTimer: number | null;
   pollToken: number;
@@ -435,6 +440,8 @@ type ActionRun = {
   resolve: (result: any) => void;
   reject: (error: unknown) => void;
 };
+let mfaEpoch = 0;
+let actionEpoch = 0;
 let mfaRun: MfaRun | null = null;
 let actionRun: ActionRun | null = null;
 const mfaListeners = new Set<(state: MfaPending | null) => void>();
@@ -503,7 +510,18 @@ function closeRunPopup(run: { popup: Window | null; watch: number | null }) {
   run.popup = null;
 }
 
+function encodeMethodHints(methods?: MfaMethods): string | null {
+  if (!methods || typeof methods !== 'object') return null;
+  const flags: string[] = [];
+  if (methods.passkey) flags.push('p');
+  if (methods.totp) flags.push('t');
+  if (methods.appApproval) flags.push('a');
+  if (methods.emailRecovery) flags.push('e');
+  return flags.join(',');
+}
+
 function closeMfa(error?: unknown) {
+  mfaEpoch++;
   const run = mfaRun;
   if (!run) return;
   mfaRun = null;
@@ -516,6 +534,7 @@ function closeMfa(error?: unknown) {
 }
 
 function closeAction(result?: any, error?: unknown) {
+  actionEpoch++;
   const run = actionRun;
   if (!run) return;
   actionRun = null;
@@ -527,7 +546,7 @@ function closeAction(result?: any, error?: unknown) {
   else run.resolve(result);
 }
 
-function waitForMfa(value: TokenResponse, institution?: SelectableInstitution): Promise<void> {
+async function waitForMfa(value: TokenResponse, institution?: SelectableInstitution): Promise<void> {
   const mfaEmail = String(value.user?.email || '').trim().toLowerCase();
   if (!isAllowedInstitutionEmail(mfaEmail)) {
     throw new ApiError(
@@ -549,58 +568,86 @@ function waitForMfa(value: TokenResponse, institution?: SelectableInstitution): 
     || challenge.kind !== 'login' || !HEX.test(challenge.ticket || '') || !value.user?.uid) {
     throw new ApiError('คำขอยืนยันสองชั้นไม่ถูกต้อง', 'internal', 500);
   }
+  if (!globalThis.crypto?.subtle) {
+    throw new ApiError('เบราว์เซอร์นี้ไม่รองรับการยืนยันสองชั้น กรุณาใช้ HTTPS และเบราว์เซอร์ที่อัปเดตแล้ว', 'failed-precondition', 400);
+  }
+  closeMfa(Object.assign(new Error('เริ่มการยืนยันสองชั้นใหม่'), { code: 'cancelled' }));
+  const expectedEpoch = ++mfaEpoch;
+  const verifier = randomHex();
+  const state = randomHex();
+  const proof = await sha256Hex(verifier);
+  if (mfaEpoch !== expectedEpoch) {
+    throw Object.assign(new Error('ยกเลิกการยืนยันสองชั้นแล้ว'), { code: 'auth/cancelled' });
+  }
+  const duration = Math.min(challenge.expiresIn || 300, 300) * 1000;
+  const expiresAt = Date.now() + duration;
   return new Promise<void>((resolve, reject) => {
-    closeMfa(Object.assign(new Error('เริ่มการยืนยันสองชั้นใหม่'), { code: 'cancelled' }));
-    const duration = Math.min(challenge.expiresIn || 300, 300) * 1000;
-    const timer = window.setTimeout(() => closeMfa(new ApiError('คำขอยืนยันสองชั้นหมดอายุ กรุณาเข้าสู่ระบบใหม่', 'deadline-exceeded', 0)), duration);
-    void Promise.all([randomHex(), randomHex()]).then(async ([verifier, state]) => {
-      const proof = await sha256Hex(verifier);
-      mfaRun = {
-        ticket: challenge.ticket,
-        proof,
-        verifier,
-        state,
-        uid: value.user.uid,
-        institution,
-        popup: null,
-        lastMode: '',
-        watch: null,
-        pollTimer: null,
-        pollToken: 0,
-        timer,
-        resolve,
-        reject,
-      };
-      emitMfa({
-        email: value.user.email,
-        expiresAt: Date.now() + duration,
-        busy: false,
-        popupOpen: false,
-        error: '',
-        ...(challenge.methods ? { methods: challenge.methods } : {}),
-        approvalStatus: '',
-        approvalMessage: '',
-      });
+    const timer = window.setTimeout(
+      () => closeMfa(new ApiError('คำขอยืนยันสองชั้นหมดอายุ กรุณาเข้าสู่ระบบใหม่', 'deadline-exceeded', 0)),
+      duration,
+    );
+    mfaRun = {
+      ticket: challenge.ticket,
+      proof,
+      verifier,
+      state,
+      uid: value.user.uid,
+      institution,
+      popup: null,
+      lastMode: '',
+      ...(challenge.methods ? { methods: challenge.methods } : {}),
+      expiresAt,
+      watch: null,
+      pollTimer: null,
+      pollToken: 0,
+      timer,
+      resolve,
+      reject,
+    };
+    emitMfa({
+      email: value.user.email,
+      expiresAt,
+      busy: false,
+      popupOpen: false,
+      error: '',
+      ...(challenge.methods ? { methods: challenge.methods } : {}),
+      approvalStatus: '',
+      approvalMessage: '',
     });
   });
 }
 
-function openChallengeWindow<T extends { ticket: string; proof: string; state: string; popup: Window | null; lastMode: '' | 'hybrid'; watch: number | null }>(
+function openChallengeWindow<T extends {
+  ticket: string;
+  proof: string;
+  state: string;
+  popup: Window | null;
+  lastMode: '' | 'hybrid' | 'email';
+  methods?: MfaMethods;
+  expiresAt: number;
+  watch: number | null;
+  pollTimer: number | null;
+  pollToken: number;
+}>(
   run: T,
   kind: string,
   mode: unknown,
   getView: () => ({ busy: boolean; popupOpen: boolean; error: string } | null),
-  setView: (patch: { popupOpen?: boolean; error?: string; busy?: boolean }) => void,
+  setView: (patch: { popupOpen?: boolean; error?: string; busy?: boolean; approvalStatus?: '' | 'pending' | 'approved' | 'denied'; approvalMessage?: string }) => void,
   isCurrent: () => boolean,
   blockedMessage: string,
 ) {
   const currentView = getView();
   if (!currentView || currentView.busy) return;
-  const desiredMode: '' | 'hybrid' = mode === 'hybrid' ? 'hybrid' : '';
+  const desiredMode: '' | 'hybrid' | 'email' = mode === 'hybrid' ? 'hybrid' : mode === 'email' ? 'email' : '';
+  // Stop any parent-side app-approval polling before switching to popup so both windows never race /app-status.
+  stopRunPolling(run);
   if (run.popup) {
     try {
-      if (!run.popup.closed && run.lastMode === desiredMode) {
+      // When called with no explicit mode ("กลับไปหน้ายืนยัน"), focus the open popup instead of destroying its state.
+      if (!run.popup.closed && (desiredMode === '' || run.lastMode === desiredMode)) {
         run.popup.focus();
+        setView({ approvalStatus: '', approvalMessage: '' });
         return;
       }
     } catch {
@@ -617,14 +664,17 @@ function openChallengeWindow<T extends { ticket: string; proof: string; state: s
     kind,
     webOrigin: window.location.origin,
   };
-  if (desiredMode === 'hybrid') params.mode = 'hybrid';
+  if (desiredMode === 'hybrid' || desiredMode === 'email') params.mode = desiredMode;
+  const hints = encodeMethodHints(run.methods);
+  if (hints !== null) params.m = hints;
+  if (run.expiresAt > Date.now()) params.exp = String(run.expiresAt);
   target.hash = new URLSearchParams(params).toString();
   run.popup = window.open(target.toString(), '_blank', 'popup,width=480,height=740');
   if (!run.popup) {
-    setView({ popupOpen: false, error: blockedMessage });
+    setView({ popupOpen: false, approvalStatus: '', approvalMessage: '', error: blockedMessage });
     return;
   }
-  setView({ popupOpen: true, error: '' });
+  setView({ popupOpen: true, approvalStatus: '', approvalMessage: '', error: '' });
   run.watch = window.setInterval(() => {
     try {
       if (!run.popup?.closed) return;
@@ -699,10 +749,12 @@ function startApprovalPolling<T extends { ticket: string; proof: string; pollTim
   isCurrent: () => boolean,
   setView: (patch: { busy?: boolean; error?: string; approvalStatus?: '' | 'pending' | 'approved' | 'denied'; approvalMessage?: string }) => void,
   onApproved: (code: string) => Promise<void>,
+  onDenied: () => void,
 ) {
   stopRunPolling(run);
   const token = run.pollToken;
   let consecutiveFailures = 0;
+  let claimedRetries = 0;
   const schedule = () => {
     run.pollTimer = window.setTimeout(async () => {
       if (!isCurrent() || run.pollToken !== token) return;
@@ -722,13 +774,24 @@ function startApprovalPolling<T extends { ticket: string; proof: string; pollTim
           await onApproved(res.code!);
           return;
         }
+        if (res?.status === 'already-claimed') {
+          claimedRetries++;
+          if (claimedRetries >= 5) {
+            setView({
+              approvalStatus: '',
+              approvalMessage: '',
+              error: 'คำขอยืนยันนี้ถูกประมวลผลไปแล้ว กรุณาเริ่มเข้าสู่ระบบใหม่',
+            });
+            stopRunPolling(run);
+            return;
+          }
+          schedule();
+          return;
+        }
+        claimedRetries = 0;
         if (res?.status === 'denied') {
-          setView({
-            approvalStatus: 'denied',
-            approvalMessage: '',
-            error: 'คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาลองใหม่',
-          });
           stopRunPolling(run);
+          onDenied();
           return;
         }
         schedule();
@@ -737,6 +800,8 @@ function startApprovalPolling<T extends { ticket: string; proof: string; pollTim
         consecutiveFailures++;
         if (consecutiveFailures >= 4) {
           setView({
+            approvalStatus: '',
+            approvalMessage: '',
             error: err?.message || 'ตรวจสอบสถานะจากแอปไม่สำเร็จ กรุณาลองส่งคำขออีกครั้ง',
           });
           stopRunPolling(run);
@@ -821,6 +886,11 @@ export async function requestMfaAppApproval(clientLabel?: string) {
           if (mfaRun === run) closeMfa(err);
         }
       },
+      () => {
+        if (mfaRun === run) {
+          closeMfa(new ApiError('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาเข้าสู่ระบบใหม่', 'permission-denied', 403));
+        }
+      },
     );
   } catch (err: any) {
     if (mfaRun !== run || !mfaView) return;
@@ -867,6 +937,9 @@ async function startMfaActionChallenge(
 ): Promise<any> {
   const user = tokens?.user;
   if (!user) throw new ApiError('กรุณาเข้าสู่ระบบ', 'unauthenticated', 401);
+  if (!globalThis.crypto?.subtle) {
+    throw new ApiError('เบราว์เซอร์นี้ไม่รองรับการยืนยันสองชั้น กรุณาใช้ HTTPS และเบราว์เซอร์ที่อัปเดตแล้ว', 'failed-precondition', 400);
+  }
   const challenge = await authedCall<MfaChallenge>(path, { body });
   const url = new URL(challenge?.url);
   if (url.origin !== ORIGIN || url.pathname !== '/v1/mfa/page' || url.search || url.hash || url.username || url.password
@@ -874,9 +947,15 @@ async function startMfaActionChallenge(
     throw new ApiError('คำขอยืนยันสองชั้นไม่ถูกต้อง', 'internal', 500);
   }
   closeAction(undefined, Object.assign(new Error('เริ่มคำสั่งใหม่'), { code: 'cancelled' }));
+  const expectedEpoch = ++actionEpoch;
   const duration = Math.min(challenge.expiresIn || 300, 300) * 1000;
-  const [verifier, state] = await Promise.all([randomHex(), randomHex()]);
+  const verifier = randomHex();
+  const state = randomHex();
   const proof = await sha256Hex(verifier);
+  if (actionEpoch !== expectedEpoch || tokens?.user?.uid !== user.uid) {
+    throw Object.assign(new Error('ยกเลิกการดำเนินการแล้ว'), { code: 'auth/cancelled' });
+  }
+  const expiresAt = Date.now() + duration;
   return new Promise<any>((resolve, reject) => {
     const timer = window.setTimeout(
       () => closeAction(undefined, new ApiError('คำขอยืนยันสองชั้นหมดอายุ กรุณาลองใหม่', 'deadline-exceeded', 0)),
@@ -891,6 +970,8 @@ async function startMfaActionChallenge(
       uid: user.uid,
       popup: null,
       lastMode: '',
+      ...(challenge.methods ? { methods: challenge.methods } : {}),
+      expiresAt,
       watch: null,
       pollTimer: null,
       pollToken: 0,
@@ -901,7 +982,7 @@ async function startMfaActionChallenge(
     actionRun = run;
     emitAction({
       kind: expectedKind,
-      expiresAt: Date.now() + duration,
+      expiresAt,
       busy: false,
       popupOpen: false,
       error: '',
@@ -909,15 +990,18 @@ async function startMfaActionChallenge(
       approvalStatus: '',
       approvalMessage: '',
     });
-    openChallengeWindow(
-      run,
-      expectedKind,
-      mode,
-      () => actionView,
-      (patch) => { if (actionView) emitAction({ ...actionView, ...patch }); },
-      () => actionRun === run,
-      'เบราว์เซอร์บล็อกหน้าต่างยืนยัน กด "เปิดหน้าต่างยืนยัน" ด้านล่างเพื่อดำเนินการต่อ',
-    );
+    const shouldAutoOpenPopup = expectedKind !== 'disable' || challenge.methods?.passkey !== false;
+    if (shouldAutoOpenPopup) {
+      openChallengeWindow(
+        run,
+        expectedKind,
+        mode,
+        () => actionView,
+        (patch) => { if (actionView) emitAction({ ...actionView, ...patch }); },
+        () => actionRun === run,
+        'เบราว์เซอร์บล็อกหน้าต่างยืนยัน กด "เปิดหน้าต่างยืนยัน" ด้านล่างเพื่อดำเนินการต่อ',
+      );
+    }
   });
 }
 
@@ -993,6 +1077,11 @@ export async function requestActionAppApproval(clientLabel?: string) {
           if (actionRun === run) closeAction(undefined, err);
         }
       },
+      () => {
+        if (actionRun === run) {
+          closeAction(undefined, new ApiError('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาลองใหม่อีกครั้ง', 'permission-denied', 403));
+        }
+      },
     );
   } catch (err: any) {
     if (actionRun !== run || !actionView) return;
@@ -1056,7 +1145,49 @@ export const regenerateRecoveryCodes = (password = '') =>
 
 window.addEventListener('message', (event: MessageEvent) => {
   const data = event.data;
-  if (event.origin !== ORIGIN || data?.type !== 'campusmate:mfa-result' || !HEX.test(data.code || '')) return;
+  if (event.origin !== ORIGIN || !data || typeof data !== 'object') return;
+  if (data.type === 'campusmate:mfa-denied') {
+    const run = mfaRun;
+    if (run && run.popup && event.source === run.popup && data.state === run.state) {
+      closeMfa(new ApiError('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาเข้าสู่ระบบใหม่', 'permission-denied', 403));
+      return;
+    }
+    const act = actionRun;
+    if (act && act.popup && event.source === act.popup && data.state === act.state) {
+      closeAction(undefined, new ApiError('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาลองใหม่อีกครั้ง', 'permission-denied', 403));
+    }
+    return;
+  }
+  if (data.type === 'campusmate:mfa-extend') {
+    const extraSec = Number(data.expiresIn);
+    if (!Number.isFinite(extraSec) || extraSec <= 0 || extraSec > 900) return;
+    const extendMs = extraSec * 1000;
+    const run = mfaRun;
+    if (run && mfaView && run.popup && event.source === run.popup && data.state === run.state) {
+      const nextExpiresAt = Math.max(run.expiresAt, Date.now() + extendMs);
+      run.expiresAt = nextExpiresAt;
+      window.clearTimeout(run.timer);
+      run.timer = window.setTimeout(
+        () => closeMfa(new ApiError('คำขอยืนยันสองชั้นหมดอายุ กรุณาเข้าสู่ระบบใหม่', 'deadline-exceeded', 0)),
+        Math.max(1000, nextExpiresAt - Date.now()),
+      );
+      emitMfa({ ...mfaView, expiresAt: nextExpiresAt });
+      return;
+    }
+    const act = actionRun;
+    if (act && actionView && act.popup && event.source === act.popup && data.state === act.state) {
+      const nextExpiresAt = Math.max(act.expiresAt, Date.now() + extendMs);
+      act.expiresAt = nextExpiresAt;
+      window.clearTimeout(act.timer);
+      act.timer = window.setTimeout(
+        () => closeAction(undefined, new ApiError('คำขอยืนยันสองชั้นหมดอายุ กรุณาลองใหม่', 'deadline-exceeded', 0)),
+        Math.max(1000, nextExpiresAt - Date.now()),
+      );
+      emitAction({ ...actionView, expiresAt: nextExpiresAt });
+    }
+    return;
+  }
+  if (data.type !== 'campusmate:mfa-result' || !HEX.test(data.code || '')) return;
   const run = mfaRun;
   if (run && !mfaView?.busy && run.popup && event.source === run.popup && data.state === run.state) {
     emitMfa({ ...(mfaView as MfaPending), busy: true, error: '' });
@@ -1112,9 +1243,15 @@ export async function signIn(
     }
     throw failure;
   }
-  if (value.mfa) return waitForMfa(value, institution);
-  const next = await assertAllowedTokenResponse(value, institution);
-  publish(next);
+  let next: Tokens;
+  if (value.mfa) {
+    await waitForMfa(value, institution);
+    if (!tokens) return;
+    next = tokens;
+  } else {
+    next = await assertAllowedTokenResponse(value, institution);
+    publish(next);
+  }
 
   if (!next.user.emailVerified) {
     let verificationSent: boolean | 'reused' | 'throttled' = false;
@@ -1139,9 +1276,15 @@ export async function signInWithGoogle(
   institution?: SelectableInstitution,
 ): Promise<void> {
   const value = await call<TokenResponse>('/v1/auth/google', { body: { idToken } });
-  if (value.mfa) return waitForMfa(value, institution);
-  const next = await assertAllowedTokenResponse(value, institution);
-  publish(next);
+  let next: Tokens;
+  if (value.mfa) {
+    await waitForMfa(value, institution);
+    if (!tokens) return;
+    next = tokens;
+  } else {
+    next = await assertAllowedTokenResponse(value, institution);
+    publish(next);
+  }
 }
 
 export async function signUp(

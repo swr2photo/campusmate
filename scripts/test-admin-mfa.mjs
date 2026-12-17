@@ -169,25 +169,77 @@ test('openMfa hybrid passes mode hash; verifyTotp and requestAppApproval complet
   assert.equal(createHash('sha256').update(ex.body.verifier).digest('hex'), totpReq.body.proofHash);
 });
 
-test('requestAppApproval polls app-status until denied or approved and exchanges on approval', async t => {
-  let polls = 0;
-  const f = fixture(t, req => {
+test('requestAppApproval terminates login on denied and recovers after transient already-claimed', async t => {
+  let denyPolls = 0;
+  const fDeny = fixture(t, req => {
     if (req.path.endsWith('/app-request')) return reply({ status: 'pending' });
     if (req.path.endsWith('/app-status')) {
-      polls++;
-      return polls === 1 ? reply({ status: 'denied' }) : reply({ status: 'approved', code: CODE });
+      denyPolls++;
+      return reply({ status: 'denied' });
     }
+    return reply(challenge());
+  });
+  const deniedLogin = fDeny.auth.signIn('alice@example.test', 'pw');
+  const deniedReject = assert.rejects(deniedLogin, /ปฏิเสธ/);
+  await fDeny.ready;
+  await fDeny.auth.requestAppApproval('Chrome Desktop');
+  assert.equal(fDeny.states.at(-1).approvalStatus, 'pending');
+  await deniedReject;
+  assert.equal(denyPolls, 1);
+  assert.equal(fDeny.states.at(-1), null);
+  assert.equal(fDeny.saved, null);
+
+  let okPolls = 0;
+  const fOk = fixture(t, req => {
+    if (req.path.endsWith('/app-request')) return reply({ status: 'pending' });
+    if (req.path.endsWith('/app-status')) {
+      okPolls++;
+      return okPolls === 1 ? reply({ status: 'already-claimed' }) : reply({ status: 'approved', code: CODE });
+    }
+    return reply(req.path.endsWith('/exchange') ? tokens() : challenge());
+  });
+  const okLogin = fOk.auth.signIn('alice@example.test', 'pw'); await fOk.ready;
+  await fOk.auth.requestAppApproval('Chrome Desktop');
+  await okLogin;
+  assert.equal(okPolls, 2);
+  assert.equal(fOk.saved.user.uid, 'alice');
+});
+
+test('opening popup stops app-approval polling and focusing existing hybrid popup preserves it', async t => {
+  let focused = 0, appStatusCalls = 0;
+  const f = fixture(t, req => {
+    if (req.path.endsWith('/app-request')) return reply({ status: 'pending' });
+    if (req.path.endsWith('/app-status')) { appStatusCalls++; return reply({ status: 'pending' }); }
     return reply(req.path.endsWith('/exchange') ? tokens() : challenge());
   });
   const login = f.auth.signIn('alice@example.test', 'pw'); await f.ready;
   await f.auth.requestAppApproval('Chrome Desktop');
-  assert.equal(f.states.at(-1).approvalStatus, 'pending');
+  f.auth.openMfa('hybrid');
+  f.popups[0].focus = () => { focused++; };
+  // Clicking "กลับไปหน้าต่างยืนยัน" (no mode arg) focuses existing hybrid popup without closing/reopening it.
+  f.auth.openMfa();
+  assert.equal(f.popups.length, 1);
+  assert.equal(f.popups[0].closed, false);
+  assert.equal(focused, 1);
   await new Promise(resolve => setTimeout(resolve, 2350));
-  assert.equal(f.states.at(-1).approvalStatus, 'denied');
-  assert.ok(f.states.at(-1).error.includes('ปฏิเสธ'));
-  await f.auth.requestAppApproval('Chrome Desktop');
+  assert.equal(appStatusCalls, 0);
+  await f.emit(f.validMessage());
   await login;
   assert.equal(f.saved.user.uid, 'alice');
+});
+
+test('mfa-denied postMessage from popup immediately terminates challenge', async t => {
+  const f = fixture(t, req => reply(challenge()));
+  const login = f.auth.signIn('alice@example.test', 'pw');
+  const rejected = assert.rejects(login, /ปฏิเสธ/);
+  await f.ready;
+  f.auth.openMfa();
+  const popup = f.popups[0];
+  const state = new URLSearchParams(popup.url.hash.slice(1)).get('state');
+  await f.emit({ origin: API, source: popup, data: { type: 'campusmate:mfa-denied', state, kind: 'login' } });
+  await rejected;
+  assert.equal(popup.closed, true);
+  assert.equal(f.states.at(-1), null);
 });
 
 test('authenticated admin GET and MFA action ceremonies (enroll, add_passkey, disable)', async t => {

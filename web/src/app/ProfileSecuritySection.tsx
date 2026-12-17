@@ -59,6 +59,7 @@ export function ProfileSecuritySection() {
 
   const [disableTotpCode, setDisableTotpCode] = useState('');
   const [disableRecoveryCode, setDisableRecoveryCode] = useState('');
+  const [actionNow, setActionNow] = useState(() => Date.now());
 
   async function refresh() {
     setLoading(true);
@@ -75,6 +76,17 @@ export function ProfileSecuritySection() {
     void refresh();
     return subscribeMfaAction(setActionState);
   }, []);
+
+  useEffect(() => {
+    if (!actionState) {
+      setDisableTotpCode('');
+      setDisableRecoveryCode('');
+      return;
+    }
+    setActionNow(Date.now());
+    const timer = window.setInterval(() => setActionNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [!!actionState]);
 
   async function run(fn: () => Promise<void>) {
     setWorking(true);
@@ -168,116 +180,140 @@ export function ProfileSecuritySection() {
             </div>
           </div>
 
-          {actionState && (
-            <div className="rounded-2xl border border-primary/40 bg-primary/5 p-3 space-y-2">
-              <p className="text-xs font-bold text-foreground">
-                {actionState.kind === 'enroll'
-                  ? 'กำลังเปิดใช้ Passkey'
-                  : actionState.kind === 'add_passkey'
-                  ? 'กำลังเพิ่ม Passkey ใหม่'
-                  : 'ยืนยันเพื่อปิดการยืนยันสองชั้น'}
-              </p>
-              {actionState.error && (
-                <p role="alert" className="text-xs font-semibold text-destructive">
-                  {actionState.error}
-                </p>
-              )}
-              {actionState.approvalStatus === 'pending' && actionState.approvalMessage && (
-                <p role="status" className="text-xs font-semibold text-primary">
-                  {actionState.approvalMessage}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  disabled={actionState.busy}
-                  onClick={() => openMfaActionPopup()}
-                  className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground"
-                >
-                  {actionState.popupOpen ? 'กลับไปหน้ายืนยัน' : 'เปิดหน้าต่างยืนยัน'}
-                </button>
-                <button
-                  type="button"
-                  disabled={actionState.busy}
-                  onClick={() => openMfaActionPopup('hybrid')}
-                  className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-foreground"
-                >
-                  สแกน QR มือถือ
-                </button>
-                {actionState.kind === 'disable' && (
+          {actionState && (() => {
+            const actionBlocked = actionState.busy || actionState.popupOpen;
+            const showPasskeyButtons = actionState.kind !== 'disable' || actionState.methods?.passkey !== false;
+            const showAppButton = actionState.kind === 'disable' && actionState.methods?.appApproval !== false;
+            const actionSecondsLeft = Math.max(0, Math.ceil((actionState.expiresAt - actionNow) / 1000));
+            return (
+              <div className="rounded-2xl border border-primary/40 bg-primary/5 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-foreground">
+                    {actionState.kind === 'enroll'
+                      ? 'กำลังเปิดใช้ Passkey'
+                      : actionState.kind === 'add_passkey'
+                      ? 'กำลังเพิ่ม Passkey ใหม่'
+                      : 'ยืนยันเพื่อปิดการยืนยันสองชั้น'}
+                  </p>
+                  <span role="timer" className="text-[11px] font-medium text-muted-foreground">
+                    เหลือ {Math.floor(actionSecondsLeft / 60)}:{String(actionSecondsLeft % 60).padStart(2, '0')}
+                  </span>
+                </div>
+                {actionState.error && (
+                  <p role="alert" className="text-xs font-semibold text-destructive">
+                    {actionState.error}
+                  </p>
+                )}
+                {actionState.popupOpen && (
+                  <p role="status" className="text-[11px] font-medium text-primary">
+                    กำลังรอผลจากหน้าต่างยืนยัน หากต้องการใช้วิธีอื่นในหน้านี้ กรุณาปิดหน้าต่างยืนยันก่อน
+                  </p>
+                )}
+                {actionState.approvalStatus === 'pending' && actionState.approvalMessage && (
+                  <p role="status" className="text-xs font-semibold text-primary">
+                    {actionState.approvalMessage}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {showPasskeyButtons && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={actionState.busy}
+                        onClick={() => openMfaActionPopup()}
+                        className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground disabled:opacity-40"
+                      >
+                        {actionState.popupOpen ? 'กลับไปหน้ายืนยัน' : 'เปิดหน้าต่างยืนยัน'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionState.busy}
+                        onClick={() => openMfaActionPopup('hybrid')}
+                        className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-foreground disabled:opacity-40"
+                      >
+                        สแกน QR มือถือ
+                      </button>
+                    </>
+                  )}
+                  {showAppButton && (
+                    <button
+                      type="button"
+                      disabled={actionBlocked}
+                      onClick={() => void requestActionAppApproval()}
+                      className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-foreground disabled:opacity-40"
+                    >
+                      อนุมัติผ่านแอป
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={actionState.busy || actionState.popupOpen}
-                    onClick={() => void requestActionAppApproval()}
-                    className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-foreground"
+                    onClick={cancelMfaAction}
+                    className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-muted-foreground"
                   >
-                    อนุมัติผ่านแอป
+                    ยกเลิก
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={cancelMfaAction}
-                  className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] font-bold text-muted-foreground"
-                >
-                  ยกเลิก
-                </button>
-              </div>
-              {actionState.kind === 'disable' && (
-                <div className="space-y-1.5 pt-2 border-t border-border/60">
-                  {actionState.methods?.totp && (
+                </div>
+                {actionState.kind === 'disable' && (
+                  <div className="space-y-1.5 pt-2 border-t border-border/60">
+                    {actionState.methods?.totp && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (actionBlocked || disableTotpCode.replace(/\D/g, '').length !== 6) return;
+                          const clean = disableTotpCode;
+                          setDisableTotpCode('');
+                          void verifyActionTotp(clean);
+                        }}
+                        className="flex gap-1.5"
+                      >
+                        <input
+                          value={disableTotpCode}
+                          onChange={(e) => setDisableTotpCode(e.target.value)}
+                          disabled={actionBlocked}
+                          inputMode="numeric"
+                          maxLength={8}
+                          placeholder="รหัส 6 หลัก Authenticator"
+                          className="flex-1 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs disabled:opacity-50"
+                        />
+                        <button
+                          type="submit"
+                          disabled={actionBlocked || disableTotpCode.replace(/\D/g, '').length !== 6}
+                          className="rounded-xl bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground disabled:opacity-40"
+                        >
+                          ยืนยัน
+                        </button>
+                      </form>
+                    )}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        const clean = disableTotpCode;
-                        setDisableTotpCode('');
-                        void verifyActionTotp(clean);
+                        if (actionBlocked || !disableRecoveryCode.trim()) return;
+                        const clean = disableRecoveryCode;
+                        setDisableRecoveryCode('');
+                        void recoverMfaAction(clean);
                       }}
                       className="flex gap-1.5"
                     >
                       <input
-                        value={disableTotpCode}
-                        onChange={(e) => setDisableTotpCode(e.target.value)}
-                        inputMode="numeric"
-                        maxLength={8}
-                        placeholder="รหัส 6 หลัก Authenticator"
-                        className="flex-1 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs"
+                        value={disableRecoveryCode}
+                        onChange={(e) => setDisableRecoveryCode(e.target.value)}
+                        disabled={actionBlocked}
+                        placeholder="หรือกรอกรหัสกู้คืนหนึ่งชุด"
+                        className="flex-1 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs disabled:opacity-50"
                       />
                       <button
                         type="submit"
-                        disabled={actionState.busy || actionState.popupOpen}
-                        className="rounded-xl bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground"
+                        disabled={actionBlocked || !disableRecoveryCode.trim()}
+                        className="rounded-xl border border-border bg-background px-3 py-1.5 text-[11px] font-bold disabled:opacity-40"
                       >
-                        ยืนยัน
+                        ใช้รหัสกู้คืน
                       </button>
                     </form>
-                  )}
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const clean = disableRecoveryCode;
-                      setDisableRecoveryCode('');
-                      void recoverMfaAction(clean);
-                    }}
-                    className="flex gap-1.5"
-                  >
-                    <input
-                      value={disableRecoveryCode}
-                      onChange={(e) => setDisableRecoveryCode(e.target.value)}
-                      placeholder="หรือกรอกรหัสกู้คืนหนึ่งชุด"
-                      className="flex-1 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      disabled={actionState.busy || actionState.popupOpen}
-                      className="rounded-xl border border-border bg-background px-3 py-1.5 text-[11px] font-bold"
-                    >
-                      ใช้รหัสกู้คืน
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {recoveryCodes && recoveryCodes.length > 0 && (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">

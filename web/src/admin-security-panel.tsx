@@ -61,6 +61,7 @@ export function AdminSecurityPanel({
   // Action fallback inputs (for disable ceremony via TOTP or recovery code)
   const [disableTotpCode, setDisableTotpCode] = useState('');
   const [disableRecoveryCode, setDisableRecoveryCode] = useState('');
+  const [actionNow, setActionNow] = useState(() => Date.now());
 
   async function refreshStatus() {
     setLoading(true);
@@ -78,6 +79,17 @@ export function AdminSecurityPanel({
     void refreshStatus();
     return rustAdmin.subscribeMfaAction(setActionState);
   }, []);
+
+  useEffect(() => {
+    if (!actionState) {
+      setDisableTotpCode('');
+      setDisableRecoveryCode('');
+      return;
+    }
+    setActionNow(Date.now());
+    const timer = window.setInterval(() => setActionNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [!!actionState]);
 
   async function runAction(fn: () => Promise<void>) {
     setWorking(true);
@@ -244,116 +256,138 @@ export function AdminSecurityPanel({
             </div>
           )}
 
-          {actionState && (
-            <div className="mfa-action-card" role="region" aria-label="กำลังรอยืนยันคำสั่ง 2FA">
-              <div className="mfa-action-head">
-                <ShieldCheck size={20} />
-                <strong>
-                  {actionState.kind === 'enroll'
-                    ? 'กำลังเปิดใช้งาน Passkey'
-                    : actionState.kind === 'add_passkey'
-                    ? 'กำลังเพิ่ม Passkey ใหม่'
-                    : 'ยืนยันเพื่อปิดการยืนยันสองชั้น'}
-                </strong>
-              </div>
-              {actionState.error ? (
-                <p role="alert" className="error" style={{ margin: '8px 0' }}>
-                  {actionState.error}
-                </p>
-              ) : null}
-              {actionState.approvalStatus === 'pending' && actionState.approvalMessage ? (
-                <p role="status" className="admin-mfa-waiting">
-                  {actionState.approvalMessage}
-                </p>
-              ) : null}
-              <div className="mfa-btn-row">
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={actionState.busy}
-                  onClick={() => rustAdmin.openMfaActionPopup()}
-                >
-                  {actionState.busy ? (
-                    <LoaderCircle size={15} className="spin" />
-                  ) : (
-                    <Fingerprint size={15} />
+          {actionState && (() => {
+            const actionBlocked = actionState.busy || actionState.popupOpen;
+            const showPasskeyButtons = actionState.kind !== 'disable' || actionState.methods?.passkey !== false;
+            const showAppButton = actionState.kind === 'disable' && actionState.methods?.appApproval !== false;
+            const actionSecondsLeft = Math.max(0, Math.ceil((actionState.expiresAt - actionNow) / 1000));
+            return (
+              <div className="mfa-action-card" role="region" aria-label="กำลังรอยืนยันคำสั่ง 2FA">
+                <div className="mfa-action-head">
+                  <ShieldCheck size={20} />
+                  <strong>
+                    {actionState.kind === 'enroll'
+                      ? 'กำลังเปิดใช้งาน Passkey'
+                      : actionState.kind === 'add_passkey'
+                      ? 'กำลังเพิ่ม Passkey ใหม่'
+                      : 'ยืนยันเพื่อปิดการยืนยันสองชั้น'}
+                  </strong>
+                  <span role="timer" className="small muted" style={{ marginLeft: 'auto' }}>
+                    เหลือ {Math.floor(actionSecondsLeft / 60)}:{String(actionSecondsLeft % 60).padStart(2, '0')}
+                  </span>
+                </div>
+                {actionState.error ? (
+                  <p role="alert" className="error" style={{ margin: '8px 0' }}>
+                    {actionState.error}
+                  </p>
+                ) : null}
+                {actionState.popupOpen ? (
+                  <p role="status" className="admin-mfa-waiting">
+                    กำลังรอผลจากหน้าต่างยืนยัน หากต้องการใช้วิธีอื่นในหน้านี้ กรุณาปิดหน้าต่างยืนยันก่อน
+                  </p>
+                ) : null}
+                {actionState.approvalStatus === 'pending' && actionState.approvalMessage ? (
+                  <p role="status" className="admin-mfa-waiting">
+                    {actionState.approvalMessage}
+                  </p>
+                ) : null}
+                <div className="mfa-btn-row">
+                  {showPasskeyButtons && (
+                    <>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={actionState.busy}
+                        onClick={() => rustAdmin.openMfaActionPopup()}
+                      >
+                        {actionState.busy ? (
+                          <LoaderCircle size={15} className="spin" />
+                        ) : (
+                          <Fingerprint size={15} />
+                        )}
+                        {actionState.popupOpen ? 'กลับไปหน้าต่างยืนยัน' : 'เปิดหน้าต่างยืนยัน'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionState.busy}
+                        onClick={() => rustAdmin.openMfaActionPopup('hybrid')}
+                      >
+                        <QrCode size={15} />
+                        ใช้มือถือสแกน QR
+                      </button>
+                    </>
                   )}
-                  {actionState.popupOpen ? 'กลับไปหน้าต่างยืนยัน' : 'เปิดหน้าต่างยืนยัน'}
-                </button>
-                <button
-                  type="button"
-                  disabled={actionState.busy}
-                  onClick={() => rustAdmin.openMfaActionPopup('hybrid')}
-                >
-                  <QrCode size={15} />
-                  ใช้มือถือสแกน QR
-                </button>
-                {actionState.kind === 'disable' && (
+                  {showAppButton && (
+                    <button
+                      type="button"
+                      disabled={actionBlocked}
+                      onClick={() => void rustAdmin.requestActionAppApproval()}
+                    >
+                      <Smartphone size={15} />
+                      อนุมัติผ่านแอป CampusMate
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={actionState.busy || actionState.popupOpen}
-                    onClick={() => void rustAdmin.requestActionAppApproval()}
+                    onClick={() => rustAdmin.cancelMfaAction()}
                   >
-                    <Smartphone size={15} />
-                    อนุมัติผ่านแอป CampusMate
+                    ยกเลิก
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => rustAdmin.cancelMfaAction()}
-                >
-                  ยกเลิก
-                </button>
-              </div>
+                </div>
 
-              {actionState.kind === 'disable' && (
-                <div className="mfa-action-fallbacks">
-                  {actionState.methods?.totp && (
+                {actionState.kind === 'disable' && (
+                  <div className="mfa-action-fallbacks">
+                    {actionState.methods?.totp && (
+                      <form
+                        className="mfa-inline-form"
+                        onSubmit={e => {
+                          e.preventDefault();
+                          if (actionBlocked || disableTotpCode.replace(/\D/g, '').length !== 6) return;
+                          const clean = disableTotpCode;
+                          setDisableTotpCode('');
+                          void rustAdmin.verifyActionTotp(clean);
+                        }}
+                      >
+                        <input
+                          aria-label="รหัส 6 หลัก Authenticator เพื่อปิด 2FA"
+                          placeholder="รหัส 6 หลักจาก Authenticator"
+                          inputMode="numeric"
+                          maxLength={8}
+                          value={disableTotpCode}
+                          disabled={actionBlocked}
+                          onChange={e => setDisableTotpCode(e.target.value)}
+                        />
+                        <button type="submit" disabled={actionBlocked || disableTotpCode.replace(/\D/g, '').length !== 6}>
+                          ยืนยันรหัส 6 หลัก
+                        </button>
+                      </form>
+                    )}
                     <form
                       className="mfa-inline-form"
                       onSubmit={e => {
                         e.preventDefault();
-                        const clean = disableTotpCode;
-                        setDisableTotpCode('');
-                        void rustAdmin.verifyActionTotp(clean);
+                        if (actionBlocked || !disableRecoveryCode.trim()) return;
+                        const clean = disableRecoveryCode;
+                        setDisableRecoveryCode('');
+                        void rustAdmin.recoverMfaAction(clean);
                       }}
                     >
                       <input
-                        aria-label="รหัส 6 หลัก Authenticator เพื่อปิด 2FA"
-                        placeholder="รหัส 6 หลักจาก Authenticator"
-                        inputMode="numeric"
-                        maxLength={8}
-                        value={disableTotpCode}
-                        onChange={e => setDisableTotpCode(e.target.value)}
+                        aria-label="รหัสกู้คืนเพื่อปิด 2FA"
+                        placeholder="หรือใช้รหัสกู้คืนหนึ่งชุด"
+                        value={disableRecoveryCode}
+                        disabled={actionBlocked}
+                        onChange={e => setDisableRecoveryCode(e.target.value)}
                       />
-                      <button type="submit" disabled={actionState.busy || actionState.popupOpen}>
-                        ยืนยันรหัส 6 หลัก
+                      <button type="submit" disabled={actionBlocked || !disableRecoveryCode.trim()}>
+                        ใช้รหัสกู้คืน
                       </button>
                     </form>
-                  )}
-                  <form
-                    className="mfa-inline-form"
-                    onSubmit={e => {
-                      e.preventDefault();
-                      const clean = disableRecoveryCode;
-                      setDisableRecoveryCode('');
-                      void rustAdmin.recoverMfaAction(clean);
-                    }}
-                  >
-                    <input
-                      aria-label="รหัสกู้คืนเพื่อปิด 2FA"
-                      placeholder="หรือใช้รหัสกู้คืนหนึ่งชุด"
-                      value={disableRecoveryCode}
-                      onChange={e => setDisableRecoveryCode(e.target.value)}
-                    />
-                    <button type="submit" disabled={actionState.busy || actionState.popupOpen}>
-                      ใช้รหัสกู้คืน
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {recoveryCodes && recoveryCodes.length > 0 && (
             <div className="mfa-recovery-box" role="region" aria-label="รหัสสำรองชุดใหม่">

@@ -275,7 +275,34 @@ async fn totp_is_enabled(db: &mut PgConnection, uid: &str) -> Result<bool, ApiEr
             .await?;
     Ok(enabled)
 }
-async fn available_methods(db: &mut PgConnection, uid: &str) -> Result<Value, ApiError> {
+async fn has_other_trusted_session(
+    db: &mut PgConnection,
+    uid: &str,
+    challenge_family: Uuid,
+) -> Result<bool, ApiError> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1
+            FROM sessions s
+            JOIN mfa_families f ON f.family_id=s.family_id AND f.user_id=s.user_id
+            WHERE s.user_id=$1
+              AND s.family_id<>$2
+              AND s.revoked_at IS NULL
+              AND s.used_at IS NULL
+              AND s.refresh_expires_at>now()
+        )",
+    )
+    .bind(uid)
+    .bind(challenge_family)
+    .fetch_one(db)
+    .await?;
+    Ok(exists)
+}
+async fn available_methods(
+    db: &mut PgConnection,
+    uid: &str,
+    challenge_family: Uuid,
+) -> Result<Value, ApiError> {
     let rp = rp_id().unwrap_or_default();
     let usable_passkeys: i64 =
         sqlx::query_scalar("SELECT count(*) FROM mfa_credentials WHERE user_id=$1 AND rp_id=$2")
@@ -284,11 +311,23 @@ async fn available_methods(db: &mut PgConnection, uid: &str) -> Result<Value, Ap
             .fetch_one(&mut *db)
             .await?;
     let totp = totp_is_enabled(&mut *db, uid).await?;
+    let app_approval = has_other_trusted_session(&mut *db, uid, challenge_family).await?;
+    let account = sqlx::query("SELECT email,email_verified,role FROM accounts WHERE id=$1")
+        .bind(uid)
+        .fetch_optional(&mut *db)
+        .await?;
+    let email_recovery = account.is_some_and(|row| {
+        let email: String = row.get("email");
+        let email_verified: bool = row.get("email_verified");
+        let role: String = row.get("role");
+        role == "user" && !crate::admin::is_super_admin(&email, email_verified)
+    });
     Ok(json!({
         "passkey": usable_passkeys > 0,
         "usablePasskeys": usable_passkeys,
         "totp": totp,
-        "appApproval": true,
+        "appApproval": app_approval,
+        "emailRecovery": email_recovery,
     }))
 }
 async fn ticket(
@@ -322,7 +361,7 @@ async fn ticket(
         "kind": kind,
     });
     if kind == "login" || kind == "disable" {
-        out["methods"] = available_methods(db, uid).await?;
+        out["methods"] = available_methods(db, uid, family).await?;
     }
     Ok(out)
 }
@@ -701,11 +740,13 @@ pub async fn totp_setup(
     let sealed = state.mfa_secret.seal_totp(&user.uid, &raw)?;
     let secret_b32 = base32_encode(&raw);
     sqlx::query(
-        "INSERT INTO mfa_totp(user_id,pending_secret_sealed,pending_expires_at,enabled,updated_at)
-         VALUES($1,$2,now()+interval '15 minutes',false,now())
+        "INSERT INTO mfa_totp(user_id,pending_secret_sealed,pending_expires_at,enabled,failures,locked_until,updated_at)
+         VALUES($1,$2,now()+interval '15 minutes',false,0,NULL,now())
          ON CONFLICT(user_id) DO UPDATE
          SET pending_secret_sealed=excluded.pending_secret_sealed,
              pending_expires_at=excluded.pending_expires_at,
+             failures=0,
+             locked_until=NULL,
              updated_at=now()
          WHERE NOT mfa_totp.enabled",
     )
@@ -745,7 +786,7 @@ pub async fn totp_confirm(
         .fetch_one(&mut *tx)
         .await?;
     let row = sqlx::query(
-        "SELECT enabled,pending_secret_sealed,pending_expires_at>now() AS pending_live
+        "SELECT enabled,pending_secret_sealed,pending_expires_at>now() AS pending_live,failures
          FROM mfa_totp WHERE user_id=$1 FOR UPDATE",
     )
     .bind(&user.uid)
@@ -777,6 +818,28 @@ pub async fn totp_confirm(
         .ok_or_else(ApiError::internal)?;
     let now_secs = Utc::now().timestamp();
     let Some(matched_step) = verify_totp_code(&secret, &input.code, now_secs, None) else {
+        let next_failures = row.get::<i32, _>("failures") + 1;
+        if next_failures >= 5 {
+            sqlx::query(
+                "UPDATE mfa_totp
+                 SET pending_secret_sealed=NULL,pending_expires_at=NULL,failures=0,updated_at=now()
+                 WHERE user_id=$1 AND NOT enabled",
+            )
+            .bind(&user.uid)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Err(ApiError::new(
+                "failed-precondition",
+                "กรอกรหัส 6 หลักผิดหลายครั้ง กรุณาสร้าง QR ตั้งค่าใหม่",
+            ));
+        }
+        sqlx::query("UPDATE mfa_totp SET failures=$2,updated_at=now() WHERE user_id=$1 AND NOT enabled")
+            .bind(&user.uid)
+            .bind(next_failures)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         return Err(ApiError::new(
             "permission-denied",
             "รหัส 6 หลักไม่ถูกต้อง กรุณาตรวจสอบเวลาบนอุปกรณ์หรือลองรหัสล่าสุด",
@@ -984,23 +1047,35 @@ async fn locked_ticket(
 fn patch_registration_options(options: &mut Value, mode: Option<&str>) {
     // Enable synced discoverable credentials (Google Password Manager, iCloud Keychain,
     // Windows Hello) so a passkey registered on one device syncs and works cross-device.
-    if let Some(sel) = options
-        .pointer_mut("/publicKey/authenticatorSelection")
-        .and_then(Value::as_object_mut)
-    {
-        sel.insert("residentKey".into(), json!("required"));
-    }
-    if let Some(pk) = options
+    let Some(pk) = options
         .pointer_mut("/publicKey")
         .and_then(Value::as_object_mut)
-    {
-        let hints = match mode {
-            Some("hybrid") => json!(["hybrid"]),
-            Some("platform") => json!(["client-device"]),
-            _ => json!(["client-device", "hybrid"]),
-        };
-        pk.insert("hints".into(), hints);
+    else {
+        return;
+    };
+    let sel = pk
+        .entry("authenticatorSelection")
+        .or_insert_with(|| json!({}));
+    if let Some(sel_obj) = sel.as_object_mut() {
+        sel_obj.insert("residentKey".into(), json!("required"));
+        sel_obj.insert("requireResidentKey".into(), json!(true));
+        sel_obj.insert("userVerification".into(), json!("required"));
+        match mode {
+            Some("hybrid") => {
+                sel_obj.insert("authenticatorAttachment".into(), json!("cross-platform"));
+            }
+            Some("platform") => {
+                sel_obj.insert("authenticatorAttachment".into(), json!("platform"));
+            }
+            _ => {}
+        }
     }
+    let hints = match mode {
+        Some("hybrid") => json!(["hybrid"]),
+        Some("platform") => json!(["client-device"]),
+        _ => json!(["client-device", "hybrid"]),
+    };
+    pk.insert("hints".into(), hints);
 }
 
 fn patch_authentication_options(options: &mut Value, mode: Option<&str>) {
@@ -1010,6 +1085,7 @@ fn patch_authentication_options(options: &mut Value, mode: Option<&str>) {
     else {
         return;
     };
+    pk.insert("userVerification".into(), json!("required"));
     let force_hybrid = mode == Some("hybrid");
     pk.insert(
         "hints".into(),
@@ -1209,7 +1285,10 @@ pub async fn finish(
                         Err(denied())
                     }
                 }
-                Ok(_) => Err(denied()),
+                Ok(_) => Err(ApiError::new(
+                    "permission-denied",
+                    "อุปกรณ์ไม่ได้ยืนยันตัวตนผู้ใช้ (PIN / Face ID / ลายนิ้วมือ) กรุณาลองใหม่หรือใช้วิธีอื่น",
+                )),
                 Err(error) => Err(error),
             };
             (res, Vec::new())
@@ -1263,7 +1342,9 @@ pub async fn totp_verify(
     }
     let challenge_id: Uuid = row.get("id");
     let totp = sqlx::query(
-        "SELECT secret_sealed,enabled,last_used_step,failures,locked_until>now() AS is_locked
+        "SELECT secret_sealed,enabled,last_used_step,failures,
+                locked_until>now() AS is_locked,
+                (locked_until IS NOT NULL AND locked_until<=now()) AS lock_expired
          FROM mfa_totp WHERE user_id=$1 FOR UPDATE",
     )
     .bind(&uid)
@@ -1289,8 +1370,12 @@ pub async fn totp_verify(
         .ok_or_else(ApiError::internal)?;
     let supplied = input.totp_code.as_deref().unwrap_or_default();
     let Some(matched_step) = verify_totp_code(&secret, supplied, Utc::now().timestamp(), last_used_step) else {
-        let failures: i32 = totp.get("failures");
-        let next_failures = failures + 1;
+        let prev_failures: i32 = if totp.get::<Option<bool>, _>("lock_expired") == Some(true) {
+            0
+        } else {
+            totp.get("failures")
+        };
+        let next_failures = prev_failures + 1;
         sqlx::query(
             "UPDATE mfa_totp SET failures=$2,locked_until=CASE WHEN $2>=5 THEN now()+interval '5 minutes' ELSE NULL END,updated_at=now() WHERE user_id=$1",
         )
@@ -1346,6 +1431,7 @@ pub async fn app_approval_request(
         return Err(denied());
     }
     let challenge_id: Uuid = row.get("id");
+    let challenge_family: Uuid = row.get("family_id");
     let expires_at: DateTime<Utc> = row.get("expires_at");
     if row.get::<Option<String>, _>("proof_hash").is_none() {
         sqlx::query("UPDATE mfa_challenges SET proof_hash=$2 WHERE id=$1 AND proof_hash IS NULL")
@@ -1375,6 +1461,12 @@ pub async fn app_approval_request(
                 "expiresAt": expires_at.to_rfc3339(),
             })));
         }
+        if !has_other_trusted_session(&mut tx, &uid, challenge_family).await? {
+            return Err(ApiError::new(
+                "failed-precondition",
+                "ไม่พบอุปกรณ์อื่นที่เข้าสู่ระบบ CampusMate ค้างไว้ กรุณาใช้วิธีอื่น",
+            ));
+        }
         let cool: bool = prev.get("cool");
         if !cool {
             sqlx::query(
@@ -1387,6 +1479,12 @@ pub async fn app_approval_request(
         }
         (prev_id, prev_status, !cool)
     } else {
+        if !has_other_trusted_session(&mut tx, &uid, challenge_family).await? {
+            return Err(ApiError::new(
+                "failed-precondition",
+                "ไม่พบอุปกรณ์อื่นที่เข้าสู่ระบบ CampusMate ค้างไว้ กรุณาใช้วิธีอื่น",
+            ));
+        }
         let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO mfa_login_approvals(id,challenge_id,user_id,status,client_label,kind,expires_at)
@@ -1450,7 +1548,8 @@ pub async fn app_approval_status(
     let mut tx = state.db.begin().await?;
     lock_account(&mut tx, &uid).await?;
     let row = sqlx::query(
-        "SELECT id,kind,family_id,user_id,proof_hash,verified_at,failures
+        "SELECT id,kind,family_id,user_id,proof_hash,verified_at,failures,
+                (verified_at IS NOT NULL AND now()-verified_at >= interval '6 seconds') AS can_reissue
          FROM mfa_challenges
          WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE",
     )
@@ -1469,6 +1568,7 @@ pub async fn app_approval_status(
     let already_verified = row
         .get::<Option<DateTime<Utc>>, _>("verified_at")
         .is_some();
+    let can_reissue = row.get::<Option<bool>, _>("can_reissue") == Some(true);
     let failures: i32 = row.get("failures");
     let approval = sqlx::query(
         "SELECT id,status,expires_at FROM mfa_login_approvals WHERE challenge_id=$1 FOR UPDATE",
@@ -1498,7 +1598,7 @@ pub async fn app_approval_status(
         return Err(denied());
     }
     if status == "approved" {
-        if already_verified {
+        if already_verified && !can_reissue {
             tx.commit().await?;
             return Ok(Json(json!({
                 "approvalId": approval_id.to_string(),
@@ -1507,7 +1607,7 @@ pub async fn app_approval_status(
         }
         let code = auth::new_token()?;
         sqlx::query(
-            "UPDATE mfa_challenges SET verified_at=now(),exchange_hash=$2,ceremony=NULL WHERE id=$1",
+            "UPDATE mfa_challenges SET verified_at=now(),exchange_hash=$2,ceremony=NULL WHERE id=$1 AND used_at IS NULL",
         )
         .bind(challenge_id)
         .bind(digest(&code))
@@ -1533,15 +1633,22 @@ pub async fn pending_approvals(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let user = auth::authenticate_session(&state, &headers).await?;
+    let current_family: Option<Uuid> =
+        sqlx::query_scalar("SELECT family_id FROM sessions WHERE access_hash=$1")
+            .bind(auth::bearer_hash(&headers)?)
+            .fetch_optional(&state.db)
+            .await?;
     let rows = sqlx::query(
         "SELECT a.id,a.client_label,a.kind,a.created_at,a.expires_at
          FROM mfa_login_approvals a
          JOIN mfa_challenges c ON c.id=a.challenge_id
          WHERE a.user_id=$1 AND a.status='pending' AND a.expires_at>now()
            AND c.used_at IS NULL AND c.expires_at>now() AND c.failures<5
+           AND ($2::uuid IS NULL OR c.family_id<>$2)
          ORDER BY a.created_at DESC LIMIT 10",
     )
     .bind(&user.uid)
+    .bind(current_family)
     .fetch_all(&state.db)
     .await?;
     let items: Vec<Value> = rows
@@ -1966,6 +2073,19 @@ pub async fn exchange(
         if (kind == "enroll" && is_enabled) || (kind == "add_passkey" && !is_enabled) {
             return Err(denied());
         }
+        if kind == "add_passkey" {
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM mfa_credentials WHERE user_id=$1")
+                    .bind(&uid)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if count >= MAX_PASSKEYS_PER_ACCOUNT {
+                return Err(ApiError::new(
+                    "failed-precondition",
+                    "คุณมี passkey ครบจำนวนสูงสุดแล้ว (10 ชุด) กรุณาลบชุดที่ไม่ได้ใช้ก่อนเพิ่มใหม่",
+                ));
+            }
+        }
         let passkey: Passkey = serde_json::from_value(
             row.get::<Option<Value>, _>("new_passkey")
                 .ok_or_else(denied)?,
@@ -1974,8 +2094,11 @@ pub async fn exchange(
         let cred_id = URL_SAFE_NO_PAD.encode(passkey.cred_id().as_ref());
         let label: String = row.get("new_label");
         let transports: Value = row.get("new_transports");
-        sqlx::query(
-            "INSERT INTO mfa_credentials(credential_id,user_id,passkey,rp_id,label,transports) VALUES($1,$2,$3,$4,$5,$6)",
+        let inserted: Option<String> = sqlx::query_scalar(
+            "INSERT INTO mfa_credentials(credential_id,user_id,passkey,rp_id,label,transports)
+             VALUES($1,$2,$3,$4,$5,$6)
+             ON CONFLICT(credential_id) DO NOTHING
+             RETURNING credential_id",
         )
         .bind(&cred_id)
         .bind(&uid)
@@ -1983,8 +2106,14 @@ pub async fn exchange(
         .bind(rp_id()?)
         .bind(label)
         .bind(transports)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        if inserted.is_none() {
+            return Err(ApiError::new(
+                "already-exists",
+                "Passkey นี้ถูกเพิ่มไว้ในบัญชีแล้ว กรุณาใช้อุปกรณ์หรือ passkey อื่น",
+            ));
+        }
         added_credential_id = Some(cred_id);
         if kind == "enroll" {
             sqlx::query(
@@ -2187,7 +2316,23 @@ mod tests {
             reg["publicKey"]["authenticatorSelection"]["residentKey"],
             "required"
         );
+        assert_eq!(
+            reg["publicKey"]["authenticatorSelection"]["requireResidentKey"],
+            true
+        );
+        assert_eq!(
+            reg["publicKey"]["authenticatorSelection"]["userVerification"],
+            "required"
+        );
         assert_eq!(reg["publicKey"]["hints"], json!(["client-device", "hybrid"]));
+
+        let mut reg_hybrid = json!({ "publicKey": {} });
+        patch_registration_options(&mut reg_hybrid, Some("hybrid"));
+        assert_eq!(
+            reg_hybrid["publicKey"]["authenticatorSelection"]["authenticatorAttachment"],
+            "cross-platform"
+        );
+        assert_eq!(reg_hybrid["publicKey"]["hints"], json!(["hybrid"]));
 
         let mut auth = json!({
             "publicKey": {
@@ -2199,6 +2344,7 @@ mod tests {
             }
         });
         patch_authentication_options(&mut auth, None);
+        assert_eq!(auth["publicKey"]["userVerification"], "required");
         assert_eq!(
             auth["publicKey"]["hints"],
             json!(["hybrid", "client-device", "security-key"])

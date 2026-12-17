@@ -158,6 +158,58 @@ test('passkeyMfa forwards add_passkey and hybrid mode when requested', async () 
   assert.equal(sent.get('kind'), 'add_passkey');
   assert.equal(sent.get('mode'), 'hybrid');
 });
+test('mfa.html restores hash from sessionStorage on reload, filters methods, and handles Enter + denied', async () => {
+  const script = readFileSync('rust-backend/web/mfa.html', 'utf8').replace('{{WEB_ORIGINS}}', JSON.stringify(['https://getcampusmate.app'])).match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
+  const storeMap = new Map();
+  const sessionStorage = {
+    getItem: k => storeMap.has(k) ? storeMap.get(k) : null,
+    setItem: (k, v) => storeMap.set(k, String(v)),
+    removeItem: k => storeMap.delete(k),
+  };
+  const proof = 'c'.repeat(64), state = 'd'.repeat(64);
+  const runPage = (hash) => {
+    const elements = new Map(), sent = [], requests = [];
+    const $ = id => {
+      if (!elements.has(id)) {
+        const el = { hidden: false, value: '', disabled: false, open: false, textContent: '', listeners: {}, addEventListener(name, handler) { this.listeners[name] = handler; this[name] = handler; } };
+        elements.set(id, el);
+      }
+      return elements.get(id);
+    };
+    const loc = { hash, pathname: '/v1/mfa/page' };
+    vm.runInNewContext(script, {
+      URLSearchParams, Uint8Array, atob, btoa, setTimeout, clearTimeout, sessionStorage,
+      document: { getElementById: $ },
+      location: loc,
+      history: { replaceState: () => { loc.hash = ''; } },
+      window: { opener: { postMessage: (data, target) => sent.push({ data, target }), focus() {} }, addEventListener() {} },
+      navigator: {},
+      fetch: async (path, options) => {
+        requests.push({ path, body: JSON.parse(options.body) });
+        if (path.endsWith('/totp')) return { ok: true, json: async () => ({ code: exchangeCode }) };
+        return { ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+      },
+    });
+    return { $, sent, requests };
+  };
+  // First load with hash & method hints (TOTP only: m=t)
+  const first = runPage(`#ticket=${ticket}&proof=${proof}&state=${state}&kind=login&webOrigin=https%3A%2F%2Fgetcampusmate.app&m=t`);
+  assert.equal(first.$('verify').hidden, true);
+  assert.equal(first.$('totp-box').hidden, false);
+  assert.equal(first.$('totp-box').open, true);
+  assert.equal(first.$('app-approval-box').hidden, true);
+  assert.equal(first.$('email-recovery').hidden, true);
+  assert.ok(!first.$('copy').textContent.includes('เว็บแอดมิน'));
+  // Reload with empty hash restores from sessionStorage and supports Enter on totp-code!
+  const reloaded = runPage('');
+  assert.equal(reloaded.$('error').textContent, '');
+  assert.equal(reloaded.$('totp-verify').disabled, false);
+  reloaded.$('totp-code').value = '654321';
+  await reloaded.$('totp-code').listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(reloaded.requests[0].path, '/v1/mfa/ceremony/totp');
+  assert.equal(reloaded.sent[0].data.type, 'campusmate:mfa-result');
+  assert.equal(storeMap.size, 0);
+});
 test('MFA status uses GET and never invents disabled state on network failure or malformed responses', async () => {
   const f = serviceFixture({ status: { enabled: true, available: true } }); assert.equal((await f.exported.getMfaStatus()).enabled, true);
   assert.equal(f.calls[0].options.method, 'GET');

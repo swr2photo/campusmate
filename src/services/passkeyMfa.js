@@ -15,6 +15,17 @@ export async function performPasskeyMfa(challenge, request, { origin, mode, isCu
   if (!isCurrent()) throw Object.assign(new Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });
   const hashParams = { ticket: challenge.ticket, proof, state, kind: challenge.kind };
   if (mode === 'hybrid') hashParams.mode = 'hybrid';
+  if (challenge?.methods && typeof challenge.methods === 'object') {
+    const flags = [];
+    if (challenge.methods.passkey) flags.push('p');
+    if (challenge.methods.totp) flags.push('t');
+    if (challenge.methods.appApproval) flags.push('a');
+    if (challenge.methods.emailRecovery) flags.push('e');
+    hashParams.m = flags.join(',');
+  }
+  if (Number.isFinite(challenge?.expiresIn) && challenge.expiresIn > 0) {
+    hashParams.exp = String(Date.now() + Math.min(challenge.expiresIn, 300) * 1000);
+  }
   url.hash = new URLSearchParams(hashParams).toString();
   const result = await WebBrowser.openAuthSessionAsync(url.toString(), 'campusmate://mfa-callback');
   if (!isCurrent()) throw Object.assign(new Error('บัญชีเปลี่ยนแล้ว กรุณาเริ่มใหม่'), { code: 'account-changed' });

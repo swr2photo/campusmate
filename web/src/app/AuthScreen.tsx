@@ -109,6 +109,7 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
   const [mfa, setMfa] = useState<MfaPending | null>(null);
   const [mfaTotpCode, setMfaTotpCode] = useState('');
   const [mfaRecoveryCode, setMfaRecoveryCode] = useState('');
+  const [mfaNow, setMfaNow] = useState(() => Date.now());
 
   // Verification pending state (for unverified institutional accounts)
   const [otpCode, setOtpCode] = useState('');
@@ -129,7 +130,11 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
     if (!mfa) {
       setMfaTotpCode('');
       setMfaRecoveryCode('');
+      return;
     }
+    setMfaNow(Date.now());
+    const timer = window.setInterval(() => setMfaNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, [!!mfa]);
 
   // Ensure selectedDomain stays locked inside selectedUni.emailDomains
@@ -537,8 +542,10 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
     const hasPasskey = mfa.methods ? Boolean(mfa.methods.passkey) : true;
     const hasTotp = Boolean(mfa.methods?.totp);
     const hasApp = mfa.methods ? Boolean(mfa.methods.appApproval) : true;
+    const hasEmailRecovery = Boolean(mfa.methods?.emailRecovery);
     const blocked = mfa.busy || mfa.popupOpen;
     const appPending = mfa.approvalStatus === 'pending';
+    const secondsLeft = Math.max(0, Math.ceil((mfa.expiresAt - mfaNow) / 1000));
 
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background px-5 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground">
@@ -565,11 +572,11 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
           )}
           {mfa.popupOpen && (
             <p role="status" className="mt-3 rounded-xl bg-primary/10 px-3 py-2 text-xs font-semibold text-primary">
-              กำลังรอผลจากหน้าต่างยืนยัน หากยังไม่มีหน้าต่าง ให้กดปุ่มด้านล่าง
+              กำลังรอผลจากหน้าต่างยืนยัน หากยังไม่มีหน้าต่างให้กดปุ่มด้านล่าง หรือปิดหน้าต่างก่อนหากต้องการกรอกรหัสในหน้านี้
             </p>
           )}
 
-          {hasPasskey && (
+          {hasPasskey ? (
             <div className="mt-5 flex flex-col gap-2">
               <button
                 type="button"
@@ -590,6 +597,10 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
                 ใช้มือถือสแกน QR (เครื่องอื่น)
               </button>
             </div>
+          ) : (
+            <p className="mt-4 text-center text-xs leading-relaxed text-muted-foreground">
+              บัญชีนี้ใช้การยืนยันผ่านแอป Authenticator หรือการอนุมัติจากแอป CampusMate
+            </p>
           )}
 
           {hasApp && (
@@ -606,7 +617,7 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
 
           {hasTotp && (
             <details open={!hasPasskey} className="mt-4 border-t border-border pt-3">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-bold text-foreground">
+              <summary className={`flex cursor-pointer items-center gap-1.5 text-xs font-bold text-foreground ${blocked ? 'opacity-50' : ''}`}>
                 <Smartphone size={14} /> ใช้รหัส 6 หลักจากแอป Authenticator
               </summary>
               <form
@@ -627,7 +638,7 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
                   onChange={(e) => setMfaTotpCode(e.target.value)}
                   disabled={blocked}
                   placeholder="รหัส 6 หลัก (เช่น 123456)"
-                  className="w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-primary"
+                  className="w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-primary disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -641,7 +652,7 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
           )}
 
           <details className="mt-3 border-t border-border pt-3">
-            <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-bold text-muted-foreground">
+            <summary className={`flex cursor-pointer items-center gap-1.5 text-xs font-bold text-muted-foreground ${blocked ? 'opacity-50' : ''}`}>
               <KeyRound size={14} /> ใช้รหัสกู้คืนแทน
             </summary>
             <form
@@ -659,7 +670,7 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
                 onChange={(e) => setMfaRecoveryCode(e.target.value)}
                 disabled={blocked}
                 placeholder="XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX"
-                className="w-full rounded-2xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-primary"
+                className="w-full rounded-2xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-primary disabled:opacity-50"
               />
               <button
                 type="submit"
@@ -671,13 +682,29 @@ export function AuthScreen({ pendingUser, blockedNotice, onClearBlockedNotice }:
             </form>
           </details>
 
-          <button
-            type="button"
-            onClick={cancelMfa}
-            className="mt-4 w-full text-center text-xs font-bold text-muted-foreground hover:text-foreground"
-          >
-            ยกเลิก
-          </button>
+          {hasEmailRecovery && (
+            <button
+              type="button"
+              disabled={mfa.busy}
+              onClick={() => openMfaPopup('email')}
+              className="mt-3 w-full text-center text-[11px] font-semibold text-primary hover:underline disabled:opacity-40"
+            >
+              ไม่มีทั้ง passkey และรหัสกู้คืน? กู้คืนทางอีเมล
+            </button>
+          )}
+
+          <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-3">
+            <span role="timer" aria-label="เวลาที่เหลือในการยืนยัน" className="text-[11px] font-medium text-muted-foreground">
+              เหลือเวลา {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+            </span>
+            <button
+              type="button"
+              onClick={cancelMfa}
+              className="text-xs font-bold text-muted-foreground hover:text-foreground"
+            >
+              ยกเลิก
+            </button>
+          </div>
         </section>
       </div>
     );

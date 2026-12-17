@@ -5,6 +5,7 @@ export type MfaMethods = {
   usablePasskeys?: number;
   totp: boolean;
   appApproval: boolean;
+  emailRecovery?: boolean;
 };
 export type AdminMfaState = {
   email: string;
@@ -55,6 +56,16 @@ function defaultClientLabel(browser?: Window): string {
   if (/Firefox\//i.test(ua)) return 'เว็บแอดมิน CampusMate (Firefox)';
   if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) return 'เว็บแอดมิน CampusMate (Safari)';
   return 'เว็บแอดมิน CampusMate';
+}
+
+function encodeMethodHints(methods?: MfaMethods): string | null {
+  if (!methods || typeof methods !== 'object') return null;
+  const flags: string[] = [];
+  if (methods.passkey) flags.push('p');
+  if (methods.totp) flags.push('t');
+  if (methods.appApproval) flags.push('a');
+  if (methods.emailRecovery) flags.push('e');
+  return flags.join(',');
 }
 
 // Only verified sessions enter tab storage. A pending MFA ticket, verifier and
@@ -235,7 +246,20 @@ export function createAdminAuth(options: Options) {
   }
   async function receive(event: MessageEvent) {
     const data = event.data;
-    if (event.origin !== origin || data?.type !== 'campusmate:mfa-result' || !HEX.test(data.code || '')) return;
+    if (event.origin !== origin || !data || typeof data !== 'object') return;
+    if (data.type === 'campusmate:mfa-denied') {
+      const item = pending;
+      if (item && item.popup && event.source === item.popup && data.state === item.state) {
+        finishPending(item, Object.assign(Error('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาเริ่มเข้าสู่ระบบใหม่'), { code: 'permission-denied' }));
+        return;
+      }
+      const act = actionPending;
+      if (act && act.popup && event.source === act.popup && data.state === act.state) {
+        finishAction(act, undefined, Object.assign(Error('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาลองใหม่อีกครั้ง'), { code: 'permission-denied' }));
+      }
+      return;
+    }
+    if (data.type !== 'campusmate:mfa-result' || !HEX.test(data.code || '')) return;
     const item = pending;
     if (item && !item.view.busy && item.popup && event.source === item.popup && data.state === item.state) {
       item.view.busy = true; item.view.error = ''; stopPolling(item); emitMfa();
@@ -296,7 +320,15 @@ export function createAdminAuth(options: Options) {
       timer: ReturnType<typeof setTimeout>;
       pollTimer: ReturnType<typeof setTimeout> | null;
       pollToken: number;
-      view: { busy: boolean; popupOpen: boolean; error: string };
+      view: {
+        busy: boolean;
+        popupOpen: boolean;
+        error: string;
+        expiresAt: number;
+        methods?: MfaMethods;
+        approvalStatus?: '' | 'pending' | 'approved' | 'denied';
+        approvalMessage?: string;
+      };
     },
     kind: string,
     mode: 'hybrid' | undefined,
@@ -307,9 +339,16 @@ export function createAdminAuth(options: Options) {
     if (item.view.busy) return;
     guard(item.epoch);
     const desiredMode: '' | 'hybrid' = mode === 'hybrid' ? 'hybrid' : '';
+    stopPolling(item);
+    item.view.approvalStatus = '';
+    item.view.approvalMessage = '';
     if (item.popup) {
       try {
-        if (!item.popup.closed && item.lastMode === desiredMode) { item.popup.focus(); return; }
+        if (!item.popup.closed && (desiredMode === '' || item.lastMode === desiredMode)) {
+          item.popup.focus();
+          onEmit();
+          return;
+        }
       } catch { /* Reopen below. */ }
       closePopup(item);
     }
@@ -323,6 +362,9 @@ export function createAdminAuth(options: Options) {
       webOrigin: browser.location.origin,
     };
     if (desiredMode === 'hybrid') params.mode = 'hybrid';
+    const hints = encodeMethodHints(item.view.methods);
+    if (hints !== null) params.m = hints;
+    if (item.view.expiresAt > now()) params.exp = String(item.view.expiresAt);
     url.hash = new URLSearchParams(params).toString();
     item.popup = browser.open(url.toString(), '_blank', 'popup,width=480,height=740');
     if (!item.popup) { item.view.error = fallbackMsg; onEmit(); return; }
@@ -348,10 +390,12 @@ export function createAdminAuth(options: Options) {
     isActive: () => boolean,
     onEmit: () => void,
     onApproved: (code: string) => Promise<void>,
+    onDenied: () => void,
   ) {
     stopPolling(item);
     const token = item.pollToken;
     let consecutiveFailures = 0;
+    let claimedRetries = 0;
     const scheduleNext = () => {
       item.pollTimer = setTimeout(async () => {
         if (!isActive() || item.pollToken !== token || epoch !== item.epoch) return;
@@ -368,12 +412,23 @@ export function createAdminAuth(options: Options) {
             await onApproved(status.code);
             return;
           }
+          if (status?.status === 'already-claimed') {
+            claimedRetries++;
+            if (claimedRetries >= 5) {
+              item.view.approvalStatus = '';
+              item.view.approvalMessage = '';
+              item.view.error = 'คำขอยืนยันนี้ถูกประมวลผลไปแล้ว กรุณาเริ่มเข้าสู่ระบบใหม่';
+              stopPolling(item);
+              onEmit();
+              return;
+            }
+            scheduleNext();
+            return;
+          }
+          claimedRetries = 0;
           if (status?.status === 'denied') {
-            item.view.approvalStatus = 'denied';
-            item.view.approvalMessage = '';
-            item.view.error = 'คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาเริ่มเข้าสู่ระบบใหม่';
             stopPolling(item);
-            onEmit();
+            onDenied();
             return;
           }
           scheduleNext();
@@ -381,6 +436,8 @@ export function createAdminAuth(options: Options) {
           if (!isActive() || item.pollToken !== token || epoch !== item.epoch) return;
           consecutiveFailures++;
           if (consecutiveFailures >= 4) {
+            item.view.approvalStatus = '';
+            item.view.approvalMessage = '';
             item.view.error = err?.message || 'ตรวจสอบสถานะจากแอปไม่สำเร็จ กรุณาลองกดส่งคำขออีกครั้ง';
             stopPolling(item);
             onEmit();
@@ -445,14 +502,17 @@ export function createAdminAuth(options: Options) {
       };
       actionPending = act;
       emitAction();
-      openChallengePopup(
-        act,
-        expectedKind,
-        mode,
-        () => actionPending === act,
-        emitAction,
-        'เบราว์เซอร์บล็อกหน้าต่างยืนยัน กดปุ่ม "เปิดหน้าต่างยืนยัน" ด้านล่างเพื่อดำเนินการต่อ',
-      );
+      const shouldAutoOpenPopup = expectedKind !== 'disable' || methods?.passkey !== false;
+      if (shouldAutoOpenPopup) {
+        openChallengePopup(
+          act,
+          expectedKind,
+          mode,
+          () => actionPending === act,
+          emitAction,
+          'เบราว์เซอร์บล็อกหน้าต่างยืนยัน กดปุ่ม "เปิดหน้าต่างยืนยัน" ด้านล่างเพื่อดำเนินการต่อ',
+        );
+      }
     });
   }
 
@@ -568,6 +628,9 @@ export function createAdminAuth(options: Options) {
           async code => {
             try { await exchange(item, code); } catch (err) { finishPending(item, err); }
           },
+          () => {
+            finishPending(item, Object.assign(Error('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาเริ่มเข้าสู่ระบบใหม่'), { code: 'permission-denied' }));
+          },
         );
       } catch (error: any) {
         if (pending !== item) return;
@@ -605,6 +668,9 @@ export function createAdminAuth(options: Options) {
           emitAction,
           async code => {
             try { await exchangeAction(act, code); } catch (err) { finishAction(act, undefined, err); }
+          },
+          () => {
+            finishAction(act, undefined, Object.assign(Error('คำขอยืนยันถูกปฏิเสธจากแอปมือถือ กรุณาลองใหม่อีกครั้ง'), { code: 'permission-denied' }));
           },
         );
       } catch (error: any) {

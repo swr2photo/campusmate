@@ -1,5 +1,6 @@
 import { compareConversationsByActivity } from '../utils/conversationOrder';
 import { MAX_GALLERY_PHOTOS } from '../data/profilePhotos';
+import { canonicalGender } from '../data/genders';
 import { interestCardsShown, sanitizeInterestCards } from '../data/profileInterestCards';
 import { withServerFaceVerification } from '../utils/faceVerificationState';
 import { createReplySnapshot } from '../utils/messageReply';
@@ -1068,7 +1069,7 @@ function matchesPreferences(profile, preferences = {}, currentUserProfile = null
   const activities = preferences.activities instanceof Set ? preferences.activities : new Set(preferences.activities || []);
   const paces = preferences.paces instanceof Set ? preferences.paces : new Set(preferences.paces || []);
 
-  if (genders.size && !genders.has(profile.gender)) return false;
+  if (genders.size && !genders.has(canonicalGender(profile.gender))) return false;
   if (years.size && !years.has(profile.year)) return false;
 
   if (activities.size) {

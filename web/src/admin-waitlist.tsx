@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -338,8 +338,6 @@ export function AdminWaitlist({ api, busy, refreshKey, onNotice, onError }: Prop
   const appleDeviceCount = useMemo(() => {
     return rows.filter((r) => parseUserAgent(r.userAgent).isApple).length;
   }, [rows]);
-
-  const otherCount = rows.length - psuCount;
 
   return (
     <div>

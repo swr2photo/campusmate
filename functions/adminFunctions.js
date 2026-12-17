@@ -62,9 +62,11 @@ export const adminConsole = onCall({ region: 'asia-southeast1', maxInstances: 5,
   if(op==='previewAccountDeletion')return previewAccountDeletion({db,auth:getAuth(),actor,uid:data.uid});
   if(op==='deleteAccount')return deleteAccount({db,auth:getAuth(),actor,data});
   if(op==='setAdminRole'){
+    if(!isSuper)throw new HttpsError('permission-denied','เฉพาะผู้ดูแลสูงสุดเท่านั้นที่เปลี่ยนสิทธิ์ผู้ดูแลได้');
     const targetUid=id(data.uid);
     if(typeof data.isAdmin!=='boolean')throw new HttpsError('invalid-argument','ต้องระบุค่าสิทธิ์แอดมิน (true/false)');
     const targetUser=await getAuth().getUser(targetUid);
+    if(isSuperAdminEmail(targetUser.email)&&!data.isAdmin)throw new HttpsError('failed-precondition','ไม่สามารถถอดสิทธิ์ผู้ดูแลสูงสุดได้');
     const wasAdmin=targetUser.customClaims?.admin===true;
     const note=typeof data.note==='string'?data.note.trim().slice(0,2000):'';
     const nextClaims={...(targetUser.customClaims||{}),admin:data.isAdmin};

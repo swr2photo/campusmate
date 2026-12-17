@@ -372,6 +372,7 @@ pub async fn save(
     if let Some(profile) = input.profile.as_object_mut() {
         profile.retain(|key, value| derived.get(key) != Some(value));
     }
+    crate::media_sign::canonicalize_profile_media_fields(&mut input.profile);
     validate_profile(&input.profile)?;
     let mut tx = state.db.begin().await?;
     crate::auth::lock_business_session(&mut tx, &headers, &principal.uid).await?;
@@ -387,10 +388,11 @@ pub async fn save(
     }
     if let Some(selected) = input.profile.pointer("/matchingPreferences/university").and_then(Value::as_str).filter(|s| *s != "own") {
         let previous_university: Option<String> = sqlx::query_scalar("SELECT raw#>>'{matchingPreferences,university}' FROM profiles WHERE user_id=$1").bind(&principal.uid).fetch_one(&mut *tx).await?;
+        let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
         let record = sqlx::query_scalar::<_,Value>("SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE").bind(&principal.uid).fetch_optional(&mut *tx).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let has_passport = policy::has_plan_feature(record.as_ref(), "campusPassport", now_ms)
-            || policy::has_plan_feature(record.as_ref(), "advancedFilters", now_ms);
+        let has_passport = policy::has_configured_plan_feature(record.as_ref(), Some(&plus_config), "campusPassport", now_ms)
+            || policy::has_configured_plan_feature(record.as_ref(), Some(&plus_config), "advancedFilters", now_ms);
         if previous_university.as_deref() != Some(selected) && selected != crate::education::id(&principal.email) && !has_passport { return Err(ApiError::plus_required("campusPassport")); }
         if selected != "all" && !crate::education::known(selected) { return Err(ApiError::invalid("มหาวิทยาลัยไม่ถูกต้อง")); }
     }
@@ -472,6 +474,7 @@ pub async fn visibility(
         .bind(&principal.uid)
         .fetch_one(&mut *tx)
         .await?;
+    let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
     let record = sqlx::query_scalar::<_, Value>(
         "SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE",
     )
@@ -479,8 +482,9 @@ pub async fn visibility(
     .fetch_optional(&mut *tx)
     .await?;
     if input.mode == "incognito"
-        && !policy::has_plan_feature(
+        && !policy::has_configured_plan_feature(
             record.as_ref(),
+            Some(&plus_config),
             "incognito",
             chrono::Utc::now().timestamp_millis(),
         )
@@ -578,10 +582,12 @@ pub async fn membership(
         .bind(&principal.uid)
         .fetch_optional(&state.db)
         .await?;
+    let plus_config = policy::load_plus_features_config(&state.db).await;
     let now = chrono::Utc::now().timestamp_millis();
     Ok(Json(
         json!({"plan":if policy::is_plus_active(record.as_ref(),now){"plus"}else{"free"},"features":{
-        "advancedFilters":policy::has_plan_feature(record.as_ref(),"advancedFilters",now),"incognito":policy::has_plan_feature(record.as_ref(),"incognito",now)}}),
+        "advancedFilters":policy::has_configured_plan_feature(record.as_ref(),Some(&plus_config),"advancedFilters",now),
+        "incognito":policy::has_configured_plan_feature(record.as_ref(),Some(&plus_config),"incognito",now)}}),
     ))
 }
 

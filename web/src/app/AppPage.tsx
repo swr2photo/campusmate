@@ -1,12 +1,13 @@
 import { Suspense, lazy, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Users, Heart, MessageCircle, UserRound, MapPin, Moon, Sun, X, RotateCw, LogOut } from 'lucide-react';
+import { Users, Heart, MessageCircle, UserRound, MapPin, Moon, Sun, X, RotateCw, LogOut, Settings } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { currentUser, signOut, subscribe, rpc, type Principal } from './api';
 import { AuthScreen } from './AuthScreen';
 import { DiscoveryDeck } from './DiscoveryDeck';
 import { LikesTab, type IncomingLike } from './LikesTab';
-import { ChatTab, type Conversation } from './ChatTab';
+import { ChatTab, withRoomPreview, type Conversation, type RoomPreview } from './ChatTab';
 import { ProfileTab, type MyProfile } from './ProfileTab';
+import type { ThemeMode } from './ProfileSettingsSection';
 import { PlacesTab } from './PlacesTab';
 import { AppSidebar, type AppTab } from './AppSidebar';
 import { findInstitutionByEmail, isAllowedInstitutionEmail } from './institutions.mjs';
@@ -19,6 +20,18 @@ import { FaceVerificationGate } from './FaceVerificationGate';
 import { stopTrack } from './trackPreview';
 import { LoadBoundary } from './LoadBoundary';
 import { PlusModal } from './PlusModal';
+import { PromotionsModal } from './PromotionsModal';
+import {
+  clearPendingPromo,
+  extractPromoTokenFromSearch,
+  readPendingPromo,
+  savePendingPromo,
+  subscribePromotionsOpen,
+} from './promoApi';
+import { FaceUpgradeBanner, MaintenanceScreen } from './SiteNotices';
+import { applyClientResetIfNeeded, fetchSiteStatus, type SiteStatus } from './siteStatus';
+import { webAnalyticsManager } from '../lib/analytics-manager';
+import { syncGa4ConsentFromProfile, trackGa4PageView } from '../lib/ga4';
 
 // Only first-time users need the setup wizard, so it loads on demand.
 const ProfileSetupWizard = lazy(() => import('./ProfileSetupWizard').then((m) => ({ default: m.ProfileSetupWizard })));
@@ -63,14 +76,24 @@ const TABS: { key: Tab; label: string; subtitle: string; icon: typeof Users }[] 
   { key: 'likes', label: 'ถูกใจ', subtitle: 'คนที่ส่งความรู้สึกดีๆ มาให้คุณ', icon: Heart },
   { key: 'chat', label: 'แชต', subtitle: 'กล่องข้อความสนทนาแบบเข้ารหัส E2EE', icon: MessageCircle },
   { key: 'places', label: 'กิจกรรม', subtitle: 'สถานที่จริงในวิทยาเขตและจุดนัดพบแนะนำ', icon: MapPin },
-  { key: 'profile', label: 'โปรไฟล์', subtitle: 'ข้อมูลส่วนตัว การ์ดความสนใจ และความปลอดภัย 2FA', icon: UserRound },
+  { key: 'profile', label: 'โปรไฟล์', subtitle: 'ข้อมูลส่วนตัว รูปภาพ และการ์ดความสนใจของฉัน', icon: UserRound },
 ];
+
+const SETTINGS_TAB_META: { key: Tab; label: string; subtitle: string; icon: typeof Users } = {
+  key: 'settings',
+  label: 'การตั้งค่า',
+  subtitle: 'จัดการบัญชี การหาเพื่อน ศูนย์ความปลอดภัย 2FA และการแจ้งเตือน',
+  icon: Settings,
+};
 
 function readInitialDarkMode(): boolean {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === 'dark') return true;
     if (saved === 'light') return false;
+    if (saved === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
   } catch {}
   return typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 }
@@ -84,10 +107,13 @@ export function AppPage() {
   const [user, setUser] = useState<Principal | null>(currentUser);
   const [blockedNotice, setBlockedNotice] = useState('');
   const [tab, setTab] = useState<Tab>('home');
+  const [promotionsOpen, setPromotionsOpen] = useState(false);
+  const [promoToken, setPromoToken] = useState<string | null>(null);
   const [likesCount, setLikesCount] = useState<number>(0);
   const [likePreview, setLikePreview] = useState<string | undefined>(undefined);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [conversations, setConversations] = useState<Conversation[] | null>(null);
+  const roomPreviewsRef = useRef<Record<string, RoomPreview>>({});
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -100,8 +126,28 @@ export function AppPage() {
   // profile goes to the setup wizard first, as in the phone app.
   const [profileStatus, setProfileStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [profileAttempt, setProfileAttempt] = useState(0);
+  const [siteStatus, setSiteStatus] = useState<SiteStatus | null>(null);
 
   useEffect(() => subscribe(setUser), []);
+
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      fetchSiteStatus()
+        .then((next) => {
+          if (!active) return;
+          setSiteStatus(next);
+          applyClientResetIfNeeded(next.webSystem);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const isTextField = (element: EventTarget | null) =>
@@ -133,6 +179,23 @@ export function AppPage() {
     });
   };
 
+  const applyThemePreference = (mode: ThemeMode) => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {}
+    if (mode === 'dark') {
+      setDarkMode(true);
+    } else if (mode === 'light') {
+      setDarkMode(false);
+    } else {
+      const prefersDark =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      setDarkMode(prefersDark);
+    }
+  };
+
   const allowedUser = Boolean(user && isAllowedInstitutionEmail(user.email));
   const authorizedUser = Boolean(allowedUser && user?.emailVerified);
 
@@ -157,7 +220,7 @@ export function AppPage() {
         setLikePreview(likePhoto(likesRes.pendingLikes?.find((like) => likePhoto(like))));
       }
       if (Array.isArray(chatsRes?.conversations)) {
-        const rooms = chatsRes.conversations;
+        const rooms = chatsRes.conversations.map((room) => withRoomPreview(room, roomPreviewsRef.current[room.id]));
         setConversations(rooms);
         setUnreadCount(rooms.reduce((sum, c) => sum + (c.unreadCounts?.[user.uid] || 0), 0));
       }
@@ -204,6 +267,79 @@ export function AppPage() {
       stopRealtime();
     };
   }, [authorizedUser, refreshBadges]);
+
+  useEffect(() => {
+    return subscribePromotionsOpen((token) => {
+      setPromoToken(token ?? null);
+      setPromotionsOpen(true);
+    });
+  }, []);
+
+  // Persist any promo/referral query parameter immediately so it survives email login and first-time setup.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const token = extractPromoTokenFromSearch(window.location.search);
+    if (!token) return;
+    savePendingPromo(token);
+    const params = new URLSearchParams(window.location.search);
+    for (const key of ['promo', 'qr', 'cmqr', 'ref', 'd']) {
+      params.delete(key);
+    }
+    const cleanSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, []);
+
+  const canShowMainApp =
+    authorizedUser &&
+    siteStatus?.notice?.kind !== 'maintenance' &&
+    profileStatus === 'ready' &&
+    !needsProfileSetup(profileSummary);
+
+  // Enable GA4 only after authenticated profile PDPA acceptance (unless opted out in Settings).
+  useEffect(() => {
+    if (profileStatus !== 'ready' || !profileSummary) return;
+    const accepted = Boolean(
+      (profileSummary as { consentAcceptedAt?: unknown }).consentAcceptedAt,
+    );
+    syncGa4ConsentFromProfile(accepted);
+  }, [profileStatus, profileSummary]);
+
+  useEffect(() => {
+    if (!canShowMainApp) return;
+    webAnalyticsManager.setScreen(tab);
+    webAnalyticsManager.track('screen_view', { screen_name: tab }, tab);
+    trackGa4PageView(`/app/${tab}`, `CampusMate · ${tab}`);
+  }, [canShowMainApp, tab]);
+
+  useEffect(() => {
+    if (canShowMainApp && promotionsOpen) {
+      webAnalyticsManager.track(
+        'promo_modal_opened',
+        { has_token: Boolean(promoToken) },
+        tab,
+      );
+    }
+  }, [canShowMainApp, promotionsOpen, promoToken, tab]);
+
+  useEffect(() => {
+    if (!canShowMainApp || typeof window === 'undefined') return;
+    const urlToken = extractPromoTokenFromSearch(window.location.search);
+    const token = urlToken || readPendingPromo();
+    if (!token) return;
+    clearPendingPromo();
+    setPromoToken(token);
+    setPromotionsOpen(true);
+    if (urlToken) {
+      const params = new URLSearchParams(window.location.search);
+      for (const key of ['promo', 'qr', 'cmqr', 'ref', 'd']) {
+        params.delete(key);
+      }
+      const cleanSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [canShowMainApp]);
 
   // Online status: this tab reports itself while visible, like the phone app.
   useEffect(() => {
@@ -286,6 +422,13 @@ export function AppPage() {
     [refreshBadges],
   );
 
+  const handleRoomPreview = useCallback((roomId: string, preview: RoomPreview) => {
+    roomPreviewsRef.current[roomId] = preview;
+    setConversations((current) =>
+      current?.map((room) => (room.id === roomId ? withRoomPreview(room, preview) : room)) ?? current,
+    );
+  }, []);
+
   const openRoom = useCallback(
     (roomId: string | null) => {
       setActiveRoomId(roomId);
@@ -313,6 +456,11 @@ export function AppPage() {
     );
   }
 
+  const maintenanceNotice = siteStatus?.notice?.kind === 'maintenance' ? siteStatus.notice : null;
+  if (maintenanceNotice && user.role !== 'admin') {
+    return <MaintenanceScreen notice={maintenanceNotice} isAdmin={false} onContinue={() => undefined} />;
+  }
+
   if (profileStatus !== 'ready') {
     return (
       <ProfileGateScreen
@@ -334,6 +482,7 @@ export function AppPage() {
             user={user}
             initialProfile={profileSummary ?? {}}
             onComplete={(profile) => {
+              clearPendingPromo();
               setProfileSummary(profile);
               setTab('home');
               setDiscoveryRefresh((n) => n + 1);
@@ -345,16 +494,19 @@ export function AppPage() {
     );
   }
 
-  const activeTabMeta = TABS.find((t) => t.key === tab) || TABS[0];
+  const activeTabMeta = tab === 'settings' ? SETTINGS_TAB_META : TABS.find((t) => t.key === tab) || TABS[0];
   const institution = findInstitutionByEmail(user.email);
   const displayTitle =
     profileSummary?.nickname || profileSummary?.name || user.email.split('@')[0] || 'นักศึกษา';
   const sidebarSubtitle = [profileSummary?.faculty, institution?.shortName].filter(Boolean).join(' · ') || 'โปรไฟล์ของฉัน';
-  const showDesktopTitleBar = tab === 'likes' || tab === 'places' || tab === 'profile';
+  const showDesktopTitleBar = tab === 'likes' || tab === 'places' || tab === 'profile' || tab === 'settings';
 
   return (
-    <FaceVerificationGate profile={profileSummary ?? {}} onProfileChange={setProfileSummary} onSignOut={() => void signOut()}>
-      <div className="flex min-h-dvh bg-background font-sans text-foreground selection:bg-primary/20 selection:text-primary md:h-dvh md:overflow-hidden">
+    <>
+      <FaceUpgradeBanner system={siteStatus?.webSystem} needsVerification={!profileSummary?.isFaceVerified} avatarUri={profileSummary?.avatarUri} />
+      <FaceVerificationGate profile={profileSummary ?? {}} onProfileChange={setProfileSummary} onSignOut={() => void signOut()}>
+      {maintenanceNotice && <p role="status" className="fixed inset-x-0 bottom-0 z-[90] bg-destructive px-4 py-2 text-center text-xs font-bold text-white">โหมดปรับปรุงเปิดอยู่ ผู้ใช้ทั่วไปจะเห็นหน้าปิดปรับปรุง</p>}
+      <div className="flex min-h-(--cm-app-h) bg-background font-sans text-foreground selection:bg-primary/20 selection:text-primary md:h-(--cm-app-h) md:overflow-hidden">
         <AppSidebar
           userId={user.uid}
           displayTitle={displayTitle}
@@ -371,11 +523,12 @@ export function AppPage() {
           onOpenRoom={openRoom}
           onToggleTheme={toggleTheme}
           onSignOut={() => void signOut()}
+          onConversationsRefresh={() => void refreshBadges()}
           presence={chatPresence}
         />
 
         {/* Main area */}
-        <div ref={mainScrollRef} className="flex min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto md:scrollbar-subtle">
+        <div ref={mainScrollRef} className="flex min-w-0 flex-1 flex-col md:h-(--cm-app-h) md:overflow-y-auto md:scrollbar-subtle">
           {/* Mobile Top Header (< md) */}
           <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border/80 bg-card/85 px-4 py-3 pt-[calc(env(safe-area-inset-top)+8px)] backdrop-blur-xl transition-colors md:hidden">
             <div className="flex items-center gap-2.5">
@@ -412,6 +565,19 @@ export function AppPage() {
               >
                 {darkMode ? <Sun size={15} /> : <Moon size={15} />}
               </button>
+              <button
+                type="button"
+                onClick={() => navigate(tab === 'settings' ? 'profile' : 'settings')}
+                aria-label="การตั้งค่า"
+                title="การตั้งค่า"
+                className={`grid size-8 place-items-center rounded-full border transition ${
+                  tab === 'settings'
+                    ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                    : 'border-border bg-background/70 text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Settings size={15} />
+              </button>
             </div>
           </header>
 
@@ -422,14 +588,36 @@ export function AppPage() {
                 <h1 className="text-base font-black leading-tight tracking-tight text-foreground">{activeTabMeta.label}</h1>
                 <p className="truncate text-xs text-muted-foreground">{activeTabMeta.subtitle}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate('home')}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
-              >
-                <X size={14} />
-                กลับไปหาเพื่อน
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                {tab === 'profile' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('settings')}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
+                  >
+                    <Settings size={14} />
+                    การตั้งค่า
+                  </button>
+                )}
+                {tab === 'settings' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('profile')}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
+                  >
+                    <UserRound size={14} />
+                    โปรไฟล์ของฉัน
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate('home')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
+                >
+                  <X size={14} />
+                  กลับไปหาเพื่อน
+                </button>
+              </div>
             </header>
           )}
 
@@ -464,9 +652,20 @@ export function AppPage() {
             {tab === 'chat' && (
               <ChatTab
                 userId={user.uid}
+                myProfile={
+                  profileSummary
+                    ? {
+                        id: user.uid,
+                        nickname: profileSummary.nickname,
+                        name: profileSummary.name,
+                        avatarUri: myAvatar,
+                      }
+                    : undefined
+                }
                 activeRoomId={activeRoomId}
                 onActiveRoomChange={setActiveRoomId}
                 onBadgesRefresh={() => void refreshBadges()}
+                onRoomPreview={handleRoomPreview}
                 presence={chatPresence}
               />
             )}
@@ -483,21 +682,33 @@ export function AppPage() {
                 onEnableLocation={() => void enableLocation()}
               />
             )}
-            {tab === 'profile' && (
+            {(tab === 'profile' || tab === 'settings') && (
               <ProfileTab
                 userId={user.uid}
                 email={user.email}
                 emailVerified={user.emailVerified}
+                view={tab === 'settings' ? 'settings' : 'profile'}
+                onOpenSettings={() => navigate('settings')}
+                onBackToProfile={() => navigate('profile')}
                 onSignOut={() => void signOut()}
                 onProfileSync={setProfileSummary}
                 onOpenLikes={() => navigate('likes')}
                 onOpenChat={() => openRoom(null)}
+                onThemeChange={applyThemePreference}
               />
             )}
           </main>
         </div>
 
         <PlusModal />
+        <PromotionsModal
+          open={promotionsOpen}
+          initialQrToken={promoToken}
+          onClose={() => {
+            setPromotionsOpen(false);
+            setPromoToken(null);
+          }}
+        />
 
         {/* Mobile Floating Glass Tab Bar (< md), same as the phone app */}
         <nav
@@ -539,6 +750,7 @@ export function AppPage() {
           </div>
         </nav>
       </div>
-    </FaceVerificationGate>
+      </FaceVerificationGate>
+    </>
   );
 }

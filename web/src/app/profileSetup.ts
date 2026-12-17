@@ -58,7 +58,7 @@ export const GENDER_OPTIONS = [
 ];
 export const BIO_STARTERS = ['กำลังหาเพื่อนไปทำกิจกรรมด้วยกัน', 'ชอบลองร้านใหม่ ๆ แถวมหาลัย', 'ทักมาคุยกันได้เลยนะ'];
 
-export type SetupStepId = 'intro' | 'photos' | 'verify' | 'lifestyle' | 'interests' | 'music';
+export type SetupStepId = 'intro' | 'photos' | 'verify' | 'lifestyle' | 'interests' | 'music' | 'referral';
 
 export const SETUP_STEPS: { id: SetupStepId; title: string; subtitle: string }[] = [
   { id: 'intro', title: 'ยินดีต้อนรับสู่ CampusMate!', subtitle: 'มาทำความรู้จักกันสักนิด ใช้เวลาไม่ถึง 2 นาที' },
@@ -67,6 +67,7 @@ export const SETUP_STEPS: { id: SetupStepId; title: string; subtitle: string }[]
   { id: 'lifestyle', title: 'ชอบทำอะไรบ้าง?', subtitle: 'เลือกได้หลายอย่าง เพื่อเจอเพื่อนที่ชอบเหมือนกัน' },
   { id: 'interests', title: 'สิ่งที่คุณสนใจ', subtitle: 'เพิ่มได้ทีละหมวด ข้ามได้ถ้ายังไม่อยากกรอก' },
   { id: 'music', title: 'เพลงที่ฟังวนบ่อย ๆ', subtitle: 'แชร์เพลงโปรดให้เพื่อนรู้จักสไตล์คุณ ข้ามขั้นนี้ไปก่อนก็ได้' },
+  { id: 'referral', title: 'คนที่แนะนำคุณ', subtitle: 'เลือกเพื่อนที่แนะนำหรือสแกน QR เพื่อรับทดลอง CampusMate Plus ฟรี 1 วัน (ข้ามได้)' },
 ];
 
 type ProfileLike = {

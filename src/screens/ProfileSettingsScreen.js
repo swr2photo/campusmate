@@ -18,6 +18,7 @@ const ICON = {
   account: '#2869C7',
   username: '#5B5CE2',
   matching: '#F47C6B',
+  promo: '#E11D48',
   visibility: '#18A878',
   notifications: '#E5484D',
   appearance: '#6C63FF',
@@ -85,6 +86,12 @@ export default function ProfileSettingsScreen({ onLogout, onToast }) {
     <SettingsFrame title="การตั้งค่า" error={error || syncError}>
       {syncError ? <SettingsGroup><SettingsRow icon="arrow.clockwise" iconColor={ICON.account} label="โหลดการตั้งค่าอีกครั้ง" onPress={retry} last /></SettingsGroup> : null}
 
+      <SettingsSection title="โปรโมชั่นพิเศษ">
+        <SettingsGroup>
+          <SettingsRow icon="gift.fill" iconColor={ICON.promo} label="โปรโมชั่นพิเศษ & คิวอาร์แนะนำเพื่อน" value="สแกน QR" onPress={() => router.push('/promotions')} last />
+        </SettingsGroup>
+      </SettingsSection>
+
       <SettingsSection title="บัญชีของฉัน">
         <SettingsGroup>
           <SettingsRow icon="person.crop.circle.fill" iconColor={ICON.account} label="บัญชีและความปลอดภัย" onPress={() => router.push('/account-security')} />
@@ -131,7 +138,7 @@ export default function ProfileSettingsScreen({ onLogout, onToast }) {
 
       <SettingsGroup><SettingsRow label="ออกจากระบบ" centered onPress={requestLogout} last /></SettingsGroup>
       <View style={styles.version}>
-        <FeatureIcon name="flame.fill" size={22} color={SETTINGS_RED} />
+        <FeatureIcon name="sparkles" size={16} color={palette.muted} />
         <Text style={[styles.versionText, { color: palette.muted }]}>CampusMate เวอร์ชัน {version}</Text>
       </View>
       <SettingsGroup><SettingsRow label="ลบบัญชี" danger centered onPress={() => router.push('/account-security')} last /></SettingsGroup>
@@ -140,6 +147,7 @@ export default function ProfileSettingsScreen({ onLogout, onToast }) {
 }
 
 const styles = StyleSheet.create({
-  version: { alignItems: 'center', gap: 4, paddingVertical: 2 },
-  versionText: { fontSize: 14 },
+  version: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'center', paddingVertical: 4 },
+  versionIcon: { alignItems: 'center', borderRadius: 12, height: 24, justifyContent: 'center', width: 24 },
+  versionText: { fontSize: 13, fontWeight: '600' },
 });

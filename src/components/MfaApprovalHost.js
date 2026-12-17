@@ -139,8 +139,8 @@ export default function MfaApprovalHost() {
         >
           <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
           <View style={styles.header}>
-            <View style={[styles.badge, { backgroundColor: colors.primarySoft || 'rgba(37, 99, 235, 0.14)' }]}>
-              <FeatureIcon color={colors.primary} name="shield.lefthalf.filled" size={26} />
+            <View style={styles.badge}>
+              <FeatureIcon color={colors.ink} name="shield.lefthalf.filled" size={28} />
             </View>
             <Text style={[styles.title, { color: colors.ink }]}>
               {isDisable ? 'ยืนยันการปิดระบบ 2FA?' : 'ยืนยันการเข้าสู่ระบบ CampusMate?'}

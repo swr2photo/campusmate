@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import { dailyPick, pickDailyProfile } from '../src/utils/dailyPick.js';
 import { createPhotoVerification } from '../src/services/photoVerificationProtocol.mjs';
-import { isCommittedProfilePhoto } from '../src/utils/profilePhoto.js';
+import { canBypassPhotoVerification, isCommittedProfilePhoto } from '../src/utils/profilePhoto.js';
 const require = createRequire(import.meta.url), babel = require('@babel/core');
 function extract(file, predicate, mocks) {
   const source = readFileSync(file, 'utf8');
@@ -131,7 +131,7 @@ for (const [file, picker] of [
     let committed = { avatarUri: 'https://other.test/photo', isFaceVerified: true };
     const owner = { current: 'owner' };
     const mocks = {
-      isProcessingImage: false, profile: { id: 'owner' }, photoOwnerRef: owner,
+      isProcessingImage: false, profile: { id: 'owner' }, user: { id: 'owner' }, photoOwnerRef: owner,
       ImagePicker: { launchImageLibraryAsync: async () => ({ assets: [{ uri: 'file:///candidate.jpg' }] }) },
       validateImageSize: async () => ({ valid: true }), MAX_PROFILE_IMAGE_SIZE_MB: 30,
       compressProfileImage: async uri => uri, uploadGalleryImage: async () => 'https://candidate.test/photo',
@@ -141,7 +141,7 @@ for (const [file, picker] of [
       markFaceVerified: async () => committed, setAvatarUri: uri => { avatar = uri; },
       setFaceVerification: value => { passed = value; }, showToast() {}, onToast() {},
       busyWithPhoto: false, setUploadingSlot() {}, setProcessingPhotoIndex() {}, setLocalPhotoPreview() {}, setSaving() {},
-      requestPhotoPermission: async () => true, isCommittedProfilePhoto,
+      requestPhotoPermission: async () => true, canBypassPhotoVerification, canBypassVerification: () => false, isCommittedProfilePhoto,
     };
     await action(file, picker, mocks)();
     assert.equal(avatar, 'https://old.test/main'); assert.equal(shown, true);

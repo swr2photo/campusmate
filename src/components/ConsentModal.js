@@ -79,8 +79,8 @@ export default function ConsentModal({ visible, onAccept }) {
               bounces={false}
             >
               <View style={styles.headerRow}>
-                <View style={[styles.iconCircle, { backgroundColor: colors.primarySoft }]}>
-                  <FeatureIcon color={colors.primary} name="lock.shield.fill" size={28} />
+                <View style={styles.iconCircle}>
+                  <FeatureIcon color={colors.ink} name="lock.shield.fill" size={30} />
                 </View>
               </View>
 

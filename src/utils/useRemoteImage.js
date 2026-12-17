@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { Image } from 'expo-image';
 import * as FileSystem from 'expo-file-system/legacy';
-import { getRemoteImageRequestUrl, isLocalImageUri, isRemoteImageUrl, rewriteProfileImageUrl } from './imagePolicy';
+import {
+  getRemoteImageRequestUrl,
+  isCampusMateCdnUrl,
+  isLocalImageUri,
+  isRemoteImageUrl,
+  isSignedMediaUrlExpired,
+  rewriteProfileImageUrl,
+} from './imagePolicy';
+import { ensureSignedMediaUrl } from '../services/mediaSigningService';
 
 const cachedPaths = new Map();
 const pendingImages = new Map();
@@ -69,7 +77,15 @@ function asFileUri(path) {
 // SwiftUI images need a file URI. Reuse expo-image's persistent native cache
 // rather than downloading another copy into our own avatar directory.
 export async function prefetchRemoteImage(url, version) {
-  const requestUrl = getImageRequestUri(url, version);
+  const initialUrl = getImageRequestUri(url, version);
+  if (!initialUrl) return null;
+  const requestUrl = typeof ensureSignedMediaUrl === 'function'
+    && typeof isCampusMateCdnUrl === 'function'
+    && typeof isSignedMediaUrlExpired === 'function'
+    && isCampusMateCdnUrl(initialUrl)
+    && isSignedMediaUrlExpired(initialUrl, 60)
+    ? await ensureSignedMediaUrl(initialUrl)
+    : initialUrl;
   if (!requestUrl) return null;
   if (pendingImages.has(requestUrl)) return pendingImages.get(requestUrl);
   const generation = cacheGeneration;

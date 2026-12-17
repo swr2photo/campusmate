@@ -103,13 +103,17 @@ for (const name of ['handleMatch']) test(`${name} reports queued and failed acti
   const call = home.nodes.find(n => n.type === 'VariableDeclarator' && n.id?.name === name).init;
   for (const queued of [true, false]) {
     const messages = [];
+    let swipes = 0;
     const context = vm.createContext({ console: quiet, currentProfile: { id: 'target' }, actionInProgress: false,
       setActionInProgress: () => {}, matchProfile: async () => { if (!queued) throw new Error('failed'); return { queued: true }; },
       showToast: message => messages.push(message), router: { push() {} },
+      noteSwipe: () => { swipes += 1; },
     });
     vm.runInContext('globalThis.press = ' + home.code(call.arguments[0]), context);
     await context.press();
     assert.match(messages[0], queued ? /จะส่งเมื่อ/ : /ไม่สำเร็จ/);
+    // Only a like that went through counts toward the next deck ad.
+    assert.equal(swipes, queued ? 1 : 0);
   }
 });
 

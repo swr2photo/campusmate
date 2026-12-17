@@ -23,8 +23,11 @@ pub mod identity_provider;
 pub mod key_backup;
 pub mod interests;
 pub mod klipy;
+pub mod kv;
+pub mod llm;
 pub mod matching;
 pub mod media;
+pub mod media_sign;
 pub mod membership;
 pub mod mfa;
 pub mod migrate_import;
@@ -36,6 +39,7 @@ pub mod parties;
 pub mod policy;
 pub mod profiles;
 pub mod projection;
+pub mod promo;
 pub mod rooms;
 pub mod rpc;
 pub mod score;
@@ -44,6 +48,7 @@ pub mod settings;
 pub mod social;
 pub mod value;
 pub mod waitlist;
+pub mod web_system;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -63,6 +68,10 @@ use tower_http::{
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    /// Lag-tolerant reads (presence polling, admin dashboards). The same pool
+    /// as `db` unless `DATABASE_READ_URL` names a read replica; never use it
+    /// where a caller must see its own write.
+    pub db_read: PgPool,
     pub cursor: Arc<cursor::CursorSigner>,
     pub password_jobs: Arc<tokio::sync::Semaphore>,
     pub discovery_jobs: Arc<tokio::sync::Semaphore>,
@@ -75,6 +84,8 @@ pub struct AppState {
     pub events: Option<Arc<events::Hub>>,
     /// Profile/chat media storage; `None` keeps media routes unavailable.
     pub media: Option<Arc<media::MediaServices>>,
+    /// Signs CDN URLs (`cm-cdn-v1`) with expiry + on-the-fly image transforms.
+    pub media_signer: Option<Arc<media_sign::MediaSigner>>,
     pub monitor: Arc<observability::Monitor>,
     /// Seals PIN key-backup shares; `None` keeps backups at v2 (PIN only).
     pub key_backup: Option<Arc<key_backup::KeyBackupSecret>>,
@@ -93,17 +104,24 @@ pub async fn new_state(db: PgPool, secret: Vec<u8>) -> anyhow::Result<AppState> 
     })
     .await?
     .map_err(|_| anyhow::anyhow!("password hasher initialization failed"))?;
+    // Discovery ranking is CPU-bound; use the cores the machine has.
+    let cores = std::thread::available_parallelism()
+        .map(|cores| cores.get())
+        .unwrap_or(2)
+        .clamp(2, 16);
     Ok(AppState {
+        db_read: db.clone(),
         db,
         cursor: Arc::new(cursor::CursorSigner::new(secret)),
         password_jobs: Arc::new(tokio::sync::Semaphore::new(4)),
-        discovery_jobs: Arc::new(tokio::sync::Semaphore::new(2)),
+        discovery_jobs: Arc::new(tokio::sync::Semaphore::new(cores)),
         dummy_password_hash: Arc::new(dummy),
         identity: None,
         firebase_identity: None,
         google_identity: None,
         events: None,
         media: None,
+        media_signer: None,
         monitor: Arc::new(observability::Monitor::default()),
         key_backup: None,
         mfa_secret,
@@ -117,9 +135,18 @@ pub async fn throttle(
     maximum: i32,
 ) -> Result<(), error::ApiError> {
     let digest = hex::encode(Sha256::digest(format!("{kind}:{subject}")));
+    // Redis keeps hot counters off the primary database; PostgreSQL remains
+    // the fallback, so a Redis outage never disables rate limiting.
+    if let Some(count) = kv::fixed_window_hit(&digest).await {
+        return limit(count, maximum);
+    }
     let count: i32 = sqlx::query_scalar("INSERT INTO rate_limits(key,window_start,count) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.window_start=date_trunc('minute',now()) THEN rate_limits.count+1 ELSE 1 END,window_start=date_trunc('minute',now()) RETURNING count")
         .bind(digest).fetch_one(db).await?;
-    if count > maximum {
+    limit(i64::from(count), maximum)
+}
+
+fn limit(count: i64, maximum: i32) -> Result<(), error::ApiError> {
+    if count > i64::from(maximum) {
         return Err(error::ApiError::new(
             "resource-exhausted",
             "คำขอมากเกินไป กรุณารอสักครู่",
@@ -203,6 +230,14 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(2048))
         .layer(RequestBodyLimitLayer::new(2048))
         .layer(ConcurrencyLimitLayer::new(8));
+    // Signed partner calls to the PSU LLM; prompts carry curriculum context,
+    // so they get their own body limit and a small concurrency budget.
+    let llm = Router::new()
+        .route(llm::CHAT_PATH, post(llm::chat))
+        .route(llm::STATUS_PATH, get(llm::status))
+        .layer(DefaultBodyLimit::max(llm::MAX_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(llm::MAX_BODY_BYTES))
+        .layer(ConcurrencyLimitLayer::new(16));
     // Raw image uploads have their own size limit and never share the small
     // JSON limit below.
     let uploads = Router::new()
@@ -275,6 +310,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/auth/google", post(account::google))
         .route("/v1/events", get(events::stream))
+        .route("/v1/media/sign", post(media_sign::sign_urls_http))
         .route("/v1/me/profile", get(profiles::me).put(profiles::save))
         .route("/v1/me/visibility", put(profiles::visibility))
         .route(
@@ -346,10 +382,15 @@ pub fn router(state: AppState) -> Router {
         .merge(uploads)
         .merge(gestures)
         .merge(waitlist)
+        .merge(llm)
         .merge(education_route)
         .fallback(|| async {
             error::ApiError::new("unimplemented", "บริการนี้ยังไม่พร้อมสำหรับ backend ใหม่")
         })
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            media_sign::sign_media_responses,
+        ))
         .with_state(state)
         .layer(axum::middleware::from_fn(track_activity))
         .layer(admin_cors())

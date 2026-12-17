@@ -65,6 +65,15 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       };
     } catch (_) {}
   }
+  // Force an exact file path and skip platform variants (*.ios.js). Used by the
+  // Expo Go compatibility selectors so they can load the shared RN screens.
+  if (typeof moduleName === 'string' && moduleName.startsWith('campusmate-exact/')) {
+    const relativePath = moduleName.slice('campusmate-exact/'.length);
+    const filePath = path.resolve(path.dirname(context.originModulePath), relativePath);
+    if (fs.existsSync(filePath)) {
+      return { type: 'sourceFile', filePath };
+    }
+  }
   // RevenueCat's browser mode (Expo Go and web only) pulls in about 1 MB of web
   // SDK. Native builds use the RNPurchases module and never evaluate it.
   if (platform !== 'web' && moduleName === '@revenuecat/purchases-js-hybrid-mappings') {
@@ -88,7 +97,7 @@ const DefaultFileStore = config.cacheStores?.[0]?.constructor;
 if (DefaultFileStore) {
   config.cacheStores = [new DefaultFileStore({ root: metroCacheDirectory })];
 }
-config.maxWorkers = process.env.METRO_MAX_WORKERS ? parseInt(process.env.METRO_MAX_WORKERS, 10) : 4;
+config.maxWorkers = process.env.METRO_MAX_WORKERS ? parseInt(process.env.METRO_MAX_WORKERS, 10) : 2;
 
 // Worklets must install its runtime globals before Reanimated imports use them.
 // Lazy imports avoid the Expo eager-loading initialization cycle (upstream #9445).
@@ -100,6 +109,18 @@ config.transformer.getTransformOptions = async (...args) => {
     transform: { ...options.transform, inlineRequires: true },
   };
 };
+
+if (process.env.CAMPUSMATE_STARTUP_LOG_DIR && process.env.CAMPUSMATE_STARTUP_CAPTURE_ID) {
+  const { createStartupLogMiddleware } = require('./scripts/startup-log-middleware.cjs');
+  const capture = createStartupLogMiddleware({ root: projectRoot,
+    directory: process.env.CAMPUSMATE_STARTUP_LOG_DIR,
+    captureId: process.env.CAMPUSMATE_STARTUP_CAPTURE_ID });
+  const enhance = config.server.enhanceMiddleware;
+  config.server.enhanceMiddleware = (middleware, server) => {
+    const downstream = enhance ? enhance(middleware, server) : middleware;
+    return (req, res, next) => capture(req, res, () => downstream(req, res, next));
+  };
+}
 
 module.exports = config;
 

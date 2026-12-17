@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import { useTheme } from '../../../src/theme';
+import { androidLargeTitleHeaderOptions } from '../../../src/components/GlassStackHeader';
 import AppText from '../../../src/components/AppText';
 
 export default function DiscoverLayout() {
@@ -9,6 +10,7 @@ export default function DiscoverLayout() {
   return (
     <Stack
       screenOptions={{
+        ...androidLargeTitleHeaderOptions,
         headerShown: true,
         headerShadowVisible: false,
         headerTintColor: colors.ink,

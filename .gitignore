@@ -45,7 +45,7 @@ android/app/build/
 modules/*/android/build/
 modules/*/android/.cxx/
 modules/*/ios/build/
-ios/
+/ios/
 
 # Editor / tooling local state
 .idea/
@@ -61,6 +61,7 @@ report.*.json
 r2-worker/*
 !r2-worker/src/
 !r2-worker/src/index.js
+!r2-worker/src/cdn-signer.js
 !r2-worker/wrangler.toml
 !r2-worker/wrangler.jsonc
 !r2-worker/package.json
@@ -164,3 +165,16 @@ rust-backend/target/
 
 # Holds the Cloudflare tunnel token; keep it out of git (move it to fly secrets).
 fly-tunnel/fly.toml
+
+# Personal Claude Code settings (not shared)
+.claude/settings.local.json
+
+# Web env and local QA verification captures
+web/.env
+web/.env.*
+!web/.env.example
+verify_*.png
+current_screen.png
+.codex-shots/
+.native-tabs-check-*/
+.expo-export-check/

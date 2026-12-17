@@ -27,8 +27,8 @@ service cloud.firestore {
     }
 
     match /accountDeletionOtps/{userId} {
-      // The authenticated owner can manage their own deletion OTP document
-      allow read, write, delete: if isOwner(userId);
+      // Deletion OTP records are managed exclusively by trusted server APIs.
+      allow read, write: if false;
     }
 
     function isOwner(userId) {
@@ -997,7 +997,8 @@ service cloud.firestore {
 
     match /users/{userId}/notifications/{notificationId} {
       allow read: if isOwner(userId);
-      allow create, delete: if false;
+      allow create: if false;
+      allow delete: if isOwner(userId);
       allow update: if isOwner(userId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
         && request.resource.data.readAt == request.time;
@@ -1440,7 +1441,30 @@ service cloud.firestore {
           && request.resource.data.ciphertext.size() > 0
           && request.resource.data.ciphertext.size() <= 20000
           && request.resource.data.createdAt == request.time;
-        allow update, delete: if false;
+        function validOwnGroupReactionUpdate() {
+          let oldReactions = ('reactions' in resource.data) && resource.data.reactions is map ? resource.data.reactions : {};
+          let newReactions = ('reactions' in request.resource.data) && request.resource.data.reactions is map ? request.resource.data.reactions : {};
+          let oldTimes = ('reactionTimes' in resource.data) && resource.data.reactionTimes is map ? resource.data.reactionTimes : {};
+          let newTimes = ('reactionTimes' in request.resource.data) && request.resource.data.reactionTimes is map ? request.resource.data.reactionTimes : {};
+          return optionalMap(request.resource.data, 'reactions', 50)
+            && optionalMap(request.resource.data, 'reactionTimes', 50)
+            && optionalTimestamp(request.resource.data, 'updatedAt')
+            && newReactions.diff(oldReactions).affectedKeys().hasOnly([request.auth.uid])
+            && newTimes.diff(oldTimes).affectedKeys().hasOnly([request.auth.uid])
+            && (!(request.auth.uid in newReactions)
+              || newReactions[request.auth.uid] == null
+              || (newReactions[request.auth.uid] is string && newReactions[request.auth.uid].size() <= 16))
+            && (!(request.auth.uid in newTimes)
+              || newTimes[request.auth.uid] == null
+              || newTimes[request.auth.uid] is timestamp);
+        }
+
+        allow update: if groupMember()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'reactions', 'reactionTimes', 'updatedAt'
+          ])
+          && validOwnGroupReactionUpdate();
+        allow delete: if false;
       }
     }
 
@@ -1450,7 +1474,25 @@ service cloud.firestore {
     }
 
     match /reports/{reportId} {
-      allow create: if signedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data is map
+        && request.resource.data.keys().hasOnly([
+          'id', 'reporterId', 'reportedUserId', 'conversationId', 'messageId',
+          'mediaUrl', 'messageText', 'reason', 'details', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.reporterId == request.auth.uid
+        && (!('status' in request.resource.data) || request.resource.data.status == 'pending')
+        && optionalString(request.resource.data, 'id', 128)
+        && optionalString(request.resource.data, 'reportedUserId', 128)
+        && optionalString(request.resource.data, 'conversationId', 260)
+        && optionalString(request.resource.data, 'messageId', 128)
+        && optionalString(request.resource.data, 'mediaUrl', 2000)
+        && optionalString(request.resource.data, 'messageText', 5000)
+        && optionalString(request.resource.data, 'reason', 200)
+        && optionalString(request.resource.data, 'details', 2000)
+        && optionalTimestamp(request.resource.data, 'createdAt')
+        && optionalTimestamp(request.resource.data, 'updatedAt');
       allow read: if signedIn() && resource.data.reporterId == request.auth.uid;
       allow update, delete: if false;
     }
@@ -1473,24 +1515,59 @@ service cloud.firestore {
         resource.data.receiverId == request.auth.uid
       );
       allow create: if signedIn()
+        && request.resource.data is map
+        && request.resource.data.keys().hasOnly([
+          'id', 'callerId', 'receiverId', 'callerProfile', 'receiverProfile',
+          'callType', 'conversationId', 'status', 'offer', 'answer',
+          'createdAt', 'startedAt', 'endedAt', 'durationSeconds', 'endReason'
+        ])
         && request.auth.uid == request.resource.data.callerId
-        && request.resource.data.callerId != request.resource.data.receiverId;
-      allow update: if signedIn() && (
-        resource.data.callerId == request.auth.uid ||
-        resource.data.receiverId == request.auth.uid
-      );
+        && request.resource.data.receiverId is string
+        && request.resource.data.receiverId.size() > 0
+        && request.resource.data.receiverId.size() <= 128
+        && request.resource.data.callerId != request.resource.data.receiverId
+        && optionalString(request.resource.data, 'id', 128)
+        && optionalString(request.resource.data, 'callType', 32)
+        && optionalString(request.resource.data, 'conversationId', 260)
+        && optionalString(request.resource.data, 'status', 32)
+        && optionalString(request.resource.data, 'endReason', 64)
+        && optionalMap(request.resource.data, 'callerProfile', 10)
+        && optionalMap(request.resource.data, 'receiverProfile', 10);
+      allow update: if signedIn()
+        && (
+          resource.data.callerId == request.auth.uid ||
+          resource.data.receiverId == request.auth.uid
+        )
+        && request.resource.data.callerId == resource.data.callerId
+        && request.resource.data.receiverId == resource.data.receiverId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'startedAt', 'endedAt', 'durationSeconds', 'endReason',
+          'answer', 'offer', 'updatedAt'
+        ])
+        && optionalString(request.resource.data, 'status', 32)
+        && optionalString(request.resource.data, 'endReason', 64);
       allow delete: if false;
 
       match /callerCandidates/{candidateId} {
         allow read: if isCallParticipant();
-        allow create: if signedIn() &&
-          get(/databases/$(database)/documents/calls/$(callId)).data.callerId == request.auth.uid;
+        allow create: if signedIn()
+          && get(/databases/$(database)/documents/calls/$(callId)).data.callerId == request.auth.uid
+          && request.resource.data is map
+          && request.resource.data.size() <= 10
+          && optionalString(request.resource.data, 'candidate', 2000)
+          && optionalString(request.resource.data, 'sdpMid', 128);
+        allow update, delete: if false;
       }
 
       match /receiverCandidates/{candidateId} {
         allow read: if isCallParticipant();
-        allow create: if signedIn() &&
-          get(/databases/$(database)/documents/calls/$(callId)).data.receiverId == request.auth.uid;
+        allow create: if signedIn()
+          && get(/databases/$(database)/documents/calls/$(callId)).data.receiverId == request.auth.uid
+          && request.resource.data is map
+          && request.resource.data.size() <= 10
+          && optionalString(request.resource.data, 'candidate', 2000)
+          && optionalString(request.resource.data, 'sdpMid', 128);
+        allow update, delete: if false;
       }
     }
 

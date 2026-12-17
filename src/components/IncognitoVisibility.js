@@ -1,7 +1,7 @@
 import { Pressable } from './NativePressable';
 import Text from './AppText';
 import React, { useEffect, useState } from 'react';
-import { Switch, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
@@ -12,6 +12,7 @@ import { secureDiscoveryCall, secureDiscoveryConfigured } from '../services/secu
 import { useTheme } from '../theme';
 import { RUST_BACKEND, rpc } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
+import { FilterSwitch } from './filter-controls';
 
 export default function IncognitoVisibility() {
   const { user } = useAuth(), membership = useMembership(), { colors } = useTheme();
@@ -47,19 +48,17 @@ export default function IncognitoVisibility() {
     }
     finally { setBusy(false); }
   };
-  return <View style={{ marginBottom: 18, padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.card, gap: 10 }}>
+  return <View style={{ marginBottom: 18, padding: 16, borderRadius: 22, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line, backgroundColor: colors.card, gap: 10 }}>
     <Text style={{ color: colors.ink, fontSize: 16, fontWeight: '700' }}>Incognito · CampusMate Plus</Text>
     <Text style={{ color: colors.inkMuted, lineHeight: 21 }}>ให้คนที่คุณกดใจและคนที่จับคู่แล้วเห็นโปรไฟล์ของคุณ</Text>
     {enabled ? (
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
         <Text style={{ flex: 1, color: colors.ink, fontSize: 15, fontWeight: '600' }}>เปิด Incognito</Text>
-        <Switch
+        <FilterSwitch
+          label="เปิด Incognito"
           value={mode === 'incognito'}
           disabled={busy || mode == null}
           onValueChange={change}
-          thumbColor={colors.onPrimary}
-          trackColor={{ false: colors.line, true: colors.primary }}
-          ios_backgroundColor={colors.line}
         />
       </View>
     ) : <Text style={{ color: colors.inkMuted }}>Incognito ยังไม่เปิดให้ใช้งาน</Text>}

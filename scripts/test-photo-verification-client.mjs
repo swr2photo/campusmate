@@ -1,7 +1,7 @@
 // node --test scripts/test-photo-verification-client.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhotoVerification, publicDecision, publicGestureStep, publicStatus } from '../src/services/photoVerificationProtocol.mjs';
+import { createPhotoVerification, messageFor, publicDecision, publicGestureStep, publicStatus } from '../src/services/photoVerificationProtocol.mjs';
 
 const ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 
@@ -130,6 +130,11 @@ test('server error codes become safe messages', async () => {
   const result = await flow.run({ consent: true });
   assert.equal(result.reason, 'RATE_LIMITED');
   assert.match(result.message, /30 นาที/);
+});
+
+test('every failure code the server can store has a specific message', () => {
+  const serverCodes = ['SUPERSEDED', 'ACCOUNT_DELETED', 'SESSION_EXPIRED', 'IMAGE_CHANGED', 'LIVENESS_NOT_CONFIRMED', 'FACE_NOT_MATCHED', 'REFERENCE_IMAGE_MISSING', 'REFERENCE_UNAVAILABLE', 'REFERENCE_TAMPERED', 'GESTURE_NOT_CONFIRMED'];
+  for (const code of serverCodes) assert.notEqual(messageFor(code), messageFor('UNKNOWN_CODE'), code);
 });
 
 test('publicDecision drops unknown fields', () => {
@@ -321,7 +326,7 @@ test('probe uploads retain the public distance hint and never expose face scores
   assert.equal(publicGestureStep({ passed: false, hint: 'TOO_CLOSE' }).hint, 'TOO_CLOSE');
 });
 
-test('without the AWS module only a development preview runs the gestures, and it never reaches complete', async () => {
+test('without the AWS module a development preview never reports verification', async () => {
   const run = async (previewWithoutLiveness) => {
     const calls = [];
     const flow = createPhotoVerification({
@@ -345,6 +350,7 @@ test('without the AWS module only a development preview runs the gestures, and i
   assert.equal(release.result.reason, 'NATIVE_UNAVAILABLE');
   assert.equal(release.calls.length, 0);
   const preview = await run(true);
+  assert.equal(preview.result.status, 'FAILED');
   assert.equal(preview.result.reason, 'LIVENESS_PREVIEW_ONLY');
   assert.equal(preview.result.badge, null);
   assert.equal(preview.calls.includes(completePath), false);
@@ -361,4 +367,13 @@ test('an account that must confirm its email gets that reason before any camera 
     assert.match(result.message, /อีเมล/);
     assert.equal(presented.length, 0, 'no face check ran');
   }
+});
+
+test('an admin bypass reply opens no camera and creates no attempt result', async () => {
+  const { flow, calls, presented } = harness({ responses: { [createPath]: { status: 'NOT_REQUIRED', reason: 'ADMIN_BYPASS' } } });
+  const result = await flow.run({ consent: true });
+  assert.equal(result.status, 'NOT_REQUIRED');
+  assert.equal(result.badge, null);
+  assert.equal(presented.length, 0);
+  assert.deepEqual(calls.map((call) => call.path), [createPath]);
 });

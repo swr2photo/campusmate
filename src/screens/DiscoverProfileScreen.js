@@ -14,13 +14,18 @@ import GreetingComposerSheet from '../components/GreetingComposerSheet';
 import { createGreetingDraft, takeGreetingFor } from '../services/greetingMessage.mjs';
 import Text from '../components/AppText';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Dimensions, Linking, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Dimensions, Linking, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import Animated, {
   Easing,
   Extrapolation,
+  ReduceMotion,
   interpolate,
+  useAnimatedReaction,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
+  withDelay,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -29,7 +34,8 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Image from '../components/CachedImage';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
+import { GlassIconButton as AndroidGlassIconButton } from '../components/GlassStackHeader';
 import * as Haptics from 'expo-haptics';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { requireFirebase } from '../services/dbService';
@@ -46,6 +52,7 @@ import FontAwesome5 from '@expo/vector-icons/FontAwesome5';
 import FeatureIcon from '../components/FeatureIcon';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import PhotoInfoSwitcher from '../components/discovery/PhotoInfoSwitcher';
+import SwipeDecisionActionBar, { SWIPE_COMMIT_THRESHOLD } from '../components/discovery/SwipeDecisionActionBar';
 import SpotifyTasteMatchCard from '../components/SpotifyTasteMatchCard';
 import SpotifyTopArtistsView from '../components/SpotifyTopArtistsView';
 import { calculateMusicTasteMatch } from '../services/spotifyAuthService';
@@ -159,6 +166,7 @@ export function ProfileCardView({
   colors,
   insets,
   isDark,
+  isMatched = false,
   isUnderCard = false,
   isViewOnly = false,
   myFavoriteTracks = [],
@@ -168,6 +176,7 @@ export function ProfileCardView({
   swipeCoral = null,
   swipeX = null,
 }) {
+  const reducedMotion = useReducedMotion();
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [bioExpanded, setBioExpanded] = useState(false);
   const [activePhotoUri, setActivePhotoUri] = useState(null);
@@ -362,13 +371,21 @@ export function ProfileCardView({
   const likeGlowStyle = useAnimatedStyle(() => {
     if (!swipeX || isUnderCard || isViewOnly) return { opacity: 0 };
     return {
-      opacity: interpolate(swipeX.get(), [0, 16, 110], [0, 0.18, 0.5], Extrapolation.CLAMP),
+      opacity: interpolate(swipeX.get(), [12, 48, 110], [0, 0.48, 1], Extrapolation.CLAMP),
     };
   });
   const skipGlowStyle = useAnimatedStyle(() => {
     if (!swipeX || isUnderCard || isViewOnly) return { opacity: 0 };
     return {
-      opacity: interpolate(swipeX.get(), [-110, -16, 0], [0.5, 0.18, 0], Extrapolation.CLAMP),
+      opacity: interpolate(swipeX.get(), [-110, -48, -12], [1, 0.48, 0], Extrapolation.CLAMP),
+    };
+  });
+  const heroCopySwipeStyle = useAnimatedStyle(() => {
+    if (!swipeX || isUnderCard || isViewOnly) return { opacity: 1 };
+    const absX = Math.abs(swipeX.get());
+    return {
+      opacity: interpolate(absX, [10, 72], [1, 0.14], Extrapolation.CLAMP),
+      transform: [{ translateY: reducedMotion ? 0 : interpolate(absX, [10, 72], [0, 12], Extrapolation.CLAMP) }],
     };
   });
   const underScrimStyle = useAnimatedStyle(() => {
@@ -403,13 +420,20 @@ export function ProfileCardView({
               topInset={fullScreen ? (insets?.top ? insets.top + 6 : 14) : 14}
               footerBlurHeight={Math.min(300, Math.max(200, Math.round(heroHeight * 0.40)))}
               interactive={!isUnderCard}
-              swipePhotos={!isUnderCard}
+              swipePhotos={!isUnderCard && (detailsExpanded || isViewOnly)}
               onSelectedPhotoChange={setActivePhotoUri}
               onSelectedIndexChange={setPhotoIndex}
             />
           </View>
           {!detailsExpanded ? (
-            <View pointerEvents="box-none" style={[styles.heroCopy, { bottom: (isViewOnly ? 76 : 120) + (fullScreen ? insets?.bottom || 0 : 0) }]}>
+            <Animated.View
+              pointerEvents="box-none"
+              style={[
+                styles.heroCopy,
+                { bottom: (isViewOnly ? 76 : 120) + (fullScreen ? insets?.bottom || 0 : 0) },
+                heroCopySwipeStyle,
+              ]}
+            >
               <View pointerEvents="box-none" style={styles.heroMainRow}>
                 <View pointerEvents="box-none" style={styles.heroMainCopy}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -458,22 +482,22 @@ export function ProfileCardView({
                   </Pressable>
                 ) : null}
               </View>
-            </View>
+            </Animated.View>
           ) : null}
 
           {isViewOnly && !detailsExpanded ? (
             <View pointerEvents="none" style={styles.previewActionBar}>
-              <View style={[styles.previewActionBtn, { backgroundColor: isDark ? 'rgba(239,68,68,0.2)' : 'rgba(255,241,242,0.9)' }]}>
-                <FeatureIcon color="#EF4444" name="xmark" size={20} />
+              <View style={[styles.previewActionBtn, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                <FeatureIcon color={colors.ink} name="xmark" size={20} />
               </View>
               <View style={[styles.previewMsgPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.38)' }]}>
                 <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, fontWeight: '500' }}>ส่งข้อความ...</Text>
               </View>
-              <View style={[styles.previewActionBtn, { backgroundColor: isDark ? 'rgba(59,130,246,0.2)' : 'rgba(239,246,255,0.9)' }]}>
-                <FeatureIcon color="#3B82F6" name="star.fill" size={19} />
+              <View style={[styles.previewActionBtn, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                <FeatureIcon color={colors.ink} name="star.fill" size={19} />
               </View>
-              <View style={[styles.previewActionBtn, { backgroundColor: isDark ? 'rgba(239,68,68,0.2)' : 'rgba(255,241,242,0.9)' }]}>
-                <FeatureIcon color="#EF4444" name="heart.fill" size={20} />
+              <View style={[styles.previewActionBtn, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                <FeatureIcon color={colors.ink} name="heart.fill" size={20} />
               </View>
             </View>
           ) : null}
@@ -507,18 +531,36 @@ export function ProfileCardView({
               pointerEvents="none"
               style={[
                 styles.cardSwipeWash,
-                { backgroundColor: colors.primary },
+                fullScreen && { borderRadius: 0 },
                 likeGlowStyle,
               ]}
-            />
+            >
+              <LinearGradient
+                colors={isMatched
+                  ? ['rgba(16,185,129,0)', 'rgba(16,185,129,0.12)', 'rgba(16,185,129,0.34)']
+                  : ['rgba(255,59,92,0)', 'rgba(255,59,92,0.14)', 'rgba(255,59,92,0.38)']}
+                locations={[0.35, 0.72, 1]}
+                start={{ x: 0.25, y: 0 }}
+                end={{ x: 0.75, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+            </Animated.View>
             <Animated.View
               pointerEvents="none"
               style={[
                 styles.cardSwipeWash,
-                { backgroundColor: swipeCoral || colors.danger },
+                fullScreen && { borderRadius: 0 },
                 skipGlowStyle,
               ]}
-            />
+            >
+              <LinearGradient
+                colors={['rgba(239,68,68,0)', 'rgba(239,68,68,0.14)', 'rgba(239,68,68,0.36)']}
+                locations={[0.35, 0.72, 1]}
+                start={{ x: 0.75, y: 0 }}
+                end={{ x: 0.25, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+            </Animated.View>
           </>
         ) : null}
 
@@ -619,13 +661,32 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     && !isDirectAdmin
     && rawDirectProfile.isFaceVerified !== true;
   const directProfile = directProfileHidden ? null : rawDirectProfile;
+  const reducedMotion = useReducedMotion();
   const translateX = useSharedValue(0);
   const translateY = useSharedValue(0);
+  const actionFocusX = useSharedValue(0);
+  const superPulse = useSharedValue(0);
   const cardScale = useSharedValue(1);
   const cardOpacity = useSharedValue(1);
   const flyX = useSharedValue(0);
   const flyOpacity = useSharedValue(1);
   const swipeLock = useSharedValue(0);
+  const triggerSwipeDetent = useCallback(() => {
+    Haptics.impactAsync?.(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }, []);
+  useAnimatedReaction(
+    () => {
+      const x = translateX.get();
+      if (x >= SWIPE_COMMIT_THRESHOLD) return 1;
+      if (x <= -SWIPE_COMMIT_THRESHOLD) return -1;
+      return 0;
+    },
+    (zone, prevZone) => {
+      if (zone !== 0 && zone !== prevZone && swipeLock.get() === 0) {
+        scheduleOnRN(triggerSwipeDetent);
+      }
+    }
+  );
   const decisionStarted = useRef(false);
   const decisionInFlight = useRef(false);
   const greetingDraft = useRef(null);
@@ -712,6 +773,9 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
   }, [acceptedIncomingLikes, outgoingLikes, sessionExcludedIds]);
 
   const candidatePool = useMemo(() => {
+    // View-only direct lookups fetch only the requested user from the backend
+    // (`getVisibleProfiles([profileId])`) and never process the discovery deck.
+    if (isViewOnly) return [];
     const seenIds = new Set();
     const availableList = Array.isArray(availableProfiles) ? availableProfiles : [];
     const pendingLikes = Array.isArray(pendingIncomingLikes) ? pendingIncomingLikes : [];
@@ -724,7 +788,7 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
       seenIds.add(id);
       return true;
     });
-  }, [availableProfiles, decidedIds, pendingIncomingLikes]);
+  }, [availableProfiles, decidedIds, isViewOnly, pendingIncomingLikes]);
 
   // Keep the last known pool so a short Firestore refresh cannot leave the
   // card blank while the decision request is still being completed. The cache
@@ -732,13 +796,14 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
   // dropped out of discovery (liked elsewhere, hidden, blocked) is not kept
   // around only to reappear during the next swipe.
   useEffect(() => {
-    if (!candidatePool.length && !secureDiscoveryConfigured()) return;
+    if (isViewOnly || (!candidatePool.length && !secureDiscoveryConfigured())) return;
     candidateCache.current = new Map(candidatePool.map((item) => [item.id, item]));
-  }, [candidatePool]);
+  }, [candidatePool, isViewOnly]);
 
   const candidate = useMemo(() => {
     if (isViewOnly) {
-      // Do not revive a hidden direct profile from an old chat snapshot.
+      // Direct single-profile lookup straight from the backend; never revive
+      // hidden direct profiles from an old chat or deck snapshot.
       return directProfile;
     }
 
@@ -750,18 +815,13 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     const requestedProfile = profileId && candidatePool.find((item) => (
       item.id === profileId && !isDecisionExcluded(item.id)
     ));
-    if (requestedProfile || (directProfile?.id === profileId && !isDecisionExcluded(profileId))) {
-      return mergeCandidateProfiles(requestedProfile, directProfile?.id === profileId ? directProfile : null)[0] || null;
+    if (directProfile?.id === profileId && !isDecisionExcluded(profileId)) {
+      return requestedProfile ? mergeCandidateProfiles(requestedProfile, directProfile)[0] : directProfile;
     }
+    if (requestedProfile) return requestedProfile;
 
     const nextProfile = candidatePool.find((item) => !isDecisionExcluded(item.id));
     if (nextProfile) return nextProfile;
-
-    // The profile subscription can briefly be ahead of the paged discovery
-    // list. Use the direct snapshot for the initial card in that window.
-    if (!candidatePool.length && directProfile?.id === profileId && !isDecisionExcluded(profileId)) {
-      return directProfile;
-    }
 
     if (processing && !isViewOnly) {
       const cachedNext = Array.from(candidateCache.current.values())
@@ -778,7 +838,11 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     return candidatePool.find((item) => !isDecisionExcluded(item.id)) || null;
   }, [candidate, candidatePool, decidedIds, isViewOnly]);
 
-  useProfileImagePrefetch(candidatePool.filter((item) => item.id !== candidate?.id && !decidedIds.has(item.id)));
+  useProfileImagePrefetch(
+    isViewOnly
+      ? []
+      : candidatePool.filter((item) => item.id !== candidate?.id && !decidedIds.has(item.id))
+  );
 
 
   useEffect(() => {
@@ -970,10 +1034,23 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     decisionStarted.current = true;
     swipeLock.set(1);
     const isLike = decision !== 'skip';
+    const isSuper = decision === 'super';
     const flyOutX = isLike ? screenWidth * 1.35 : -screenWidth * 1.35;
-    const startX = translateX.get() || (isLike ? 80 : -80);
+    const rawStartX = translateX.get();
+    const startX = rawStartX || (isLike ? 64 : -64);
     const outgoing = candidate;
     if (decision === 'skip') noteSwipeDismiss(outgoing.id);
+
+    const easeOut = Easing.bezier(0.23, 1, 0.32, 1);
+    if (isSuper) {
+      actionFocusX.set(0);
+      superPulse.set(1);
+      superPulse.set(withDelay(150, withTiming(0, { duration: 240, easing: easeOut })));
+    } else {
+      superPulse.set(0);
+      actionFocusX.set(isLike ? Math.max(rawStartX, 118) : Math.min(rawStartX, -118));
+      actionFocusX.set(withDelay(130, withTiming(0, { duration: 220, easing: easeOut })));
+    }
 
     flyX.set(startX);
     flyOpacity.set(1);
@@ -986,20 +1063,22 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
 
     void handleDecision(decision);
 
-    flyX.set(withTiming(flyOutX, { duration: 250, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-    flyOpacity.set(withTiming(0, { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) }, (finished) => {
+    flyX.set(withTiming(flyOutX, { duration: 250, easing: easeOut }));
+    flyOpacity.set(withTiming(0, { duration: 210, easing: easeOut }, (finished) => {
       if (finished) scheduleOnRN(clearExitingCard);
     }));
-  }, [candidate, cardOpacity, cardScale, clearExitingCard, flyOpacity, flyX, handleDecision, processing, swipeLock, translateX, translateY]);
+  }, [actionFocusX, candidate, cardOpacity, cardScale, clearExitingCard, flyOpacity, flyX, handleDecision, processing, superPulse, swipeLock, translateX, translateY]);
 
   const resetSwipe = useCallback(() => {
     decisionStarted.current = false;
     swipeLock.set(0);
-    translateX.set(withSpring(0, { duration: 400, dampingRatio: 0.8 }));
-    translateY.set(withSpring(0, { duration: 400, dampingRatio: 0.8 }));
-    cardScale.set(withSpring(1, { duration: 400, dampingRatio: 1 }));
+    actionFocusX.set(0);
+    superPulse.set(0);
+    translateX.set(withSpring(0, { duration: 360, dampingRatio: 0.82, reduceMotion: ReduceMotion.System }));
+    translateY.set(withSpring(0, { duration: 360, dampingRatio: 0.82, reduceMotion: ReduceMotion.System }));
+    cardScale.set(withSpring(1, { duration: 360, dampingRatio: 1, reduceMotion: ReduceMotion.System }));
     cardOpacity.set(withTiming(1, { duration: 120, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
-  }, [cardOpacity, cardScale, swipeLock, translateX, translateY]);
+  }, [actionFocusX, cardOpacity, cardScale, superPulse, swipeLock, translateX, translateY]);
 
   const [openDetailsRequest, setOpenDetailsRequest] = useState(0);
   const panGesture = useMemo(() => Gesture.Pan()
@@ -1020,9 +1099,9 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
       } else if (projected < -100 || (event.translationX < -25 && event.velocityX < -600)) {
         scheduleOnRN(finishSwipe, 'skip');
       } else {
-        translateX.set(withSpring(0, { duration: 400, dampingRatio: 0.8, velocity: event.velocityX }));
-        translateY.set(withSpring(0, { duration: 400, dampingRatio: 0.8, velocity: event.velocityY }));
-        cardScale.set(withSpring(1, { duration: 400, dampingRatio: 1 }));
+        translateX.set(withSpring(0, { duration: 360, dampingRatio: 0.82, velocity: event.velocityX, reduceMotion: ReduceMotion.System }));
+        translateY.set(withSpring(0, { duration: 360, dampingRatio: 0.82, velocity: event.velocityY, reduceMotion: ReduceMotion.System }));
+        cardScale.set(withSpring(1, { duration: 360, dampingRatio: 1, reduceMotion: ReduceMotion.System }));
         cardOpacity.set(withTiming(1, { duration: 120, easing: Easing.bezier(0.23, 1, 0.32, 1) }));
       }
     }), [cardOpacity, cardScale, finishSwipe, isViewOnly, processing, detailsExpanded, swipeLock, translateX, translateY]);
@@ -1062,17 +1141,22 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     }), [detailsExpanded, isViewOnly, processing, requestOpenDetails]);
   const cardGesture = useMemo(() => Gesture.Race(panGesture, openDetailsGesture), [openDetailsGesture, panGesture]);
 
-  const topCardStyle = useAnimatedStyle(() => ({
-    opacity: cardOpacity.get(),
-    transform: [
-      { translateX: translateX.get() },
-      { translateY: translateY.get() },
-      {
-        rotate: `${interpolate(translateX.get(), [-screenWidth, 0, screenWidth], [-10, 0, 10], Extrapolation.CLAMP)}deg`,
-      },
-      { scale: cardScale.get() },
-    ],
-  }));
+  const topCardStyle = useAnimatedStyle(() => {
+    const tx = translateX.get();
+    const arcY = reducedMotion ? 0 : Math.min(18, Math.abs(tx) * 0.07);
+    const tilt = reducedMotion
+      ? 0
+      : interpolate(tx, [-screenWidth, 0, screenWidth], [-8.5, 0, 8.5], Extrapolation.CLAMP);
+    return {
+      opacity: cardOpacity.get(),
+      transform: [
+        { translateX: tx },
+        { translateY: translateY.get() + arcY },
+        { rotate: `${tilt}deg` },
+        { scale: cardScale.get() },
+      ],
+    };
+  });
   useLayoutEffect(() => {
     if (!candidate?.id || isViewOnly) return undefined;
     noteProfileOpened(candidate.id);
@@ -1087,59 +1171,33 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
     return undefined;
   }, [candidate?.id, cardOpacity, isViewOnly, rewindHold, translateX]);
 
-  const nextCardStyle = useAnimatedStyle(() => ({
-    opacity: (1 - rewindHold.get()) * interpolate(translateX.get(), [-160, -25, 0, 25, 160], [1, 0.7, 0, 0.7, 1], Extrapolation.CLAMP),
-    transform: [
-      { scale: interpolate(translateX.get(), [-180, 0, 180], [1, 0.94, 1], Extrapolation.CLAMP) },
-      { translateY: interpolate(translateX.get(), [-180, 0, 180], [0, 14, 0], Extrapolation.CLAMP) },
-      {
-        rotate: `${interpolate(translateX.get(), [-180, -60, 0, 60, 180], [0, 4.5, 0, -4.5, 0], Extrapolation.CLAMP)}deg`,
-      },
-    ],
-  }));
-  const skipBadgeStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [-120, -20, 0], [1, 0, 0], Extrapolation.CLAMP),
-  }));
-  const likeBadgeStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [0, 20, 120], [0, 0, 1], Extrapolation.CLAMP),
-  }));
-  const skipActionScaleStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        scale: interpolate(translateX.get(), [-120, 0, 120], [1.45, 1, 0.88], Extrapolation.CLAMP),
-      },
-      {
-        translateX: interpolate(translateX.get(), [-120, 0, 120], [-22, 0, 6], Extrapolation.CLAMP),
-      },
-    ],
-  }));
-  const likeActionScaleStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        scale: interpolate(translateX.get(), [-120, 0, 120], [0.88, 1, 1.45], Extrapolation.CLAMP),
-      },
-      {
-        translateX: interpolate(translateX.get(), [-120, 0, 120], [-6, 0, 22], Extrapolation.CLAMP),
-      },
-    ],
-  }));
-  const skipActionBgStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [-120, -20, 0], [1, 0, 0], Extrapolation.CLAMP),
-  }));
-  const likeActionBgStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [0, 20, 120], [0, 0, 1], Extrapolation.CLAMP),
-  }));
-  const exitingCardStyle = useAnimatedStyle(() => ({
-    opacity: flyOpacity.get(),
-    transform: [
-      { translateX: flyX.get() },
-      {
-        rotate: `${interpolate(flyX.get(), [-screenWidth, 0, screenWidth], [-10, 0, 10], Extrapolation.CLAMP)}deg`,
-      },
-    ],
-    zIndex: 35,
-  }));
+  const nextCardStyle = useAnimatedStyle(() => {
+    const absX = Math.abs(translateX.get());
+    return {
+      opacity: (1 - rewindHold.get()) * interpolate(absX, [0, 22, 150], [0, 0.65, 1], Extrapolation.CLAMP),
+      transform: [
+        { scale: reducedMotion ? 1 : interpolate(absX, [0, 170], [0.95, 1], Extrapolation.CLAMP) },
+        { translateY: reducedMotion ? 0 : interpolate(absX, [0, 170], [12, 0], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+  const exitingCardStyle = useAnimatedStyle(() => {
+    const fx = flyX.get();
+    const tilt = reducedMotion
+      ? 0
+      : interpolate(fx, [-screenWidth, 0, screenWidth], [-9, 0, 9], Extrapolation.CLAMP);
+    return {
+      opacity: flyOpacity.get(),
+      transform: [
+        { translateX: fx },
+        { translateY: reducedMotion ? 0 : Math.min(24, Math.abs(fx) * 0.05) },
+        { rotate: `${tilt}deg` },
+      ],
+      zIndex: 25,
+    };
+  });
 
+  const isScreenFocused = useIsFocused();
   if (!candidate) {
     // The "not found" copy only applies to a profile that was opened directly
     // and could not be loaded. Once the user has swiped through the deck, an
@@ -1200,26 +1258,55 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
 
   return (
     <SafeAreaView edges={[]} onLayout={(event) => { const height = Math.round(event.nativeEvent.layout.height); if (height > 0 && height !== cardViewportHeight) setCardViewportHeight(height); }} style={styles.container}>
+      {isScreenFocused ? <StatusBar style="light" /> : null}
       <LinearGradient
         pointerEvents="none"
         colors={['rgba(10,15,29,0.72)', 'rgba(10,15,29,0.22)', 'transparent']}
         style={{ position: 'absolute', left: 0, right: 0, top: 0, height: insets.top + 80, zIndex: 10 }}
       />
-      <View pointerEvents="box-none" style={[styles.fixedHeader, { height: 48, top: insets.top + 12, backgroundColor: 'transparent', elevation: 24, left: insets.left + 16, right: insets.right + 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
-        <Pressable accessibilityLabel="ย้อนกลับ" onPress={close} style={styles.headerBackButton}>
-          <FeatureIcon color="#FFFFFF" name="chevron.left" size={22} />
-        </Pressable>
+      <View pointerEvents="box-none" style={[styles.fixedHeader, { height: 48, top: insets.top + 12, backgroundColor: 'transparent', elevation: 24, left: insets.left + 14, right: insets.right + 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+        {Platform.OS === 'android' ? (
+          <AndroidGlassIconButton accessibilityLabel="ย้อนกลับ" color={colors.ink} icon="chevron.left" onPress={close} size={22} />
+        ) : (
+          <Pressable accessibilityLabel="ย้อนกลับ" onPress={close} style={styles.headerBackButton}>
+            <FeatureIcon color={colors.ink} name="chevron.left" size={22} />
+          </Pressable>
+        )}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           {canRewindSkippedProfiles && !isViewOnly ? (
-            <Pressable
-              accessibilityLabel="ย้อนกลับคนที่ข้าม"
-              onPress={handleRewind}
-              style={styles.headerBackButton}
-            >
-              <FeatureIcon color={colors.warning} name="arrow.counterclockwise" size={20} />
-            </Pressable>
+            Platform.OS === 'android' ? (
+              <AndroidGlassIconButton
+                accessibilityLabel="ย้อนกลับคนที่ข้าม"
+                color={colors.amber}
+                icon="arrow.counterclockwise"
+                onPress={handleRewind}
+                size={20}
+              />
+            ) : (
+              <Pressable
+                accessibilityLabel="ย้อนกลับคนที่ข้าม"
+                onPress={handleRewind}
+                style={styles.headerBackButton}
+              >
+                <FeatureIcon color={colors.amber} name="arrow.counterclockwise" size={20} />
+              </Pressable>
+            )
           ) : null}
-          <ProfileSafetyActions key={candidate.id} profile={candidate} onBlocked={close} />
+          <ProfileSafetyActions
+            key={candidate.id}
+            profile={candidate}
+            onBlocked={close}
+            renderTrigger={Platform.OS === 'android' ? ({ label, disabled, onPress }) => (
+              <AndroidGlassIconButton
+                accessibilityLabel={label}
+                color={colors.ink}
+                disabled={disabled}
+                icon="ellipsis"
+                onPress={onPress}
+                size={20}
+              />
+            ) : undefined}
+          />
         </View>
       </View>
 
@@ -1264,6 +1351,7 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
               colors={colors}
               insets={insets}
               isDark={isDark}
+              isMatched={isCandidateMatched}
               isUnderCard={false}
               isViewOnly={isViewOnly}
               myFavoriteTracks={myFavoriteTracks}
@@ -1299,53 +1387,20 @@ export default function DiscoverProfileScreen({ isViewOnlyParam, profileId, onCl
       </View>
 
       {!isViewOnly ? (
-        <View pointerEvents="box-none" style={[styles.floatingActions, { bottom: 18 + insets.bottom }]}>
-          {/* 1. ปุ่มข้าม (✕) */}
-          <Animated.View style={[styles.actionGroup, skipActionScaleStyle]}>
-            <Pressable
-              accessibilityLabel="ข้าม"
-              disabled={processing}
-              onPress={() => finishSwipe('skip')}
-              style={({ pressed }) => [styles.actionButton, styles.skipButton, pressed && styles.pressed, processing && styles.disabled]}
-            >
-              <FeatureIcon color="#EF4444" name="xmark" size={24} />
-            </Pressable>
-          </Animated.View>
-
-          {/* 2. แถบส่งข้อความ (ส่งข้อความ...) */}
-          <Pressable
-            accessibilityLabel={isCandidateMatched ? 'ไปห้องแชต' : 'ส่งข้อความ'}
-            disabled={processing}
-            onPress={handleDirectMessage}
-            style={({ pressed }) => [styles.floatingMsgPill, pressed && styles.pressed, processing && styles.disabled]}
-          >
-            <Text numberOfLines={1} ellipsizeMode="tail" style={styles.floatingMsgText}>
-              {isCandidateMatched ? 'ไปที่ห้องแชต...' : 'ส่งข้อความ...'}
-            </Text>
-          </Pressable>
-
-          {/* 3. ปุ่ม Super Like (★) */}
-          <Pressable
-            accessibilityLabel="ส่ง Super Like"
-            disabled={processing}
-            onPress={handleSuperLike}
-            style={({ pressed }) => [styles.actionButton, styles.superLikeButton, pressed && styles.pressed, processing && styles.disabled]}
-          >
-            <FeatureIcon color="#3B82F6" name="star.fill" size={22} />
-          </Pressable>
-
-          {/* 4. ปุ่มถูกใจ (♥) */}
-          <Animated.View style={[styles.actionGroup, likeActionScaleStyle]}>
-            <Pressable
-              accessibilityLabel={isCandidateMatched ? 'ไปห้องแชต' : 'ถูกใจ'}
-              disabled={processing}
-              onPress={() => finishSwipe('like')}
-              style={({ pressed }) => [styles.actionButton, styles.likeButton, pressed && styles.pressed, processing && styles.disabled]}
-            >
-              <FeatureIcon color="#EF4444" name={isCandidateMatched ? 'message.fill' : 'heart.fill'} size={24} />
-            </Pressable>
-          </Animated.View>
-        </View>
+        <SwipeDecisionActionBar
+          actionFocusX={actionFocusX}
+          bottomInset={18 + insets.bottom}
+          colors={colors}
+          isDark={isDark}
+          isMatched={isCandidateMatched}
+          onLike={() => finishSwipe('like')}
+          onMessage={handleDirectMessage}
+          onSkip={() => finishSwipe('skip')}
+          onSuperLike={handleSuperLike}
+          processing={processing}
+          superPulse={superPulse}
+          translateX={translateX}
+        />
       ) : null}
       <GreetingComposerSheet visible={greetingOpen} profile={candidate} imageUri={getImageRequestUri(candidate?.avatarUri, candidate?.avatarRevision)} onCancel={() => setGreetingOpen(false)} onSend={sendGreeting} colors={colors} isDark={isDark} />
     </SafeAreaView>
@@ -1502,16 +1557,16 @@ export const getStyles = (colors, isDark) => {
     elevation: 4,
   },
   skipButton: {
-    backgroundColor: isDark ? 'rgba(239,68,68,0.2)' : '#FFF1F2',
-    borderColor: isDark ? 'rgba(239,68,68,0.45)' : 'rgba(239,68,68,0.3)',
+    backgroundColor: colors.card,
+    borderColor: colors.line,
   },
   superLikeButton: {
-    backgroundColor: isDark ? 'rgba(59,130,246,0.2)' : '#EFF6FF',
-    borderColor: isDark ? 'rgba(59,130,246,0.5)' : '#93C5FD',
+    backgroundColor: colors.card,
+    borderColor: colors.line,
   },
   likeButton: {
-    backgroundColor: isDark ? 'rgba(239,68,68,0.2)' : '#FFF1F2',
-    borderColor: isDark ? 'rgba(239,68,68,0.5)' : '#FECDD3',
+    backgroundColor: colors.card,
+    borderColor: colors.line,
   },
   floatingMsgPill: {
     flex: 1,

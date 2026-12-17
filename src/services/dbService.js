@@ -67,6 +67,8 @@ const firebaseConfig = {
 const requiredConfigKeys = ['apiKey', 'authDomain', 'projectId', 'appId'];
 const missingConfigKeys = requiredConfigKeys.filter((key) => !firebaseConfig[key]);
 
+const IS_RUST_BACKEND = process.env.EXPO_PUBLIC_BACKEND === 'rust';
+
 export const firebaseConfigError = missingConfigKeys.length
   ? `Firebase configuration is missing: ${missingConfigKeys.join(', ')}`
   : null;
@@ -75,27 +77,33 @@ export const firebaseApp = firebaseConfigError
   ? null
   : (getApps().length ? getApp() : initializeApp(firebaseConfig));
 
-if (firebaseApp) {
+let cachedDb = null;
+
+// Lazily initialize Firestore so Rust-backend cold starts never parse or boot
+// the ~450 KB `firebase/firestore` SDK or its background long-polling timers.
+export function getDb() {
+  if (cachedDb) return cachedDb;
+  if (!firebaseApp) return null;
   try {
     setLogLevel('silent');
   } catch {}
-}
-
-export const db = (() => {
-  if (!firebaseApp) return null;
   try {
-    return initializeFirestore(firebaseApp, {
+    cachedDb = initializeFirestore(firebaseApp, {
       experimentalAutoDetectLongPolling: true,
     });
   } catch {
-    return getFirestore(firebaseApp);
+    cachedDb = getFirestore(firebaseApp);
   }
-})();
+  return cachedDb;
+}
+
+export const db = IS_RUST_BACKEND ? null : getDb();
 
 export function requireFirebase() {
-  if (firebaseConfigError || !firebaseApp || !db) {
+  const activeDb = getDb();
+  if (firebaseConfigError || !firebaseApp || !activeDb) {
     throw new Error(firebaseConfigError || 'Firebase is not initialized');
   }
 
-  return { app: firebaseApp, db };
+  return { app: firebaseApp, db: activeDb };
 }

@@ -163,19 +163,19 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   const cw = 328;
   const ch = H - 112 - 170;
   const grad = ctx.createLinearGradient(0, cy, 0, cy + ch);
-  grad.addColorStop(0, '#5aaeff');
-  grad.addColorStop(1, '#2869c7');
+  grad.addColorStop(0, '#2a4a78');
+  grad.addColorStop(1, '#152947');
   ctx.fillStyle = grad;
   canvasRoundRect(ctx, cx + 16, cy + 20, cw - 32, ch, 26);
   ctx.fill();
-  ctx.fillStyle = dark ? '#2a3445' : '#c9d3e2';
+  ctx.fillStyle = dark ? '#242c3a' : '#d2d8e2';
   canvasRoundRect(ctx, cx + 8, cy + 10, cw - 16, ch, 27);
   ctx.fill();
 
   ctx.save();
   canvasRoundRect(ctx, cx, cy, cw, ch, 28);
   ctx.clip();
-  ctx.fillStyle = '#2b3445';
+  ctx.fillStyle = '#1f2633';
   ctx.fillRect(cx, cy, cw, ch);
   if (photo) {
     const scale = Math.max(cw / photo.naturalWidth, ch / photo.naturalHeight);
@@ -184,8 +184,8 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
     ctx.drawImage(photo, cx + (cw - w) / 2, cy + (ch - h) / 2, w, h);
   }
   const shade = ctx.createLinearGradient(0, cy + ch * 0.45, 0, cy + ch);
-  shade.addColorStop(0, 'rgba(4,8,16,0)');
-  shade.addColorStop(1, 'rgba(4,8,16,0.82)');
+  shade.addColorStop(0, 'rgba(9,13,20,0)');
+  shade.addColorStop(1, 'rgba(9,13,20,0.84)');
   ctx.fillStyle = shade;
   ctx.fillRect(cx, cy, cw, ch);
   ctx.restore();
@@ -193,12 +193,12 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   ctx.font = `700 13px ${FONT}`;
   const pill = 'เข้ากัน 92%';
   const pw = ctx.measureText(pill).width + 22;
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
   canvasRoundRect(ctx, cx + 14, cy + 14, pw, 26, 13);
   ctx.fill();
-  ctx.fillStyle = '#0f1a2c';
+  ctx.fillStyle = '#111318';
   ctx.fillText('เข้ากัน', cx + 25, cy + 27.5);
-  ctx.fillStyle = '#e2553f';
+  ctx.fillStyle = '#1b365d';
   ctx.fillText('92%', cx + 25 + ctx.measureText('เข้ากัน ').width, cy + 27.5);
 
   const by = cy + ch;
@@ -206,7 +206,7 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   ctx.font = `700 29px ${FONT}`;
   ctx.fillText('ภูมิ, 21', cx + 18, by - 86);
   const nameW = ctx.measureText('ภูมิ, 21').width;
-  ctx.fillStyle = '#6bc1ff';
+  ctx.fillStyle = '#1b365d';
   ctx.beginPath();
   ctx.arc(cx + 18 + nameW + 14, by - 87, 9, 0, Math.PI * 2);
   ctx.fill();
@@ -224,7 +224,7 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   ctx.font = `600 12px ${FONT}`;
   ['บาสเกตบอล', 'ติวสอบ', 'เกม'].forEach((tag) => {
     const w = ctx.measureText(tag).width + 20;
-    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
     canvasRoundRect(ctx, tx, by - 40, w, 24, 12);
     ctx.fill();
     ctx.fillStyle = '#fff';
@@ -235,23 +235,23 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   // action buttons
   const ay = by + 52;
   ctx.fillStyle = card;
-  ctx.shadowColor = 'rgba(10,20,40,0.18)';
+  ctx.shadowColor = 'rgba(15,23,42,0.16)';
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 6;
   ctx.beginPath();
   ctx.arc(130, ay, 29, 0, Math.PI * 2);
   ctx.fill();
   const likeGrad = ctx.createLinearGradient(194, ay - 36, 266, ay + 36);
-  likeGrad.addColorStop(0, '#5aaeff');
-  likeGrad.addColorStop(1, '#2869c7');
+  likeGrad.addColorStop(0, '#274978');
+  likeGrad.addColorStop(1, '#162d50');
   ctx.fillStyle = likeGrad;
-  ctx.shadowColor = 'rgba(40,105,199,0.45)';
+  ctx.shadowColor = 'rgba(22,45,80,0.42)';
   ctx.beginPath();
   ctx.arc(230, ay, 35, 0, Math.PI * 2);
   ctx.fill();
   ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = '#e2553f';
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 3.5;
   ctx.beginPath();
   ctx.moveTo(121, ay - 9);
   ctx.lineTo(139, ay + 9);
@@ -271,7 +271,7 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   const ty = H - 82;
   ctx.fillStyle = card;
   ctx.fillRect(0, ty, 360, 82);
-  ctx.fillStyle = dark ? '#252d3a' : '#e3e8f0';
+  ctx.fillStyle = dark ? '#252c38' : '#e4e6eb';
   ctx.fillRect(0, ty, 360, 1);
   const labels = ['ถูกใจ', 'แชต', 'หาเพื่อน', 'กิจกรรม', 'โปรไฟล์'];
   ctx.font = `500 11px ${FONT}`;
@@ -279,11 +279,11 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   labels.forEach((label, i) => {
     const x = 36 + i * 72;
     const center = i === 2;
-    ctx.fillStyle = center ? '#2869c7' : muted;
+    ctx.fillStyle = center ? (dark ? '#8eb4e6' : '#1b365d') : muted;
     if (center) {
       const g = ctx.createLinearGradient(x - 26, ty - 22, x + 26, ty + 30);
-      g.addColorStop(0, '#5aaeff');
-      g.addColorStop(1, '#2869c7');
+      g.addColorStop(0, '#274978');
+      g.addColorStop(1, '#162d50');
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(x, ty + 6, 25, 0, Math.PI * 2);
@@ -297,7 +297,7 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
       ctx.ellipse(x - 5, ty + 14, 9, 5, 0, Math.PI, 0);
       ctx.ellipse(x + 7, ty + 14, 7, 4, 0, Math.PI, 0);
       ctx.fill();
-      ctx.fillStyle = '#2869c7';
+      ctx.fillStyle = dark ? '#8eb4e6' : '#1b365d';
       ctx.font = `700 11px ${FONT}`;
     } else {
       ctx.strokeStyle = muted;
@@ -315,13 +315,23 @@ function paintScreen(canvas: HTMLCanvasElement, dark: boolean, photo: HTMLImageE
   ctx.fill();
 }
 
-function clay(color: string) {
+function satin(color: string, metalness = 0.08, roughness = 0.36) {
   return new MeshPhysicalMaterial({
     color,
-    roughness: 0.34,
-    metalness: 0.02,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.22,
+    roughness,
+    metalness,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.28,
+  });
+}
+
+function brushedMetal(color: string, roughness = 0.26) {
+  return new MeshPhysicalMaterial({
+    color,
+    roughness,
+    metalness: 0.88,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.24,
   });
 }
 
@@ -363,12 +373,12 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
   scene.environment = envTexture;
   pmrem.dispose();
 
-  scene.add(new AmbientLight(0xffffff, 0.35));
-  const key = new DirectionalLight(0xffffff, 1.6);
+  scene.add(new AmbientLight(0xffffff, 0.36));
+  const key = new DirectionalLight(0xffffff, 1.55);
   key.position.set(3, 4, 5);
   scene.add(key);
-  const rim = new DirectionalLight(0x8fc3ff, 1.1);
-  rim.position.set(-4, 1, -3);
+  const rim = new DirectionalLight(0x8eaad4, 0.85);
+  rim.position.set(-4, 1.5, -3);
   scene.add(rim);
 
   const disposables: { dispose(): void }[] = [envTexture];
@@ -413,11 +423,11 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
     curveSegments: 28,
   }));
   bodyGeo.translate(0, 0, -(PHONE_D - bevel * 2) / 2);
-  const frameMat = keep(new MeshPhysicalMaterial({ color: '#2a3f66', metalness: 0.9, roughness: 0.26, clearcoat: 0.5, clearcoatRoughness: 0.2 }));
+  const frameMat = keep(new MeshPhysicalMaterial({ color: '#232b38', metalness: 0.92, roughness: 0.24, clearcoat: 0.45, clearcoatRoughness: 0.2 }));
   phone.add(new Mesh(bodyGeo, frameMat));
 
   const glassGeo = keep(new ShapeGeometry(roundedRect(PHONE_W - 0.018, PHONE_H - 0.018, CORNER - 0.01), 28));
-  const glassMat = keep(new MeshPhysicalMaterial({ color: '#030406', roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04 }));
+  const glassMat = keep(new MeshPhysicalMaterial({ color: '#05070a', roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04 }));
   const glass = new Mesh(glassGeo, glassMat);
   glass.position.z = PHONE_D / 2 + 0.0015;
   phone.add(glass);
@@ -431,7 +441,7 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
   phone.add(screen);
 
   const backGeo = keep(new ShapeGeometry(roundedRect(PHONE_W - 0.03, PHONE_H - 0.03, CORNER - 0.015), 28));
-  const backMat = keep(new MeshPhysicalMaterial({ color: '#203457', roughness: 0.42, metalness: 0.15, clearcoat: 0.8, clearcoatRoughness: 0.35 }));
+  const backMat = keep(new MeshPhysicalMaterial({ color: '#142138', roughness: 0.42, metalness: 0.18, clearcoat: 0.72, clearcoatRoughness: 0.34 }));
   const back = new Mesh(backGeo, backMat);
   back.rotation.y = Math.PI;
   back.position.z = -PHONE_D / 2 - 0.0015;
@@ -453,7 +463,7 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
   const lensGeo = keep(new CylinderGeometry(0.075, 0.075, 0.03, 40));
   const ringGeo = keep(new TorusGeometry(0.078, 0.012, 12, 40));
   const lensMat = keep(new MeshPhysicalMaterial({ color: '#05070b', roughness: 0.05, metalness: 0.2, clearcoat: 1 }));
-  const ringMat = keep(new MeshPhysicalMaterial({ color: '#9fb3d6', roughness: 0.2, metalness: 1 }));
+  const ringMat = keep(new MeshPhysicalMaterial({ color: '#b8c3d4', roughness: 0.22, metalness: 1 }));
   [0.84, 0.64].forEach((y) => {
     const lens = new Mesh(lensGeo, lensMat);
     lens.rotation.x = Math.PI / 2;
@@ -472,82 +482,81 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
   });
   scene.add(phone);
 
-  // ---- floating icons around the phone (phone-height units)
+  // ---- floating architectural emblems around the phone (Monochrome & Deep Navy)
   const cloud = new Group();
   scene.add(cloud);
   type Floater = { obj: Object3D; base: [number, number, number]; spin: number; phase: number };
   const floaters: Floater[] = [];
-  const addFloater = (obj: Object3D, base: [number, number, number], spin = 0.4) => {
+  const addFloater = (obj: Object3D, base: [number, number, number], spin = 0.28) => {
     floaters.push({ obj, base, spin, phase: Math.random() * Math.PI * 2 });
     cloud.add(obj);
   };
 
-  const coral = keep(clay('#ff7a62'));
-  const blue = keep(clay('#3a86f0'));
-  const sky = keep(clay('#7cc2ff'));
-  const mint = keep(clay('#1fbf8f'));
-  const gold = keep(clay('#f4c64e'));
-  const navy = keep(clay('#1d2b48'));
-  const white = keep(clay('#ffffff'));
+  const deepNavy = keep(satin('#1b365d', 0.18, 0.34));
+  const steelNavy = keep(satin('#31517d', 0.22, 0.32));
+  const obsidian = keep(satin('#171c24', 0.24, 0.38));
+  const graphite = keep(satin('#4b5565', 0.2, 0.38));
+  const pearl = keep(satin('#f1f3f7', 0.04, 0.32));
+  const silver = keep(brushedMetal('#c2cbd8', 0.24));
 
-  const heart = new Mesh(keep(heartGeometry()), coral);
-  heart.scale.setScalar(0.9);
-  addFloater(heart, [-1.08, 0.62, 0.35], 0.5);
+  const heart = new Mesh(keep(heartGeometry()), deepNavy);
+  heart.scale.setScalar(0.84);
+  addFloater(heart, [-1.08, 0.62, 0.35], 0.32);
 
   const pin = new Group();
-  const pinHead = new Mesh(keep(new SphereGeometry(0.17, 32, 24)), blue);
+  const pinHead = new Mesh(keep(new SphereGeometry(0.17, 32, 24)), obsidian);
   pinHead.position.y = 0.1;
-  const pinTip = new Mesh(keep(new ConeGeometry(0.135, 0.3, 32)), blue);
+  const pinTip = new Mesh(keep(new ConeGeometry(0.135, 0.3, 32)), obsidian);
   pinTip.rotation.x = Math.PI;
   pinTip.position.y = -0.12;
-  const pinDot = new Mesh(keep(new SphereGeometry(0.065, 20, 16)), white);
+  const pinDot = new Mesh(keep(new SphereGeometry(0.065, 20, 16)), pearl);
   pinDot.position.set(0, 0.11, 0.14);
   pin.add(pinHead, pinTip, pinDot);
-  addFloater(pin, [1.1, 0.28, 0.3], 0.6);
+  addFloater(pin, [1.1, 0.28, 0.3], 0.36);
 
   const bubble = new Group();
-  const bubbleBody = new Mesh(keep(new ExtrudeGeometry(roundedRect(0.56, 0.4, 0.17), { depth: 0.06, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 5, curveSegments: 18 })), sky);
+  const bubbleBody = new Mesh(keep(new ExtrudeGeometry(roundedRect(0.56, 0.4, 0.17), { depth: 0.06, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 5, curveSegments: 18 })), pearl);
   bubbleBody.geometry.center();
-  const tail = new Mesh(keep(new ConeGeometry(0.08, 0.16, 16)), sky);
+  const tail = new Mesh(keep(new ConeGeometry(0.08, 0.16, 16)), pearl);
   tail.position.set(-0.17, -0.23, 0);
   tail.rotation.z = -0.5;
   const dotGeo = keep(new SphereGeometry(0.042, 16, 12));
   [-0.13, 0, 0.13].forEach((x) => {
-    const dot = new Mesh(dotGeo, white);
+    const dot = new Mesh(dotGeo, deepNavy);
     dot.position.set(x, 0, 0.1);
     bubble.add(dot);
   });
   bubble.add(bubbleBody, tail);
-  addFloater(bubble, [-0.98, -0.5, 0.45], 0.35);
+  addFloater(bubble, [-0.98, -0.5, 0.45], 0.24);
 
   const lock = new Group();
-  const lockBody = new Mesh(keep(new ExtrudeGeometry(roundedRect(0.36, 0.3, 0.07), { depth: 0.1, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 4, curveSegments: 12 })), mint);
+  const lockBody = new Mesh(keep(new ExtrudeGeometry(roundedRect(0.36, 0.3, 0.07), { depth: 0.1, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 4, curveSegments: 12 })), steelNavy);
   lockBody.geometry.center();
-  const shackle = new Mesh(keep(new TorusGeometry(0.11, 0.035, 14, 32, Math.PI)), keep(new MeshPhysicalMaterial({ color: '#c8d4e6', metalness: 1, roughness: 0.25 })));
+  const shackle = new Mesh(keep(new TorusGeometry(0.11, 0.035, 14, 32, Math.PI)), silver);
   shackle.position.y = 0.15;
-  const keyhole = new Mesh(keep(new CylinderGeometry(0.035, 0.035, 0.03, 16)), navy);
+  const keyhole = new Mesh(keep(new CylinderGeometry(0.035, 0.035, 0.03, 16)), obsidian);
   keyhole.rotation.x = Math.PI / 2;
   keyhole.position.z = 0.09;
   lock.add(lockBody, shackle, keyhole);
-  addFloater(lock, [1.0, -0.66, 0.25], 0.45);
+  addFloater(lock, [1.0, -0.66, 0.25], 0.28);
 
   const cap = new Group();
-  const board = new Mesh(keep(new BoxGeometry(0.46, 0.035, 0.46)), navy);
+  const board = new Mesh(keep(new BoxGeometry(0.46, 0.035, 0.46)), obsidian);
   board.rotation.y = Math.PI / 4;
   board.position.y = 0.08;
-  const crown = new Mesh(keep(new CylinderGeometry(0.16, 0.18, 0.15, 32)), navy);
-  const tassel = new Mesh(keep(new SphereGeometry(0.035, 12, 10)), gold);
+  const crown = new Mesh(keep(new CylinderGeometry(0.16, 0.18, 0.15, 32)), obsidian);
+  const tassel = new Mesh(keep(new SphereGeometry(0.035, 12, 10)), silver);
   tassel.position.set(0.2, -0.04, 0.12);
   cap.add(board, crown, tassel);
   cap.rotation.x = 0.35;
-  addFloater(cap, [0.82, 1.08, -0.3], 0.3);
+  addFloater(cap, [0.82, 1.08, -0.3], 0.22);
 
   const ballGeo = keep(new SphereGeometry(1, 28, 20));
   ([
-    [sky, 0.1, [-0.62, 1.16, -0.45]],
-    [coral, 0.075, [0.58, -1.16, 0.5]],
-    [gold, 0.12, [-1.38, 0.06, -0.6]],
-    [mint, 0.085, [1.42, 0.8, -0.7]],
+    [silver, 0.085, [-0.62, 1.16, -0.45]],
+    [deepNavy, 0.068, [0.58, -1.16, 0.5]],
+    [pearl, 0.095, [-1.38, 0.06, -0.6]],
+    [graphite, 0.072, [1.42, 0.8, -0.7]],
   ] as const).forEach(([mat, r, pos]) => {
     const ball = new Mesh(ballGeo, mat);
     ball.scale.setScalar(r);
@@ -659,14 +668,14 @@ export async function createHeroScene(opts: HeroSceneOptions): Promise<HeroScene
     floaters.forEach(({ obj, base, spin, phase }) => {
       const [bx, by, bz] = base;
       obj.position.set(
-        (bx * spread * PHONE_H * (1 + out * 0.9)) * cloudScale * 0.5 + pointer.x * 0.08 * bz,
-        (by * PHONE_H * (1 + out * 0.35)) * cloudScale * 0.5 + Math.sin(t * 0.9 + phase) * 0.05,
+        (bx * spread * PHONE_H * (1 + out * 0.9)) * cloudScale * 0.5 + pointer.x * 0.06 * bz,
+        (by * PHONE_H * (1 + out * 0.35)) * cloudScale * 0.5 + Math.sin(t * 0.65 + phase) * 0.032,
         (bz + out * 2.2) * cloudScale,
       );
-      const s = cloudScale * fade * 0.62;
+      const s = cloudScale * fade * 0.6;
       if (spin) {
-        obj.rotation.y = Math.sin(t * spin + phase) * 0.6 + out * 1.5;
-        obj.rotation.z = Math.cos(t * spin * 0.7 + phase) * 0.18;
+        obj.rotation.y = Math.sin(t * spin + phase) * 0.42 + out * 1.1;
+        obj.rotation.z = Math.cos(t * spin * 0.65 + phase) * 0.1;
       }
       obj.userData.s ??= obj.scale.x;
       obj.scale.setScalar(obj.userData.s * s);

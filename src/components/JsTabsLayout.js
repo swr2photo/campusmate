@@ -308,7 +308,7 @@ export default function FallbackTabLayout({ tabBar, nativeTabBar = false }) {
 const styles = StyleSheet.create({
   tabsBlurTarget: { flex: 1 },
   barSurface: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     borderRadius: TAB_BAR_CONTENT_HEIGHT / 2,
     borderCurve: 'continuous',
   },

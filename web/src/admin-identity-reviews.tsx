@@ -1,9 +1,6 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import {
   ShieldCheck,
-  ShieldAlert,
-  Shield,
-  Clock,
   Search,
   RefreshCw,
   CheckCircle2,
@@ -11,14 +8,10 @@ import {
   AlertTriangle,
   Eye,
   User as UserIcon,
-  ChevronRight,
-  ExternalLink,
   Camera,
   Image as ImageIcon,
-  Sparkles,
   HelpCircle,
   X,
-  FileText,
 } from 'lucide-react';
 
 type Row = Record<string, any>;

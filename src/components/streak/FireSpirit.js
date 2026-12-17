@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Text, View } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
   cancelAnimation,
@@ -218,35 +218,35 @@ export default function FireSpirit({ size = 80, stage = 'kid', mood = 'joy', tie
       rot = k < span ? (mood === 'warm' ? 9 : 5) * Math.sin((k / span) * Math.PI * 4) : 0;
     }
     return { transform: [{ translateX: x }, { translateY: y + hop.get() }, { rotate: `${rot}deg` }, { scaleX: sx }, { scaleY: sy }] };
-  }, [mood, b]);
+  }, Platform.OS === 'web' ? [mood, b] : undefined);
 
   const flickerStyle = useAnimatedStyle(() => {
     if (sleeping) return { transform: [{ scaleY: 1 }] };
     const p = t.get() * TAU;
     return { transform: [{ scaleY: 1 + 0.045 * Math.sin(p * 3) + 0.02 * Math.sin(p * 7) }, { rotate: `${1.8 * Math.sin(p * 2)}deg` }] };
-  }, [sleeping]);
+  }, Platform.OS === 'web' ? [sleeping] : undefined);
 
   const wingStyle = useAnimatedStyle(() => {
     const p = t.get() * TAU;
     return { transform: [{ scaleX: (sleeping ? 0.86 : 0.94) + (sleeping ? 0 : 0.12 * Math.sin(p * 2)) }] };
-  }, [sleeping]);
+  }, Platform.OS === 'web' ? [sleeping] : undefined);
 
   const armStyle = useAnimatedStyle(() => {
     const p = t.get() * TAU;
     const wave = mood === 'joy' ? 14 * Math.sin(p * 2) : mood === 'sleep' || mood === 'weak' ? 0 : 5 * Math.sin(p);
     return { transform: [{ rotate: `${wave}deg` }] };
-  }, [mood]);
+  }, Platform.OS === 'web' ? [mood] : undefined);
 
   const blinkStyle = useAnimatedStyle(() => ({ transform: [{ scaleY: blink.get() }] }));
   const pupilStyle = useAnimatedStyle(() => {
     const look = mood === 'waiting' ? Math.sin(t.get() * TAU) * eye * 0.16 : 0;
     return { transform: [{ translateX: look }, { translateY: mood === 'weak' ? eye * 0.08 : 0 }] };
-  }, [mood, eye]);
+  }, Platform.OS === 'web' ? [mood, eye] : undefined);
 
   const sweatStyle = useAnimatedStyle(() => {
     const q = t.get();
     return { opacity: 1 - q * 0.8, transform: [{ translateY: q * b * 0.12 }] };
-  }, [b]);
+  }, Platform.OS === 'web' ? [b] : undefined);
   const orbitStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${t.get() * 360}deg` }] }));
 
   if (isEgg) {
@@ -349,7 +349,7 @@ function Snore({ t, index, b, left, top }) {
   const style = useAnimatedStyle(() => {
     const q = (t.get() + index / 3) % 1;
     return { opacity: Math.sin(q * Math.PI), transform: [{ translateY: -q * b * 0.55 }, { translateX: q * b * 0.18 }] };
-  }, [index, b]);
+  }, Platform.OS === 'web' ? [index, b] : undefined);
   return (
     <Animated.View style={[{ position: 'absolute', left, top }, style]}>
       <Text style={{ color: '#C9D2DE', fontSize: b * (0.15 + index * 0.05), fontWeight: '900', includeFontPadding: false }}>z</Text>
@@ -361,7 +361,7 @@ function Smoke({ t, index, b, left, top }) {
   const style = useAnimatedStyle(() => {
     const q = (t.get() + index / 2) % 1;
     return { opacity: 0.4 * (1 - q), transform: [{ translateY: -q * b * 0.5 }, { scale: 0.7 + q * 0.9 }] };
-  }, [index, b]);
+  }, Platform.OS === 'web' ? [index, b] : undefined);
   return <Animated.View style={[{ position: 'absolute', left, top, width: b * 0.16, height: b * 0.16, borderRadius: b, backgroundColor: '#AEB4BE' }, style]} />;
 }
 
@@ -369,7 +369,7 @@ function Sparkle({ t, index, left, top, size }) {
   const style = useAnimatedStyle(() => {
     const s = Math.max(0, Math.sin(t.get() * TAU * 2 + index * 2.1));
     return { opacity: s, transform: [{ scale: 0.3 + s * 0.8 }] };
-  }, [index]);
+  }, Platform.OS === 'web' ? [index] : undefined);
   return (
     <Animated.View style={[{ position: 'absolute', left, top }, style]}>
       <Twinkle color="#FFF3B0" size={size} />

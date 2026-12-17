@@ -41,7 +41,7 @@ export default function ChatProtectedImageBubble({
     conversationId,
     item.id,
     watchViewerId,
-    !conversationKey && !previewOnly && Boolean(watchViewerId) && !item.pendingSync,
+    !previewOnly && Boolean(watchViewerId) && !item.pendingSync,
   );
   const openedByPeer = mine && Boolean(viewedAt);
   const consumed = !mine && once && (Boolean(viewedAt) || openedLocally);
@@ -54,7 +54,7 @@ export default function ChatProtectedImageBubble({
     };
   }, [item.id, previewOnly]);
 
-  const { uri } = useDecryptedMedia(item.mediaUrl, { conversationId, currentUserId, conversationKey });
+  const { uri } = useDecryptedMedia(consumed ? null : item.mediaUrl, { conversationId, currentUserId, conversationKey });
 
   const show = async () => {
     // Opening the context menu must never also count as viewing the photo
@@ -69,7 +69,7 @@ export default function ChatProtectedImageBubble({
         await ScreenCapture.allowScreenCaptureAsync(key).catch(() => {});
         return;
       }
-      if (!mine && protectedView && !conversationKey) {
+      if (!mine && protectedView) {
         await recordMediaView(conversationId, item.id, currentUserId, { exclusive: once });
       }
       if (mounted.current && AppState.currentState === 'active') setOpen(true);
@@ -84,7 +84,7 @@ export default function ChatProtectedImageBubble({
 
   const close = async () => {
     setOpen(false);
-    if (conversationKey && once && !mine) setOpenedLocally(true);
+    if (once && !mine) setOpenedLocally(true);
     await ScreenCapture.allowScreenCaptureAsync(`chat-image-${item.id}`).catch(() => {});
   };
 

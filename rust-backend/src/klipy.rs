@@ -26,11 +26,22 @@ fn get_klipy_api_key() -> Result<String, ApiError> {
         .map_err(|_| ApiError::unavailable("ยังไม่ได้ตั้งค่า KLIPY_API_KEY บนเซิร์ฟเวอร์"))
 }
 
-pub async fn trending(
-    _state: &AppState,
-    _headers: &HeaderMap,
-    data: Value,
-) -> Result<Value, ApiError> {
+fn safe_locale(raw: Option<&str>) -> String {
+    let cleaned: String = raw
+        .unwrap_or("th")
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    if cleaned.is_empty() {
+        "th".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+async fn fetch_trending(data: Value) -> Result<Value, ApiError> {
     let api_key = get_klipy_api_key()?;
     let media_type = match data["type"].as_str().unwrap_or("gifs") {
         "stickers" => "stickers",
@@ -38,7 +49,7 @@ pub async fn trending(
     };
     let page = data["page"].as_u64().unwrap_or(1).max(1);
     let per_page = data["per_page"].as_u64().unwrap_or(24).clamp(1, 50);
-    let locale = data["locale"].as_str().unwrap_or("th");
+    let locale = safe_locale(data["locale"].as_str());
 
     let url = format!(
         "https://api.klipy.com/api/v1/{api_key}/{media_type}/trending?page={page}&per_page={per_page}&locale={locale}"
@@ -66,15 +77,27 @@ pub async fn trending(
     Ok(json_body)
 }
 
-pub async fn search(
-    _state: &AppState,
-    _headers: &HeaderMap,
+pub async fn trending(
+    state: &AppState,
+    headers: &HeaderMap,
     data: Value,
 ) -> Result<Value, ApiError> {
+    let user = crate::auth::authenticate(state, headers).await?;
+    crate::throttle(&state.db, "klipy", &user.uid, 60).await?;
+    fetch_trending(data).await
+}
+
+pub async fn search(
+    state: &AppState,
+    headers: &HeaderMap,
+    data: Value,
+) -> Result<Value, ApiError> {
+    let user = crate::auth::authenticate(state, headers).await?;
+    crate::throttle(&state.db, "klipy", &user.uid, 60).await?;
     let api_key = get_klipy_api_key()?;
     let query = data["q"].as_str().unwrap_or("").trim();
     if query.is_empty() {
-        return trending(_state, _headers, data).await;
+        return fetch_trending(data).await;
     }
 
     let media_type = match data["type"].as_str().unwrap_or("gifs") {
@@ -83,7 +106,7 @@ pub async fn search(
     };
     let page = data["page"].as_u64().unwrap_or(1).max(1);
     let per_page = data["per_page"].as_u64().unwrap_or(24).clamp(1, 50);
-    let locale = data["locale"].as_str().unwrap_or("th");
+    let locale = safe_locale(data["locale"].as_str());
 
     let encoded_q = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
     let url = format!(

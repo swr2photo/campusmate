@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { rpc } from './api';
+import { buildTrackMessagePayload as buildTrackPayload } from './chat-track-rules.mjs';
+import type { MessageContent } from './crypto';
 import { isReliablePreviewUrl, pickItunesPreview, spotifyListenUrl } from '../../../src/utils/trackPlayback.js';
 
 export type PlayableTrack = {
@@ -125,12 +127,17 @@ export function stopTrack() {
   setState({ key: null, phase: 'idle', progress: 0 });
 }
 
-export async function toggleTrack(track: PlayableTrack) {
-  const key = trackKey(track);
-  if (state.key === key && (state.phase === 'playing' || state.phase === 'loading')) {
-    stopTrack();
-    return;
-  }
+export type TrackPlaybackSnapshot = PlayerState;
+
+export function getTrackListenUrl(track: PlayableTrack): string {
+  return (spotifyListenUrl(track) as string | undefined) || '';
+}
+
+export function buildTrackMessagePayload(track: PlayableTrack): MessageContent | null {
+  return buildTrackPayload(track, getTrackListenUrl(track));
+}
+
+async function startTrackPlayback(track: PlayableTrack, key: string) {
   stopTrack();
   setState({ key, phase: 'loading', progress: 0 });
   let url: string | null = null;
@@ -154,6 +161,23 @@ export async function toggleTrack(track: PlayableTrack) {
   }
 }
 
+export async function playTrack(track: PlayableTrack) {
+  const key = trackKey(track);
+  if (state.key === key && (state.phase === 'playing' || state.phase === 'loading')) {
+    return;
+  }
+  await startTrackPlayback(track, key);
+}
+
+export async function toggleTrack(track: PlayableTrack) {
+  const key = trackKey(track);
+  if (state.key === key && (state.phase === 'playing' || state.phase === 'loading')) {
+    stopTrack();
+    return;
+  }
+  await startTrackPlayback(track, key);
+}
+
 if (typeof document !== 'undefined') {
   // Like the app: leaving the page stops the music.
   document.addEventListener('visibilitychange', () => {
@@ -161,8 +185,8 @@ if (typeof document !== 'undefined') {
   });
 }
 
-export function useTrackPlayer(track: PlayableTrack) {
-  const snapshot = useSyncExternalStore(
+export function useTrackPlaybackState(): TrackPlaybackSnapshot {
+  return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -170,11 +194,15 @@ export function useTrackPlayer(track: PlayableTrack) {
     () => state,
     () => state,
   );
+}
+
+export function useTrackPlayer(track: PlayableTrack) {
+  const snapshot = useTrackPlaybackState();
   const mine = snapshot.key === trackKey(track);
   return {
     phase: mine ? snapshot.phase : ('idle' as Phase),
     progress: mine ? snapshot.progress : 0,
     toggle: () => void toggleTrack(track),
-    listenUrl: spotifyListenUrl(track) as string,
+    listenUrl: getTrackListenUrl(track),
   };
 }

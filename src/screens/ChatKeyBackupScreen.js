@@ -38,10 +38,18 @@ const PinField = forwardRef(function PinField({ label, value, onChange, editable
         maxLength={PIN_LENGTH}
         onChangeText={(text) => onChange(sanitizePinInput(text))}
         onSubmitEditing={onSubmit}
+        placeholder="••••••"
         placeholderTextColor={palette.muted}
         returnKeyType="done"
         secureTextEntry
-        style={[styles.pinInput, { color: palette.text }]}
+        style={[
+          styles.pinInput,
+          {
+            backgroundColor: palette.surfaceRaised,
+            borderColor: palette.line,
+            color: palette.text,
+          },
+        ]}
         textContentType="none"
         value={value}
       />
@@ -322,9 +330,17 @@ export default function ChatKeyBackupScreen() {
 }
 
 const styles = StyleSheet.create({
-  field: { paddingVertical: 10, minHeight: 48, gap: 2 },
-  fieldLabel: { fontSize: 13, lineHeight: 18 },
-  pinInput: { fontSize: 22, letterSpacing: 8, minHeight: 44, paddingVertical: 6 },
+  field: { paddingVertical: 12, minHeight: 48, gap: 8 },
+  fieldLabel: { fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  pinInput: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    fontSize: 22,
+    letterSpacing: 8,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
   notice: { fontSize: 14, lineHeight: 21, paddingHorizontal: 16, fontWeight: '500' },
   noticeMuted: { opacity: 0.75, fontWeight: '400' },
 });

@@ -1,11 +1,20 @@
 import { SkeletonLines } from '@/components/ui/skeleton';
 import { useMemo, useState } from 'react';
-import { Flame, Heart, LogOut, MapPin, MessageCircle, Moon, ShieldCheck, Sparkles, Sun, Users } from 'lucide-react';
+import { ChevronRight, Heart, MapPin, MessageCircle, Moon, Search, Settings, ShieldCheck, Sparkles, Sun, Users, X } from 'lucide-react';
+import { Mascot } from '@/components/mascot';
+import { rpc } from './api';
+import { ChatConversationRow } from './ChatConversationRow';
+import { FilterSegment } from './ChatMeetupAndSettings';
+import {
+  filterInboxConversations,
+  getConversationSettings,
+  isConversationUnread,
+} from './chatMobileUtils';
 import type { Conversation, Profile } from './ChatTab';
 import { presenceView, type PresenceMap } from './presence';
 import { isRoomClosed, profileImageUrl } from './shared';
 
-export type AppTab = 'home' | 'likes' | 'chat' | 'places' | 'profile';
+export type AppTab = 'home' | 'likes' | 'chat' | 'places' | 'profile' | 'settings';
 type Pane = 'matches' | 'messages';
 
 function peerOf(room: Conversation, userId: string): Profile | undefined {
@@ -49,7 +58,8 @@ export function AppSidebar({
   onNavigate,
   onOpenRoom,
   onToggleTheme,
-  onSignOut,
+  onSignOut: _onSignOut,
+  onConversationsRefresh,
   presence,
 }: {
   userId: string;
@@ -67,11 +77,14 @@ export function AppSidebar({
   onOpenRoom: (roomId: string) => void;
   onToggleTheme: () => void;
   onSignOut: () => void;
+  onConversationsRefresh?: () => void;
   /** Status of the other person per conversation id. */
   presence?: PresenceMap;
 }) {
   const online = (roomId: string) => presenceView(presence?.records[roomId], presence?.offset).isOnline;
   const [pane, setPane] = useState<Pane>('matches');
+  const [filterMode, setFilterMode] = useState<'all' | 'unread'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const { newMatches, chats, unreadTotal } = useMemo(() => {
     const matches: Conversation[] = [];
@@ -79,14 +92,44 @@ export function AppSidebar({
     let unread = 0;
     for (const room of conversations ?? []) {
       if (isRoomClosed(room)) continue;
-      unread += room.unreadCounts?.[userId] ?? 0;
+      if (getConversationSettings(room, userId).isHidden) continue;
+      if (isConversationUnread(room, userId)) unread += 1;
       if (!room.lastMessageId && !room.lastMessageAt) matches.push(room);
       else active.push(room);
     }
     matches.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-    active.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
     return { newMatches: matches, chats: active, unreadTotal: unread };
   }, [conversations, userId]);
+
+  const visibleChats = useMemo(
+    () => filterInboxConversations(chats, userId, filterMode, searchQuery),
+    [chats, userId, filterMode, searchQuery],
+  );
+
+  const filterTabs = useMemo(
+    () => [
+      { id: 'all' as const, label: 'ทั้งหมด' },
+      { id: 'unread' as const, label: 'ยังไม่อ่าน', badgeCount: unreadTotal },
+    ],
+    [unreadTotal],
+  );
+
+  const handleTogglePin = async (room: Conversation, nextPinned: boolean) => {
+    await rpc('chatSettings', { conversationId: room.id, settings: { isPinned: nextPinned } });
+    onConversationsRefresh?.();
+  };
+
+  const handleToggleUnread = async (room: Conversation, nextUnread: boolean) => {
+    if (nextUnread) {
+      await rpc('chatSettings', { conversationId: room.id, settings: { markedUnread: true } });
+    } else {
+      await rpc('chatMarkRead', { conversationId: room.id });
+      if (getConversationSettings(room, userId).markedUnread) {
+        await rpc('chatSettings', { conversationId: room.id, settings: { markedUnread: false } });
+      }
+    }
+    onConversationsRefresh?.();
+  };
 
   const headerButton =
     'relative grid size-9 shrink-0 place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white';
@@ -94,7 +137,7 @@ export function AppSidebar({
   return (
     <aside
       aria-label="แถบนำทางหลักบนคอมพิวเตอร์"
-      className="hidden h-dvh w-[300px] shrink-0 flex-col border-r border-border bg-card md:flex lg:w-[340px] xl:w-[372px]"
+      className="hidden h-(--cm-app-h) w-[300px] shrink-0 flex-col border-r border-border bg-card md:flex lg:w-[340px] xl:w-[372px]"
     >
       {/* Gradient profile header */}
       <div className="flex h-[76px] shrink-0 items-center gap-2 bg-gradient-to-r from-[#2259A6] via-primary to-[#3986E8] px-4 text-white">
@@ -151,8 +194,15 @@ export function AppSidebar({
           >
             {darkMode ? <Sun size={17} /> : <Moon size={17} />}
           </button>
-          <button type="button" onClick={onSignOut} aria-label="ออกจากระบบ" title="ออกจากระบบ" className={headerButton}>
-            <LogOut size={16} />
+          <button
+            type="button"
+            onClick={() => onNavigate('settings')}
+            aria-label="การตั้งค่า"
+            title="การตั้งค่า"
+            aria-current={activeTab === 'settings' ? 'page' : undefined}
+            className={`${headerButton} ${activeTab === 'settings' ? 'bg-white text-primary hover:bg-white' : ''}`}
+          >
+            <Settings size={17} strokeWidth={2.4} />
           </button>
         </nav>
       </div>
@@ -199,31 +249,74 @@ export function AppSidebar({
 
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-subtle">
         {pane === 'matches' ? (
-          <div className="grid grid-cols-3 gap-2 p-3">
-            {/* Likes-you tile */}
+          <div className="space-y-3 p-3">
+            {/* Likes-you feature card */}
             <button
               type="button"
               onClick={() => onNavigate('likes')}
               aria-current={activeTab === 'likes' ? 'page' : undefined}
               aria-label={`มี ${likesCount} คนถูกใจคุณ`}
-              className={`group relative aspect-[3/4] overflow-hidden rounded-xl text-left shadow-sm ring-2 transition hover:-translate-y-0.5 hover:shadow-md ${
-                activeTab === 'likes' ? 'ring-coral' : 'ring-transparent'
+              className={`group relative flex w-full items-center gap-3 overflow-hidden rounded-2xl p-3.5 text-left text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
+                activeTab === 'likes'
+                  ? 'ring-2 ring-coral ring-offset-2 ring-offset-background'
+                  : 'ring-1 ring-white/20'
               }`}
             >
               {likePreview ? (
                 <img src={likePreview} alt="" className="absolute inset-0 size-full scale-125 object-cover blur-md" />
               ) : null}
-              <div className="absolute inset-0 bg-gradient-to-br from-[#F47C6B]/90 via-[#E85D9A]/80 to-[#D8901B]/85" />
-              <div className="relative flex h-full flex-col items-center justify-center gap-1.5 p-2 text-center text-white">
-                <span className="grid size-9 place-items-center rounded-full border-2 border-white/80 bg-white/20 text-sm font-black backdrop-blur">
-                  {likesCount > 99 ? '99+' : likesCount}
+              <div className="absolute inset-0 bg-gradient-to-r from-[#F47C6B]/95 via-[#E85D9A]/90 to-[#E59B28]/90" />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-5 -top-6 size-20 rounded-full bg-white/20 blur-xl"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-7 left-10 size-16 rounded-full bg-amber-300/25 blur-lg"
+              />
+
+              <span className="relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/40 bg-white/20 shadow-inner backdrop-blur-sm">
+                {likePreview ? (
+                  <img src={likePreview} alt="" className="size-full scale-110 object-cover blur-[4px]" />
+                ) : (
+                  <Heart size={19} className="fill-white/95 text-white drop-shadow-xs" />
+                )}
+                {likesCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1 top-1 size-2 rounded-full bg-amber-300 ring-2 ring-[#E85D9A] animate-pulse"
+                  />
+                )}
+              </span>
+
+              <span className="relative min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="text-[13.5px] font-extrabold tracking-tight text-white">ถูกใจคุณ</span>
+                  <span className="inline-flex min-w-[22px] items-center justify-center rounded-full bg-white/25 px-2 py-0.5 text-[11px] font-black leading-none text-white backdrop-blur-sm">
+                    {likesCount > 99 ? '99+' : likesCount}
+                  </span>
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold leading-tight">
-                  <Heart size={11} className="fill-current" />
-                  ถูกใจคุณ
+                <span className="mt-0.5 block truncate text-[11.5px] font-medium text-white/90">
+                  {likesCount > 0 ? 'มีเพื่อนรอคุณตอบรับ · แตะเพื่อเปิดดู' : 'คนที่แอบถูกใจคุณจะแสดงตรงนี้'}
                 </span>
-              </div>
+              </span>
+
+              <span className="relative grid size-7 shrink-0 place-items-center rounded-full bg-white/20 text-white backdrop-blur-sm transition-transform duration-200 group-hover:translate-x-0.5">
+                <ChevronRight size={15} />
+              </span>
             </button>
+
+            {newMatches.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-bold tracking-wide text-muted-foreground">
+                    คู่แมตช์ใหม่
+                  </span>
+                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-extrabold text-primary">
+                    {newMatches.length}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
 
             {newMatches.map((room) => {
               const peer = peerOf(room, userId);
@@ -250,89 +343,125 @@ export function AppSidebar({
                 </button>
               );
             })}
+                </div>
+              </div>
+            )}
 
             {conversations !== null && newMatches.length === 0 && (
-              <div className="col-span-2 flex flex-col justify-center gap-1 rounded-xl border border-dashed border-border p-3">
-                <Sparkles size={18} className="text-primary" />
-                <p className="text-xs font-bold text-foreground">เริ่มปัดเพื่อหาคู่แมตช์</p>
-                <p className="text-[11px] leading-snug text-muted-foreground">
-                  เมื่อถูกใจกันทั้งสองฝ่าย เพื่อนใหม่จะมาอยู่ตรงนี้
+              <div className="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-primary/[0.05] via-card to-card p-4 text-center shadow-xs">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-8 left-1/2 size-28 -translate-x-1/2 rounded-full bg-primary/10 blur-2xl"
+                />
+
+                {/* Visual deck stack + Mascot */}
+                <div className="relative mx-auto mb-3 flex h-14 w-28 items-center justify-center">
+                  <div
+                    aria-hidden="true"
+                    className="absolute left-2 h-11 w-9 -rotate-12 rounded-xl border border-coral/25 bg-gradient-to-br from-coral/15 to-rose-400/10 shadow-xs"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute right-2 h-11 w-9 rotate-12 rounded-xl border border-primary/25 bg-gradient-to-br from-primary/15 to-amber-400/10 shadow-xs"
+                  />
+                  <div className="relative z-10 grid size-12 place-items-center rounded-2xl border border-border/60 bg-card shadow-sm">
+                    <Mascot mood="happy" size={38} />
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-0.5 bottom-0 z-20 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground shadow-xs"
+                  >
+                    <Sparkles size={11} />
+                  </span>
+                </div>
+
+                <p className="text-[13px] font-extrabold tracking-tight text-foreground">
+                  ยังไม่มีคู่แมตช์ในตอนนี้
                 </p>
+                <p className="mx-auto mt-1 max-w-[230px] text-[11.5px] leading-relaxed text-muted-foreground">
+                  เมื่อคุณและเพื่อนใหม่กดถูกใจกันทั้งสองฝ่าย โปรไฟล์จะมาอยู่ตรงนี้ทันที
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('home')}
+                  className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground shadow-xs transition hover:brightness-105 active:scale-[0.99]"
+                >
+                  <Sparkles size={13} />
+                  เริ่มปัดเพื่อหาคู่แมตช์
+                </button>
               </div>
             )}
           </div>
         ) : (
-          <ul className="py-1">
-            {conversations === null && (
-              <li className="p-4"><SkeletonLines lines={4} /></li>
+          <div className="flex flex-col py-2">
+            {conversations !== null && chats.length > 0 && (
+              <div className="space-y-2.5 border-b border-border/60 px-3 pb-3 pt-1">
+                <div className="relative flex h-9 items-center rounded-full bg-muted/80 px-3">
+                  <Search size={14} className="shrink-0 text-muted-foreground" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="ค้นหาชื่อหรือข้อความ"
+                    aria-label="ค้นหาชื่อหรือข้อความ"
+                    className="min-w-0 flex-1 bg-transparent pl-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="ล้างคำค้นหา"
+                      className="grid size-5 place-items-center rounded-full bg-muted-foreground/20 text-foreground"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+                <FilterSegment tabs={filterTabs} activeId={filterMode} onChange={setFilterMode} />
+              </div>
             )}
-            {conversations !== null && chats.length === 0 && (
-              <li className="flex flex-col items-center gap-2 p-8 text-center">
-                <span className="grid size-12 place-items-center rounded-full bg-primary/10 text-primary">
-                  <MessageCircle size={22} />
-                </span>
-                <p className="text-sm font-bold text-foreground">ยังไม่มีข้อความ</p>
-                <p className="text-xs text-muted-foreground">ทักคู่แมตช์ของคุณในแท็บแมตช์เพื่อเริ่มคุย</p>
-              </li>
-            )}
-            {chats.map((room) => {
-              const peer = peerOf(room, userId);
-              const name = peerName(peer);
-              const unread = room.unreadCounts?.[userId] ?? 0;
-              const selected = activeTab === 'chat' && room.id === activeRoomId;
-              const mine = room.lastMessageSenderId === userId;
-              const streak = room.streak?.count ?? 0;
-              return (
-                <li key={room.id}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRoom(room.id)}
-                    aria-current={selected ? 'true' : undefined}
-                    className={`relative flex w-full items-center gap-3 px-4 py-2.5 text-left transition ${
-                      selected ? 'bg-primary/10' : 'hover:bg-muted/70'
-                    }`}
-                  >
-                    {selected && <span className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-primary" aria-hidden />}
-                    <span className="relative shrink-0">
-                      <Photo src={peerPhoto(peer)} name={name} className="size-14 rounded-full" />
-                      {online(room.id) && (
-                        <span className="absolute right-0 top-0.5 size-3.5 rounded-full bg-[#45D1A1] ring-[3px] ring-card" aria-label="ออนไลน์" />
-                      )}
-                      {peer?.isFaceVerified && (
-                        <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-white shadow">
-                          <ShieldCheck size={10} />
-                        </span>
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-extrabold text-foreground">{name}</span>
-                        {streak > 0 && (
-                          <span className="inline-flex shrink-0 items-center text-[11px] font-bold text-orange-500">
-                            <Flame size={11} className="fill-current" />
-                            {streak}
-                          </span>
-                        )}
-                      </span>
-                      <span
-                        className={`mt-0.5 block truncate text-xs ${
-                          unread > 0 ? 'font-bold text-foreground' : 'text-muted-foreground'
-                        }`}
-                      >
-                        {mine ? 'คุณ: ' : ''}
-                        {room.lastMessage || 'ข้อความเข้ารหัส'}
-                      </span>
-                    </span>
-                    {unread > 0 && (
-                      <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-coral px-1.5 text-[10px] font-black text-white">
-                        {unread > 99 ? '99+' : unread}
-                      </span>
-                    )}
-                  </button>
+
+            <ul className="divide-y divide-border/35 py-1">
+              {conversations === null && (
+                <li className="p-4"><SkeletonLines lines={4} /></li>
+              )}
+              {conversations !== null && visibleChats.length === 0 && (
+                <li className="flex flex-col items-center gap-2 p-8 text-center">
+                  <span className="grid size-12 place-items-center rounded-full bg-primary/10 text-primary">
+                    <MessageCircle size={22} />
+                  </span>
+                  <p className="text-sm font-bold text-foreground">
+                    {searchQuery.trim()
+                      ? 'ไม่พบการสนทนาที่ค้นหา'
+                      : filterMode === 'unread'
+                      ? 'ไม่มีข้อความที่ยังไม่อ่าน'
+                      : 'ยังไม่มีข้อความ'}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {searchQuery.trim()
+                      ? 'ลองค้นหาด้วยชื่อเล่นหรือข้อความอื่น'
+                      : filterMode === 'unread'
+                      ? 'แชตทั้งหมดถูกอ่านเรียบร้อยแล้ว'
+                      : 'ทักคู่แมตช์ของคุณในแท็บแมตช์เพื่อเริ่มคุย'}
+                  </p>
                 </li>
-              );
-            })}
-          </ul>
+              )}
+              {visibleChats.map((room) => (
+                <li key={room.id}>
+                  <ChatConversationRow
+                    room={room}
+                    userId={userId}
+                    isOnline={online(room.id)}
+                    selected={activeTab === 'chat' && room.id === activeRoomId}
+                    onSelect={() => onOpenRoom(room.id)}
+                    onTogglePin={handleTogglePin}
+                    onToggleUnread={handleToggleUnread}
+                  />
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
     </aside>

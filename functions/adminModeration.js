@@ -8,7 +8,9 @@ const safeId=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value
 export function mediaObjectKey(report){
   let url;try{url=new URL(report.mediaUrl);}catch{throw new HttpsError('failed-precondition','รายงานไม่มีลิงก์สื่อที่ลบได้');}
   const allowed=['media.getcampusmate.app','pub-50c04ae03d1b4222b7402a2b1ff02c62.r2.dev'];
-  const key=url.pathname.slice(1);
+  const rawPath=url.pathname.slice(1);
+  const versionedMatch=rawPath.match(/^v\/t[0-9]+(?:\.[a-z0-9_-]{1,24})?\/(.+)$/);
+  const key=versionedMatch?versionedMatch[1]:rawPath;
   if(url.protocol!=='https:'||url.username||url.password||url.port||!allowed.includes(url.hostname)||!safeId(report.conversationId)||!key.startsWith(`chat_media/${report.conversationId}/`)||!/^chat_media\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.enc$/.test(key))throw new HttpsError('failed-precondition','ลบได้เฉพาะสื่อแชตในห้องที่ถูกรายงาน');
   return key;
 }
@@ -56,7 +58,7 @@ export async function moderateReport({db,actor,data,deleteMedia,notify=moderatio
   const removesMessage=['removeMessage','removeMessageAndMedia'].includes(data.action),removesMedia=['removeMedia','removeMessageAndMedia'].includes(data.action);
   if(removesMessage&&(!target.message||target.message.senderId!==report.reportedUserId))throw new HttpsError('failed-precondition','ไม่พบข้อความที่ยืนยันได้ว่าเป็นของผู้ถูกรายงาน');
   if(removesMedia){if(!target.conversation)throw new HttpsError('failed-precondition','ไม่พบห้องสนทนาที่ตรวจสอบผู้เกี่ยวข้องได้');
-    if(target.message&&target.message.senderId!==report.reportedUserId)throw new HttpsError('failed-precondition','สื่อไม่ได้อยู่ในข้อความของผู้ถูกรายงาน');mediaObjectKey(report);}
+    if(!target.message||target.message.senderId!==report.reportedUserId)throw new HttpsError('failed-precondition','สื่อไม่ได้อยู่ในข้อความของผู้ถูกรายงาน');mediaObjectKey(report);}
   if(!safeId(report.reportedUserId))throw new HttpsError('failed-precondition','รายงานไม่มีผู้ถูกรายงาน');
   const rev=s=>s.updateTime?`${s.updateTime.seconds}:${s.updateTime.nanoseconds}`:'missing',log=db.collection('adminAudit').doc(),noticeId=log.id;
   const notificationId=inboxId('moderation:'+noticeId,report.reportedUserId);

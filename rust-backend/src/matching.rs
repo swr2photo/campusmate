@@ -348,10 +348,24 @@ pub async fn record(
     receipt_lock(&mut tx, &actor.uid, input.action_id).await?;
     active_actor(&mut tx, &actor, &headers).await?;
     if input.kind == "super_like" {
+        let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
+        if !policy::is_plus_feature_enabled_in_config(Some(&plus_config), "superLike") {
+            return Err(ApiError::new(
+                "failed-precondition",
+                "ฟีเจอร์ Super Like ถูกปิดใช้งานชั่วคราวโดยผู้ดูแลระบบ",
+            ));
+        }
         let entitlement = sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1")
             .bind(&actor.uid).fetch_optional(&mut *tx).await?;
         let is_admin = actor.role == "admin" || crate::admin::is_super_admin(&actor.email, actor.email_verified);
-        if !is_admin && !policy::has_plan_feature(entitlement.as_ref(), "superLike", Utc::now().timestamp_millis()) {
+        if !is_admin
+            && !policy::has_configured_plan_feature(
+                entitlement.as_ref(),
+                Some(&plus_config),
+                "superLike",
+                Utc::now().timestamp_millis(),
+            )
+        {
             return Err(ApiError::plus_required("superLike"));
         }
     }
@@ -579,6 +593,8 @@ pub async fn close_for_block(
         .bind(&rooms).execute(&mut *connection).await?;
     sqlx::query("UPDATE appointments SET status='cancelled',cancelled_by=$2,cancelled_at=now(),updated_at=now() WHERE conversation_id=ANY($1) AND status='active'")
         .bind(&rooms).bind(actor).execute(&mut *connection).await?;
+    sqlx::query("UPDATE calls SET status='ended',ended_at=now(),end_reason='blocked',updated_at=now() WHERE (conversation_id=ANY($1) OR (caller_id=$2 AND receiver_id=$3) OR (caller_id=$3 AND receiver_id=$2)) AND status IN ('calling','ringing','connected')")
+        .bind(&rooms).bind(actor).bind(target).execute(&mut *connection).await?;
     retire_history(&mut *connection, actor, target).await?;
     signal(&mut *connection, actor, target).await?;
     crate::events::publish(&mut *connection, &[actor, target], "conversations", None).await?;
@@ -734,9 +750,17 @@ pub async fn rewind(
         .bind(&actor.uid)
         .fetch_one(&mut *tx)
         .await?;
+    let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
+    if !policy::is_plus_feature_enabled_in_config(Some(&plus_config), "unlimitedRewind") {
+        return Err(ApiError::new(
+            "failed-precondition",
+            "ฟีเจอร์ย้อนกลับไม่จำกัดถูกปิดใช้งานชั่วคราวโดยผู้ดูแลระบบ",
+        ));
+    }
     if role != "admin"
-        && !policy::has_plan_feature(
+        && !policy::has_configured_plan_feature(
             membership.as_ref(),
+            Some(&plus_config),
             "unlimitedRewind",
             Utc::now().timestamp_millis(),
         )

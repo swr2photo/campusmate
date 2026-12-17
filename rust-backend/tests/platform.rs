@@ -656,7 +656,8 @@ async fn account_deletion_requires_a_verified_code(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn signals_are_delivered_only_after_commit(pool: PgPool) {
     let hub = events::Hub::new();
-    let mut receiver = hub.subscribe();
+    // Signals for alice must not reach a stream subscribed as bob.
+    let mut receiver = hub.subscribe("bob");
     tokio::spawn(events::listen(pool.clone(), hub.clone()));
     // The first message after connecting is a resync.
     let first = tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv())
@@ -683,7 +684,7 @@ async fn signals_are_delivered_only_after_commit(pool: PgPool) {
     assert_eq!(&*signal.topic, "conversations");
 }
 
-#[#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrations = "./migrations")]
 async fn the_listener_never_listens_through_a_transaction_pooler(pool: PgPool) {
     // PgBouncer's server connections carry its name; a LISTEN left on one
     // would reach the next unrelated request that commits on it.
@@ -694,7 +695,7 @@ async fn the_listener_never_listens_through_a_transaction_pooler(pool: PgPool) {
         .max_connections(1)
         .connect_lazy_with(options);
     let hub = events::Hub::new();
-    let mut receiver = hub.subscribe();
+    let mut receiver = hub.subscribe("bob");
     let task = tokio::spawn(events::listen(pooled, hub.clone()));
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv()).await;
     assert!(first.is_err(), "no resync without a direct connection");
@@ -707,7 +708,9 @@ async fn the_listener_never_listens_through_a_transaction_pooler(pool: PgPool) {
     // Clients are told to poll rather than wait on a silent stream.
     assert!(!hub.is_listening());
     task.abort();
-}qlx::test(migrations = "./migrations")]
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn view_once_media_and_room_ids(pool: PgPool) {
     let profile = json!({"name":"Student","age":21});
     let alice = seed(&pool, "alice", profile.clone()).await;

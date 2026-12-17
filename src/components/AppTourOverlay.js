@@ -297,8 +297,8 @@ function TourOverlay({ tour }) {
         </View>
         <View style={styles.titleRow}>
           {step.icon ? (
-            <View style={[styles.iconBadge, { backgroundColor: colors.primarySoft }]}>
-              <FeatureIcon color={colors.primary} name={step.icon} size={18} />
+            <View style={styles.iconBadge}>
+              <FeatureIcon color={colors.ink} name={step.icon} size={20} />
             </View>
           ) : null}
           <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{step.title}</Text>

@@ -38,6 +38,8 @@ export default function AccountSecurityScreen() {
   const { colors } = useTheme();
   const glass = useLiquidGlass();
   const glassTint = useSheetGlassTint();
+  const biometricLabel = Platform.OS === 'ios' ? 'Face ID / ลายนิ้วมือ' : 'สแกนใบหน้า / ลายนิ้วมือ';
+  const biometricOrLabel = Platform.OS === 'ios' ? 'Face ID หรือลายนิ้วมือ' : 'การสแกนใบหน้าหรือลายนิ้วมือ';
   const { user } = useAuth();
   const { profile } = useAppProfile();
   const { deleteAccount } = useAppActions();
@@ -174,7 +176,7 @@ export default function AccountSecurityScreen() {
           setRecoveryCodes(res.recoveryCodes);
           setRecoveryModalVisible(true);
         }
-        showToast?.('เปิดการยืนยันสองชั้นด้วย Face ID / ลายนิ้วมือ สำเร็จแล้ว', 'success');
+        showToast?.(`เปิดการยืนยันสองชั้นด้วย ${biometricLabel} สำเร็จแล้ว`, 'success');
       } else if (purpose === 'add_passkey' || purpose === 'add_passkey_hybrid') {
         await addPasskey({
           password: suppliedPassword,
@@ -403,19 +405,19 @@ export default function AccountSecurityScreen() {
         <NativeCard style={[styles.list, { backgroundColor: colors.card, borderColor: colors.line }]}>
           <View style={styles.row}>
             <View style={styles.iconWrap}>
-              <FeatureIcon color={colors.primary} name="envelope.fill" size={20} />
+              <FeatureIcon color={colors.ink} name="envelope.fill" size={20} />
             </View>
             <View style={styles.rowCopy}>
-              <Text style={[styles.label, { color: colors.ink }]}>อีเมลที่ลงทะเบียน</Text>
+              <Text style={[styles.label, { color: colors.ink }]}>อีเมลบัญชี</Text>
             </View>
-            <Text numberOfLines={1} style={[styles.value, { color: colors.inkMuted }]}>
+            <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.value, { color: colors.inkMuted }]}>
               {email}
             </Text>
           </View>
 
           <View style={[styles.row, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
             <View style={styles.iconWrap}>
-              <FeatureIcon color={colors.green} name="checkmark.seal.fill" size={20} />
+              <FeatureIcon color={colors.ink} name="checkmark.seal.fill" size={20} />
             </View>
             <View style={styles.rowCopy}>
               <Text style={[styles.label, { color: colors.ink }]}>สถานะอีเมล</Text>
@@ -429,7 +431,7 @@ export default function AccountSecurityScreen() {
 
           <View style={[styles.row, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
             <View style={styles.iconWrap}>
-              <FeatureIcon color={colors.primary} name="person.text.rectangle.fill" size={20} />
+              <FeatureIcon color={colors.ink} name="person.text.rectangle.fill" size={20} />
             </View>
             <View style={styles.rowCopy}>
               <Text style={[styles.label, { color: colors.ink }]}>รหัสนักศึกษา</Text>
@@ -443,7 +445,7 @@ export default function AccountSecurityScreen() {
         <NativeCard style={[styles.list, { backgroundColor: colors.card, borderColor: colors.line }]}>
           <View style={styles.row}>
             <View style={styles.iconWrap}>
-              <FeatureIcon color={colors.primary} name="lock.fill" size={20} />
+              <FeatureIcon color={colors.ink} name="lock.fill" size={20} />
             </View>
             <View style={styles.rowCopy}>
               <Text style={[styles.label, { color: colors.ink }]}>รหัสผ่านบัญชี</Text>
@@ -463,7 +465,7 @@ export default function AccountSecurityScreen() {
                 <View style={styles.row}>
                   <View style={styles.iconWrap}>
                     <FeatureIcon
-                      color={mfaStatus.enabled ? (colors.green || '#2F9E44') : colors.primary}
+                      color={colors.ink}
                       name={mfaStatus.enabled ? 'checkmark.shield.fill' : 'shield.lefthalf.filled'}
                       size={20}
                     />
@@ -473,7 +475,7 @@ export default function AccountSecurityScreen() {
                     <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
                       {mfaStatus.enabled
                         ? 'รองรับ Passkey หลายอุปกรณ์ แอป Authenticator และอนุมัติผ่านแอป CampusMate'
-                        : 'ใช้ Passkey (Face ID / ลายนิ้วมือ) หรือแอป Authenticator เพิ่มความปลอดภัย'}
+                        : `ใช้ Passkey (${biometricLabel}) หรือแอป Authenticator เพิ่มความปลอดภัย`}
                     </Text>
                   </View>
                   {mfaLoading ? (
@@ -591,7 +593,7 @@ export default function AccountSecurityScreen() {
                       <Text style={[styles.subLabel, { color: colors.inkMuted }]}>
                         {mfaStatus.enabled
                           ? 'ยังไม่ได้ผูก Passkey (กำลังใช้แอป Authenticator หรือวิธีอื่น)'
-                          : 'ยังไม่มี Passkey สามารถสร้างด้วย Face ID / ลายนิ้วมือ หรือสแกน QR ข้ามอุปกรณ์'}
+                          : `ยังไม่มี Passkey สามารถสร้างด้วย ${biometricLabel} หรือสแกน QR ข้ามอุปกรณ์`}
                       </Text>
                     )}
                   </View>
@@ -740,7 +742,7 @@ export default function AccountSecurityScreen() {
                           <>
                             <FeatureIcon color="#FFFFFF" name="lock.shield.fill" size={16} />
                             <Text style={[styles.mfaBtnText, { color: '#FFFFFF' }]}>
-                              เปิดใช้งานด้วย Face ID / ลายนิ้วมือ
+                              {`เปิดใช้งานด้วย ${biometricLabel}`}
                             </Text>
                           </>
                         )}
@@ -829,8 +831,8 @@ export default function AccountSecurityScreen() {
             <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
             {/* Modal Header */}
             <View style={styles.modalHeader}>
-              <View style={[styles.warningIconBadge, { backgroundColor: colors.dangerSoft }]}>
-                <FeatureIcon color={colors.danger} name="trash.fill" size={24} />
+              <View style={styles.warningIconBadge}>
+                <FeatureIcon color={colors.ink} name="trash.fill" size={26} />
               </View>
               <Text style={[styles.modalTitle, { color: colors.ink }]}>ยืนยันการลบบัญชีถาวร</Text>
               <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
@@ -996,16 +998,11 @@ export default function AccountSecurityScreen() {
           >
             <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
             <View style={styles.modalHeader}>
-              <View
-                style={[
-                  styles.warningIconBadge,
-                  { backgroundColor: passwordPurpose === 'remove_passkey' || passwordPurpose === 'totp_disable' ? colors.dangerSoft : colors.primarySoft },
-                ]}
-              >
+              <View style={styles.warningIconBadge}>
                 <FeatureIcon
-                  color={passwordPurpose === 'remove_passkey' || passwordPurpose === 'totp_disable' ? colors.danger : colors.primary}
+                  color={colors.ink}
                   name="lock.shield.fill"
-                  size={24}
+                  size={26}
                 />
               </View>
               <Text style={[styles.modalTitle, { color: colors.ink }]}>
@@ -1060,7 +1057,7 @@ export default function AccountSecurityScreen() {
                     editable={!mfaBusy}
                     maxLength={80}
                     onChangeText={setEnrollLabel}
-                    placeholder="เช่น iPhone 16, MacBook Pro, มือถือสำรอง"
+                    placeholder={Platform.OS === 'ios' ? 'เช่น iPhone 16, MacBook Pro, มือถือสำรอง' : 'เช่น Galaxy ของฉัน, มือถือสำรอง'}
                     placeholderTextColor={colors.inkSoft}
                     style={[styles.textInput, { color: colors.ink }]}
                     value={enrollLabel}
@@ -1136,7 +1133,9 @@ export default function AccountSecurityScreen() {
                       ? 'สร้าง QR ตั้งค่า Authenticator'
                       : passwordPurpose === 'totp_disable'
                       ? 'ยืนยันปิดแอป Authenticator'
-                      : 'ต่อไป (เริ่มสแกน Face ID / ลายนิ้วมือ)'}
+                      : Platform.OS === 'ios'
+                        ? 'ต่อไป (เริ่มสแกน Face ID / ลายนิ้วมือ)'
+                        : 'ต่อไป (เริ่มสแกนใบหน้า / ลายนิ้วมือ)'}
                   </Text>
                 )}
               </Pressable>
@@ -1336,7 +1335,7 @@ export default function AccountSecurityScreen() {
                   editable={!mfaBusy}
                   maxLength={80}
                   onChangeText={setRenameLabel}
-                  placeholder="เช่น iPhone ของฉัน"
+                  placeholder={Platform.OS === 'ios' ? 'เช่น iPhone ของฉัน' : 'เช่น มือถือ Android ของฉัน'}
                   placeholderTextColor={colors.inkSoft}
                   style={[styles.textInput, { color: colors.ink }]}
                   value={renameLabel}
@@ -1395,12 +1394,12 @@ export default function AccountSecurityScreen() {
           >
             <GlassBackground style={{ borderRadius: radius.xl || 20 }} tintColor={glassTint} />
             <View style={styles.modalHeader}>
-              <View style={[styles.warningIconBadge, { backgroundColor: colors.greenSoft || 'rgba(47, 158, 68, 0.15)' }]}>
-                <FeatureIcon color={colors.green || '#2F9E44'} name="checkmark.shield.fill" size={24} />
+              <View style={styles.warningIconBadge}>
+                <FeatureIcon color={colors.ink} name="checkmark.shield.fill" size={26} />
               </View>
               <Text style={[styles.modalTitle, { color: colors.ink }]}>รหัสสำรองความปลอดภัย (2FA)</Text>
               <Text style={[styles.modalSubtitle, { color: colors.inkMuted }]}>
-                โปรดบันทึกรหัสเหล่านี้ไว้ในที่ปลอดภัย หากไม่สามารถใช้ Face ID หรือลายนิ้วมือได้ คุณสามารถใช้รหัส 1 ชุดต่อการเข้าสู่ระบบ 1 ครั้ง
+                {`โปรดบันทึกรหัสเหล่านี้ไว้ในที่ปลอดภัย หากไม่สามารถใช้${biometricOrLabel}ได้ คุณสามารถใช้รหัส 1 ชุดต่อการเข้าสู่ระบบ 1 ครั้ง`}
               </Text>
             </View>
 
@@ -1451,55 +1450,57 @@ export default function AccountSecurityScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  content: { padding: spacing.lg, paddingBottom: 56 },
   sectionLabel: {
-    fontSize: type.caption,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
     marginBottom: spacing.sm,
+    marginLeft: 4,
     marginTop: spacing.lg,
   },
-  list: { borderRadius: radius.lg, borderWidth: 1, overflow: 'hidden' },
+  list: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   row: {
     alignItems: 'center',
     flexDirection: 'row',
-    minHeight: 52,
-    paddingHorizontal: spacing.md,
+    minHeight: 60,
+    paddingHorizontal: 16,
     paddingVertical: 12,
   },
   rowCopy: { flex: 1, minWidth: 0, marginHorizontal: 12 },
-  iconWrap: { alignItems: 'center', height: 28, justifyContent: 'center', width: 28 },
-  label: { fontSize: type.body, fontWeight: '700' },
+  iconWrap: { alignItems: 'center', height: 24, justifyContent: 'center', width: 24 },
+  label: { fontSize: 16, fontWeight: '600' },
   subLabel: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '500',
+    lineHeight: 18,
     marginTop: 2,
   },
-  value: { fontSize: type.caption, fontWeight: '600', maxWidth: 160 },
+  value: { fontSize: 14, fontWeight: '600', maxWidth: '56%', textAlign: 'right' },
   badgePill: {
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
   badgePillText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   mfaContainer: {
-    paddingBottom: 12,
+    paddingBottom: 14,
   },
   mfaMethodCard: {
-    borderRadius: radius.md || 12,
-    borderWidth: 1,
-    marginHorizontal: spacing.md,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: 16,
     marginBottom: 10,
-    padding: 12,
+    padding: 14,
   },
   mfaMethodHeader: {
     marginBottom: 6,
   },
   mfaMethodTitle: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 13.5,
+    fontWeight: '700',
   },
   mfaCredRow: {
     alignItems: 'center',
@@ -1508,7 +1509,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   mfaCredTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   mfaCredActions: {
@@ -1517,9 +1518,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   mfaMiniBtn: {
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
     paddingVertical: 6,
   },
   mfaMiniBtnText: {
@@ -1527,35 +1530,40 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   mfaActionsRow: {
-    paddingHorizontal: spacing.md,
-    paddingTop: 4,
+    paddingHorizontal: 16,
+    paddingTop: 6,
   },
   mfaBtnPrimary: {
     alignItems: 'center',
-    borderRadius: radius.md || 10,
+    borderRadius: 16,
     flexDirection: 'row',
     gap: 8,
     justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
   mfaBtnOutline: {
     alignItems: 'center',
-    borderRadius: radius.md || 10,
+    borderRadius: 16,
     borderWidth: 1,
     flexDirection: 'row',
     gap: 8,
     justifyContent: 'center',
-    minHeight: 42,
-    paddingHorizontal: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
   mfaBtnText: {
-    fontSize: 13,
+    flexShrink: 1,
+    fontSize: 13.5,
     fontWeight: '700',
+    lineHeight: 19,
+    textAlign: 'center',
   },
   recoveryCard: {
-    borderRadius: radius.md || 10,
-    borderWidth: 1,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     marginVertical: 8,
     gap: 6,
@@ -1568,9 +1576,9 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   dangerCard: {
-    borderRadius: radius.lg,
-    borderWidth: 1.5,
-    padding: spacing.lg,
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 18,
   },
   dangerHeader: {
     alignItems: 'center',
@@ -1579,8 +1587,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   dangerTitle: {
-    fontSize: type.body,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
   },
   dangerDesc: {
     fontSize: 13,
@@ -1589,16 +1597,17 @@ const styles = StyleSheet.create({
   },
   deleteBtn: {
     alignItems: 'center',
-    borderRadius: radius.md || 10,
+    borderRadius: 16,
     flexDirection: 'row',
     gap: 8,
     justifyContent: 'center',
-    minHeight: 46,
-    paddingHorizontal: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
   deleteBtnText: {
     fontSize: 14,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   pressed: { opacity: 0.75 },
 

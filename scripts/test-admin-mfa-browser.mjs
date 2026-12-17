@@ -4,7 +4,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const require = createRequire('C:/Users/This PC/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/package.json');
 const { chromium } = require('playwright');
-const SITE = 'https://getcampusmate.app', API = 'https://campusmate-backend-502731779521.fly.dev';
+const SITE = 'https://getcampusmate.app', API = 'https://api.getcampusmate.app';
 const OUT = path.resolve('artifacts/admin-mfa-20261025');
 const KEY = 'campusmate_admin_rust_session', principal = { uid: 'qa-admin', email: 'qa-admin@example.test', emailVerified: true, role: 'admin' };
 const ticket = 'a'.repeat(64), code = 'b'.repeat(64), token = 'c'.repeat(64);

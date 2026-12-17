@@ -7,7 +7,6 @@ import { showInAppNotification } from '../components/InAppNotificationBanner';
 import { useProfileImagePrefetch } from '../utils/useRemoteImage';
 import ExpoImage from '../components/CachedImage';
 import { formatReadableDate } from '../utils/formatters';
-import { dailyPick, getDailySeed, pickDailyProfile } from '../utils/dailyPick';
 import { noteDismissWithoutOpen, noteProfileOpened, rewindEligibleProfileId, subscribeRewindEligibility } from '../utils/rewindEligibility';
 import { useToast } from '../context/ToastContext';
 import { FACULTIES } from '../data/faculties';
@@ -48,6 +47,7 @@ import { useDiscoveryDeckState } from '../hooks/useDiscoveryDeckState';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import RNText from '../components/AppText';
 import FeatureIcon from '../components/FeatureIcon';
+import { secureDiscoveryConfigured } from '../services/secureDiscoveryService';
 import { FEATURE_ADVANCED_FILTERS, FEATURE_SUPER_LIKE, stripPaidMatchingPreferences } from '../data/plans';
 import { ContentUnavailableView, Host, HStack, Image, BottomSheet, Form, Section, Slider, Picker, Menu, Toggle, ScrollView, Spacer, VStack, ZStack, RNHostView, useNativeState } from '@expo/ui/swift-ui';
 import { accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, aspectRatio, background, buttonBorderShape, buttonStyle, clipShape, glassEffect, clipped, contentShape, controlSize, disabled, foregroundStyle, frame, labelStyle, lineLimit, multilineTextAlignment, onTapGesture, padding, presentationDetents, presentationDragIndicator, pickerStyle, resizable, scrollClipDisabled, scrollIndicators, scrollPosition, scrollTargetLayout, shadow, shapes, tag, tint } from '@expo/ui/swift-ui/modifiers';
@@ -142,7 +142,6 @@ export default function HomeScreen() {
   const [photoMountEpoch, setPhotoMountEpoch] = useState(0);
   const [faculty, setFaculty] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const pinnedDailyRef = useRef({ day: getDailySeed(), id: null });
   
   const [showFilters, setShowFilters] = useState(false);
   
@@ -270,25 +269,26 @@ export default function HomeScreen() {
   );
 
   const filteredProfiles = useMemo(() => {
+    const serverFiltered = secureDiscoveryConfigured();
     const filtered = availableProfiles.filter((candidate) => {
       if (selectedCategory !== 'all' && candidate.activity !== selectedCategory && !candidate.activities?.includes(selectedCategory)) return false;
+      if (serverFiltered) return true;
       if (!matchesActivityDetailFilters(candidate, savedDetailFilters)) return false;
       if (activeFacultyFilter !== 'all' && candidate.faculty !== activeFacultyFilter) return false;
       if (sameFacultyOnly && candidate.faculty !== profile?.faculty) return false;
       if (requirePhoto && !profileHasPhoto(candidate)) return false;
       return true;
     });
-    const today = getDailySeed();
-    if (pinnedDailyRef.current.day !== today) {
-      pinnedDailyRef.current = { day: today, id: null };
-    }
-    const seed = `${today}:${profile?.id || ''}`;
-    const picked = pinnedDailyRef.current.id
-      ? pickDailyProfile(filtered, seed, pinnedDailyRef.current.id)
-      : dailyPick(filtered, seed);
-    pinnedDailyRef.current.id = picked[0]?.id || null;
-    return picked;
-  }, [activeFacultyFilter, availabilityFilterActive, availabilityPeriods, availableProfiles, profile?.faculty, profile?.id, requireAvailability, requirePhoto, sameFacultyOnly, savedDetailFilters, selectedCategory, weekdays]);
+    // Preserve rewind priority first, then follow exact backend ranking order.
+    const restored = [];
+    const ranked = [];
+    filtered.forEach((item) => {
+      if (Number.isFinite(item?.rewindPriority)) restored.push(item);
+      else ranked.push(item);
+    });
+    restored.sort((a, b) => b.rewindPriority - a.rewindPriority);
+    return restored.length ? [...restored, ...ranked] : ranked;
+  }, [activeFacultyFilter, availabilityFilterActive, availabilityPeriods, availableProfiles, profile?.faculty, requireAvailability, requirePhoto, sameFacultyOnly, savedDetailFilters, selectedCategory, weekdays]);
 
   const currentProfile = filteredProfiles[0] || null;
   const currentCandidateId = currentProfile?.id;
@@ -476,7 +476,6 @@ export default function HomeScreen() {
     rewindingRef.current = true;
     try {
       const result = await recycleSkippedProfiles();
-      if (result?.profile?.id) pinnedDailyRef.current.id = result.profile.id;
       if (!result?.profile && !result?.busy && !result?.plusRequired) {
         showToast('ไม่มีรายการที่ย้อนกลับได้ในขณะนี้', 'info');
       }

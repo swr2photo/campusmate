@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json.schemastore.org/wrangler.json",
+  "name": "campusmate-images-guard",
+  "main": "src/index.js",
+  "account_id": "3dd0f976f772d6bfb28fc82710a63a9c",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "secrets": {
+    "required": ["MEDIA_SIGNING_KEY"]
+  },
+  "routes": [
+    {
+      "pattern": "images.getcampusmate.app/*",
+      "zone_name": "getcampusmate.app"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "AVATARS",
+      "bucket_name": "campusmate-avatars"
+    }
+  ],
+  "images": {
+    "binding": "IMAGES"
+  },
+  "vars": {
+    "ENFORCE_SIGNED_URLS": "true",
+    "BLOCK_DIRECT_NAVIGATION": "false",
+    "ALLOWED_ORIGINS": "https://getcampusmate.app,https://www.getcampusmate.app,https://campusmate-7f1ab.web.app,https://campusmate-7f1ab.firebaseapp.com"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 0.2,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  }
+}

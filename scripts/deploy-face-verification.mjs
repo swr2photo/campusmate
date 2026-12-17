@@ -15,6 +15,7 @@ for (const name of [
   'faceVerificationEntry.js',
   'faceVerificationFunctions.js',
   'faceVerification.js',
+  'photoVerificationSync.js',
   'package-lock.json',
 ]) {
   cpSync(path.join(root, 'functions', name), path.join(stage, name));

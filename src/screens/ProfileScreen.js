@@ -160,8 +160,8 @@ function ProfilePreview({ candidate, colors, notes = [], onEdit, onNoteAction, s
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
       <View style={styles.previewNotice}>
         <View style={styles.previewNoticeHead}>
-          <View style={[styles.previewNoticeIcon, { backgroundColor: ready ? colors.greenSoft : colors.amberSoft }]}>
-            <FeatureIcon color={ready ? colors.green : colors.amber} name={ready ? 'checkmark.circle.fill' : 'exclamationmark.triangle.fill'} size={14} />
+          <View style={styles.previewNoticeIcon}>
+            <FeatureIcon color={colors.ink} name={ready ? 'checkmark.circle.fill' : 'exclamationmark.triangle.fill'} size={16} />
           </View>
           <View style={styles.previewNoticeCopy}>
             <Text numberOfLines={1} style={styles.previewNoticeTitle}>
@@ -2053,8 +2053,8 @@ const getStyles = (colors, isDark = false) => StyleSheet.create({
   settingsLabel: { flex: 1, fontSize: type.body, fontWeight: '700' },
   settingsValue: { fontSize: type.caption, marginRight: spacing.sm },
   sectionToggleHeader: { alignItems: 'center', flexDirection: 'row', minHeight: 56, gap: spacing.sm },
-  sectionToggleIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: 12, borderCurve: 'continuous', height: 36, justifyContent: 'center', width: 36 },
-  sectionToggleChevron: { alignItems: 'center', backgroundColor: colors.surfaceRaised, borderRadius: 14, borderCurve: 'continuous', height: 28, justifyContent: 'center', width: 28 },
+  sectionToggleIcon: { alignItems: 'center', height: 26, justifyContent: 'center', width: 26 },
+  sectionToggleChevron: { alignItems: 'center', height: 24, justifyContent: 'center', width: 24 },
   sectionToggleCopy: { flex: 1 },
   sectionToggleTitle: { color: colors.ink, fontSize: 16, fontWeight: '800' },
   sectionToggleSubtitle: { color: colors.inkMuted, fontSize: type.caption2, marginTop: 1 },
@@ -2163,7 +2163,7 @@ const getStyles = (colors, isDark = false) => StyleSheet.create({
   editorSection: { gap: 10 },
   sectionHeader: { gap: 2, paddingHorizontal: 4 },
   sectionHeaderTop: { alignItems: 'center', flexDirection: 'row', gap: 8, minHeight: 44 },
-  sectionIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderCurve: 'continuous', borderRadius: 10, height: 30, justifyContent: 'center', width: 30 },
+  sectionIcon: { alignItems: 'center', height: 24, justifyContent: 'center', width: 24 },
   editorSectionTitle: { color: colors.ink, flexShrink: 1, fontSize: 17, fontWeight: '800' },
   sectionBadge: { backgroundColor: colors.surfaceRaised, borderRadius: radius.pill, justifyContent: 'center', minHeight: 24, paddingHorizontal: 9 },
   sectionBadgeText: { color: colors.inkMuted, fontSize: 12, fontWeight: '700' },
@@ -2182,7 +2182,7 @@ const getStyles = (colors, isDark = false) => StyleSheet.create({
   groupCardPadded: { padding: spacing.lg },
   groupRow: { alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 64, paddingHorizontal: spacing.lg, paddingVertical: 10 },
   rowDivider: { backgroundColor: colors.line, height: StyleSheet.hairlineWidth, marginLeft: Platform.OS === 'ios' ? 62 : 0 },
-  rowIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderCurve: 'continuous', borderRadius: Platform.OS === 'ios' ? 10 : 18, height: 34, justifyContent: 'center', width: 34 },
+  rowIcon: { alignItems: 'center', height: 26, justifyContent: 'center', width: 26 },
   rowCopy: { flex: 1, gap: 2, minWidth: 0 },
   rowLabel: { color: colors.inkMuted, fontSize: 12, fontWeight: '600' },
   rowValue: { color: colors.ink, fontSize: 16, fontWeight: '600', lineHeight: 23 },

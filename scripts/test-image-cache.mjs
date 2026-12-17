@@ -278,3 +278,82 @@ test('switching a recycled encrypted image hides the old URI and keeps the new i
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(render('https://cdn.example/b.enc').uri, 'file:///cache/b.jpg'); cleanup();
 });
+
+test('Instagram-style signed URLs preserve ownership, expiry checks, canonicalization and disk cache reuse', async () => {
+  const futureHex = (Math.floor(Date.now() / 1000) + 3600).toString(16).toUpperCase();
+  const pastHex = (Math.floor(Date.now() / 1000) - 3600).toString(16).toUpperCase();
+  const sig = 'a'.repeat(64);
+  const signedAvatar = `https://images.getcampusmate.app/v/t1.avatar/users/alice/avatar.jpg?stp=dst-webp_w512_q82&ccb=1-0&v=77&oe=${futureHex}&oh=${sig}`;
+  const expiredAvatar = `https://images.getcampusmate.app/v/t1.avatar/users/alice/avatar.jpg?stp=dst-webp_w512_q82&ccb=1-0&v=77&oe=${pastHex}&oh=${sig}`;
+
+  assert.equal(policy.isCampusMateCdnUrl(signedAvatar), true);
+  assert.equal(policy.isCampusMateCdnUrl('https://cdn.example/photo.jpg'), false);
+  assert.equal(policy.isSignedMediaUrlExpired(signedAvatar), false);
+  assert.equal(policy.isSignedMediaUrlExpired(expiredAvatar), true);
+  assert.equal(policy.isSignedMediaUrlExpired('https://images.getcampusmate.app/users/alice/avatar.jpg'), true);
+  assert.equal(policy.canonicalizeMediaUrl(signedAvatar), 'https://images.getcampusmate.app/users/alice/avatar.jpg?v=77');
+  assert.equal(policy.getR2AvatarOwnerId(signedAvatar, 'images.getcampusmate.app'), 'alice');
+  assert.equal(policy.rewriteProfileImageUrl(signedAvatar, 'images.getcampusmate.app'), signedAvatar);
+
+  const chatA = `https://media.getcampusmate.app/v/t2.chat/chat_media/room1/1_x.enc?ccb=1-0&oe=${futureHex}&oh=${sig}`;
+  const chatB = `https://media.getcampusmate.app/v/t2.chat/chat_media/room1/1_x.enc?ccb=1-0&oe=${(Math.floor(Date.now() / 1000) + 7200).toString(16).toUpperCase()}&oh=${'b'.repeat(64)}`;
+  assert.equal(policy.getMediaCacheKey(chatA, 'image', key), policy.getMediaCacheKey(chatB, 'image', key));
+});
+
+test('chatMediaService refreshes expired signed URL once after HTTP 403 and reuses decrypted cache', async () => {
+  const fixture = mediaFixture();
+  const futureHex = (Math.floor(Date.now() / 1000) + 3600).toString(16).toUpperCase();
+  const expiredUrl = 'https://media.getcampusmate.app/v/t2.chat/chat_media/room1/1_x.enc?ccb=1-0&oe=60000000&oh=' + 'a'.repeat(64);
+  const freshUrl = `https://media.getcampusmate.app/v/t2.chat/chat_media/room1/1_x.enc?ccb=1-0&oe=${futureHex}&oh=${'b'.repeat(64)}`;
+  let refreshCount = 0;
+  fixture.dependencies.FileSystem.downloadAsync = async (url, uri) => {
+    fixture.counters.downloads += 1;
+    if (url === expiredUrl) return { status: 403, uri };
+    const data = Buffer.from([7, 1, 2, 3]);
+    fixture.files.set(uri, { data: data.toString('base64'), size: data.length });
+    return { status: 200, uri };
+  };
+  fixture.dependencies.ensureSignedMediaUrl = async (url) => url;
+  fixture.dependencies.refreshSignedMediaUrl = async () => { refreshCount += 1; return freshUrl; };
+
+  const svc = loadModule('src/services/chatMediaService.js', fixture.dependencies);
+  const localUri = await svc.getDecryptedMediaUri(expiredUrl, { conversationKey: key });
+  assert.ok(localUri && localUri.startsWith('file:///cache/decrypted_media/'));
+  assert.equal(refreshCount, 1);
+  assert.equal(fixture.counters.downloads, 2);
+});
+
+test('mediaSigningService batches concurrent requests into one signMediaUrls call and caches signed URLs', async () => {
+  const futureHex = (Math.floor(Date.now() / 1000) + 3600).toString(16).toUpperCase();
+  const sig = 'c'.repeat(64);
+  const rpcCalls = [];
+  const svc = loadModule('src/services/mediaSigningService.js', {
+    ...policy,
+    Set,
+    getCallable: (name) => async (payload) => {
+      rpcCalls.push({ name, payload });
+      const urls = {};
+      for (const u of payload.urls) {
+        urls[u] = `${u.replace('/users/', '/v/t1.avatar/users/')}?stp=dst-webp_w512_q82&ccb=1-0&oe=${futureHex}&oh=${sig}`;
+      }
+      return { data: { urls } };
+    },
+  });
+
+  const u1 = 'https://images.getcampusmate.app/users/u1/avatar.jpg';
+  const u2 = 'https://images.getcampusmate.app/users/u2/avatar.jpg';
+  const [s1, s2] = await Promise.all([
+    svc.ensureSignedMediaUrl(u1, { preset: 'avatar_md' }),
+    svc.ensureSignedMediaUrl(u2, { preset: 'avatar_md' }),
+  ]);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].name, 'signMediaUrls');
+  assert.equal(rpcCalls[0].payload.urls.length, 2);
+  assert.ok(s1.includes('oe=') && s1.includes('oh='));
+  assert.ok(s2.includes('oe=') && s2.includes('oh='));
+
+  const s1Again = await svc.ensureSignedMediaUrl(u1, { preset: 'avatar_md' });
+  assert.equal(s1Again, s1);
+  assert.equal(rpcCalls.length, 1);
+  svc.clearSignedMediaUrlCache();
+});

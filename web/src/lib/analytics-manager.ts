@@ -6,6 +6,16 @@
  * 3. Statsig = "The How to Fix" (Feature Flags, A/B Testing, Dynamic Configs)
  */
 
+import {
+  DEFAULT_GA4_MEASUREMENT_ID,
+  resolveGa4MeasurementId,
+} from './ga4-policy.mjs';
+import {
+  isGa4ConsentGranted,
+  setGa4MeasurementId,
+  trackGa4Event,
+} from './ga4';
+
 export type DispatchedEventRecord = {
   id: string;
   eventName: string;
@@ -36,7 +46,7 @@ export type TripleStackConfig = {
 
 export const DEFAULT_TRIPLE_STACK_CONFIG: TripleStackConfig = {
   analytics_ga4_enabled: 'true',
-  ga4_measurement_id: 'G-CAMPUSMATE01',
+  ga4_measurement_id: DEFAULT_GA4_MEASUREMENT_ID,
   analytics_clarity_enabled: 'true',
   clarity_project_id: 'cm_psu_clarity_prod',
   analytics_clarity_pause_heavy_screens: 'true',
@@ -117,6 +127,8 @@ class WebAnalyticsManager {
         next[key] = String(remoteFeatures[key]);
       }
     }
+    next.ga4_measurement_id = resolveGa4MeasurementId(next.ga4_measurement_id);
+    setGa4MeasurementId(next.ga4_measurement_id);
     this.config = next;
     this.notify();
   }
@@ -150,24 +162,25 @@ class WebAnalyticsManager {
       clarityMode = 'paused_heavy_screen';
     }
 
+    const ga4Consented = ga4On && isGa4ConsentGranted();
     const record: DispatchedEventRecord = {
       id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       eventName,
       params: { ...safeParams, screen },
       timestamp: Date.now(),
       targets: {
-        ga4: ga4On,
+        ga4: ga4Consented,
         clarity: clarityOn && clarityMode === 'recording',
         statsig: statsigOn,
       },
       clarityMode,
     };
 
-    // Forward to global window.gtag / window.clarity if present
+    // Forward to PDPA-gated GA4 loader & optional Clarity if present
     try {
       const w = window as any;
-      if (ga4On && typeof w.gtag === 'function') {
-        w.gtag('event', eventName, safeParams);
+      if (ga4Consented) {
+        trackGa4Event(eventName, { ...safeParams, screen_name: screen });
       }
       if (clarityOn && clarityMode === 'recording' && typeof w.clarity === 'function') {
         w.clarity('event', eventName);

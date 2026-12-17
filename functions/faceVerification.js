@@ -487,12 +487,25 @@ export async function verifyFaceMatch({
       tx.update(sessionRef, { status: 'FAILED', reason: 'image_changed', finishedAt: now });
       return false;
     }
+    let nextGallery = Array.isArray(current.gallery) ? [...current.gallery] : [];
+    if (session.replacement && session.previousAvatarUri && typeof session.previousAvatarUri === 'string') {
+      const prev = session.previousAvatarUri.trim();
+      const isSame = (a, b) => primaryAvatar({ avatarUri: a }) === primaryAvatar({ avatarUri: b });
+      if (prev && !nextGallery.some(uri => isSame(uri, prev)) && !isSame(session.avatarUri, prev)) {
+        nextGallery = [prev, ...nextGallery.filter(uri => !isSame(uri, prev))].slice(0, 8);
+      }
+    }
     const patch = {
       isFaceVerified: true,
       faceVerifiedAt: now,
       faceMatchScore: null,
       faceVerificationStatus: 'verified',
-      ...(session.replacement ? { avatarUri: session.avatarUri, avatarRevision: now, updatedAt: new Date(now) } : {}),
+      ...(session.replacement ? {
+        avatarUri: session.avatarUri,
+        avatarRevision: now,
+        updatedAt: new Date(now),
+        ...(nextGallery.length ? { gallery: nextGallery } : {}),
+      } : {}),
     };
     tx.update(userRef, patch);
     if (session.replacement) tx.set(db.collection('profiles').doc(uid), patch, { merge: true });

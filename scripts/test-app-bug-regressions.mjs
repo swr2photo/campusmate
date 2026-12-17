@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { mergeGroupMessages, receiveGroupWindow } from '../src/utils/groupChatTimeline.js';
+import { isOperationDue, offlineRetryDelayMs } from '../src/services/offlineRetryPolicy.mjs';
 import { newerGroupMessage } from '../functions/groupMessageMetadata.js';
 import { startMillis, nextPartyRefreshDelay } from '../src/utils/partyClock.js';
 
@@ -21,6 +22,7 @@ const encode = (bytes) => Buffer.from(bytes).toString('base64');
 test('warm plaintext cache rejects wrong, absent, malformed keys and altered nonces', () => {
   const api = moduleWithMocks('src/services/chatEncryptionService.js', {
     nacl, Uint8Array, TextEncoder, TextDecoder,
+    SecureStore: { AFTER_FIRST_UNLOCK: 'AFTER_FIRST_UNLOCK' },
   }, ['encryptMessageRecord', 'decryptMessageRecord', 'clearConversationKeyCache']);
   const key = nacl.randomBytes(32), wrong = nacl.randomBytes(32);
   // Use the actual encryption/decryption implementation and real secretbox.
@@ -109,13 +111,19 @@ test('pair message remains pending after enqueue and only queue acknowledgement 
 
 test('offline encrypted group queue retries without duplicate message IDs, archives failures and supports retry', async () => {
   const storage = new Map();
+  let now = 1_700_000_000_000;
+  const FakeDate = Object.assign(function (...args) { return new Date(...args); }, { now: () => now });
   const api = moduleWithMocks('src/services/offlineStorage.js', {
+    Date: FakeDate,
+    isOperationDue,
+    offlineRetryDelayMs,
     getEncryptedItem: async (key) => storage.get(key), setEncryptedItem: async (key, value) => storage.set(key, value), multiRemoveEncryptedItems: async (keys) => keys.forEach((key) => storage.delete(key)),
   }, ['enqueueOfflineOperation', 'getOfflineQueue', 'flushOfflineQueue', 'getFailedOfflineOperations', 'retryFailedOfflineOperation']);
   const payload = { partyId: 'party', id: 'same-id', record: { encrypted: true, ciphertext: 'ciphertext' } };
   await api.enqueueOfflineOperation('me', 'sendGroupMessage', payload, { dedupeKey: 'same-id' });
   const offline = await api.flushOfflineQueue('me', async () => { throw Object.assign(new Error('offline'), { code: 'unavailable' }); });
   assert.equal(offline.pendingCount, 1); assert.equal((await api.getOfflineQueue('me'))[0].payload.id, 'same-id');
+  now += 60_000;
   await api.flushOfflineQueue('me', async () => { throw Object.assign(new Error('no access'), { code: 'permission-denied' }); });
   const failed = await api.getFailedOfflineOperations('me'); assert.equal(failed.length, 1);
   await api.retryFailedOfflineOperation('me', failed[0].id);

@@ -133,12 +133,16 @@ export function AdminFeedback({ api, busy, refreshKey, onNotice, onError, onSele
               </div>
               {!reporter?.missing && <button onClick={() => onSelectUser(item.userId)}>ดูบัญชี</button>}
             </div>
-            {item.screenshot ? (
-              <figure className="fb-shot">
-                <a href={item.screenshot} target="_blank" rel="noreferrer"><img src={item.screenshot} alt="ภาพหน้าจอที่ผู้ใช้แนบมา" /></a>
+            {(() => {
+              const raw = typeof item.screenshot === 'string' ? item.screenshot.trim() : '';
+              const safeShot = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(raw) || /^https:\/\/[^\s]+$/i.test(raw) ? raw : '';
+              return safeShot ? (
+                <figure className="fb-shot">
+                  <a href={safeShot} target="_blank" rel="noopener noreferrer"><img src={safeShot} alt="ภาพหน้าจอที่ผู้ใช้แนบมา" /></a>
                 <figcaption className="small muted"><ImageIcon size={13} /> ผู้ใช้เลือกแนบเอง · ลบอัตโนมัติเมื่อปิดรายงาน</figcaption>
               </figure>
-            ) : <div className="info"><Smartphone size={14} /> {['resolved', 'dismissed'].includes(item.status) ? 'ภาพหน้าจอ (ถ้ามี) ถูกลบเมื่อปิดรายงานแล้ว' : 'ผู้ใช้ไม่ได้แนบภาพหน้าจอ'}</div>}
+            ) : <div className="info"><Smartphone size={14} /> {['resolved', 'dismissed'].includes(item.status) ? 'ภาพหน้าจอ (ถ้ามี) ถูกลบเมื่อปิดรายงานแล้ว' : 'ผู้ใช้ไม่ได้แนบภาพหน้าจอ'}</div>;
+            })()}
             <label>สถานะ<select value={nextStatus} onChange={(e) => setNextStatus(e.target.value)}>{Object.entries(STATUSES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>บันทึกของทีม<textarea maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น สาเหตุ เวอร์ชันที่แก้ หรือเหตุผลที่ปิด" /></label>
             <button className="primary" disabled={saving} onClick={() => void save()}>{saving ? 'กำลังบันทึก…' : 'บันทึก'}</button>

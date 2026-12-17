@@ -66,11 +66,18 @@ test('offline images are persisted/prepared and resume without leaving the room 
 
 test('message commit retry keeps the stable ID and reuses the completed upload', async () => {
   let attempts = 0;
-  const f = fixture({ send: async () => { if (++attempts === 1) throw Error('network'); return true; } });
+  const f = fixture({ retryDelays: [], send: async () => { if (++attempts === 1) throw Error('network'); return true; } });
   f.engine.enqueue([item('retry')]); await until(() => f.engine.snapshot()[0]?.status === 'failed');
   assert.equal(f.engine.snapshot()[0].downloadUrl, 'https://media/retry');
   f.engine.retry('retry'); await until(() => f.engine.snapshot().length === 0);
   assert.equal(f.uploads.length, 1); assert.equal(attempts, 2); f.engine.dispose();
+});
+
+test('transient commit failure retries automatically before showing a failed preview', async () => {
+  let attempts = 0;
+  const f = fixture({ retryDelays: [1, 1], send: async () => { if (++attempts <= 2) throw Error('network'); return true; } });
+  f.engine.enqueue([item('auto')]); await until(() => f.engine.snapshot().length === 0);
+  assert.equal(attempts, 3); assert.equal(f.uploads.length, 1); f.engine.dispose();
 });
 
 test('failed moderation retains the preview but disables retry and never commits a message', async () => {
@@ -126,6 +133,7 @@ test('parallel uploads preserve selection order when committing multiple photos 
 test('group retry persists and reuses the exact encrypted commit record', async () => {
   let nonces = 0, attempts = 0; const committed = [];
   const f = fixture({
+    retryDelays: [],
     prepareSend: async task => ({ groupEncrypted: task.groupEncrypted || { nonce: String(++nonces), ciphertext: 'encrypted' } }),
     send: async task => { committed.push(task.groupEncrypted.nonce); if (++attempts === 1) throw Error('unknown acknowledgement'); return true; },
   });

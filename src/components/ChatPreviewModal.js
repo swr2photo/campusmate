@@ -34,7 +34,7 @@ import { fetchRustConversationMessages } from '../services/firestoreService';
 import { warmChatPreviewMedia } from '../services/chatPreviewMedia';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from './LiquidGlassSurface';
 import ScrollFadeEdges from './ScrollFadeEdges';
-import { chatMemberSettings } from '../utils/inboxPresentation';
+import { chatMemberSettings, truncateChatName } from '../utils/inboxPresentation';
 
 function toDate(timestamp) {
   if (!timestamp) return null;
@@ -490,7 +490,7 @@ export default function ChatPreviewModal({ accentColor, blurTarget, conversation
                 <View style={styles.headerIdentity}>
                   <IosLikeAvatar cacheScope={activeConversation.profileId} color={activeConversation.avatarColor} emoji={activeConversation.avatar} size={40} uri={activeConversation.avatarUri} />
                   <View style={styles.headerCopy}>
-                    <Text numberOfLines={1} style={[styles.headerName, { color: colors.ink }]}>{activeConversation.name || 'เพื่อนใหม่'}</Text>
+                    <Text numberOfLines={1} style={[styles.headerName, { color: colors.ink }]}>{truncateChatName(activeConversation.name || 'เพื่อนใหม่')}</Text>
                     {presence.label ? <Text numberOfLines={1} style={{ color: colors.inkMuted, fontSize: 12 }}>{presence.label}</Text> : null}
                   </View>
                 </View>

@@ -109,13 +109,20 @@ export function ProfileSecuritySection() {
   }
 
   return (
-    <div className="rounded-3xl border border-border bg-card p-4 space-y-3.5 shadow-xs">
+    <div className="rounded-2xl border border-border/80 bg-card p-4 space-y-3.5 shadow-2xs">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <ShieldCheck size={16} className="text-primary" />
-          <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-            ความปลอดภัยและยืนยันสองชั้น (2FA)
-          </h2>
+        <div className="flex items-center gap-2">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+            <ShieldCheck size={17} />
+          </span>
+          <div>
+            <h4 className="text-sm font-extrabold text-foreground">
+              การยืนยันตัวตนสองชั้น (2FA)
+            </h4>
+            <p className="text-[11px] text-muted-foreground">
+              ป้องกันบัญชีด้วย Passkey หรือแอป Authenticator
+            </p>
+          </div>
         </div>
         <button
           type="button"

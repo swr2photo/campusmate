@@ -1,4 +1,4 @@
-const VERSION = 'campusmate-app-v11';
+const VERSION = 'campusmate-app-v17';
 const SHELL_CACHE = `${VERSION}-shell`;
 const STATIC_CACHE = `${VERSION}-static`;
 const SHELL_URLS = [
@@ -39,7 +39,11 @@ const NAVIGATION_PATHS = new Set(['/app', '/app.html']);
 async function networkFirstNavigation(request) {
   try {
     const response = await fetch(request, { cache: 'no-store' });
-    if (response.ok) {
+    if (
+      response.ok &&
+      !response.redirected &&
+      (response.headers.get('content-type') || '').toLowerCase().includes('text/html')
+    ) {
       const cache = await caches.open(SHELL_CACHE);
       cache.put('/app', response.clone());
     }
@@ -58,7 +62,7 @@ async function cacheFirstStatic(request) {
   const cached = await caches.match(request);
   if (cached) return cached;
   const response = await fetch(request);
-  if (response.ok) {
+  if (response.ok && !response.redirected && response.type === 'basic') {
     const cache = await caches.open(STATIC_CACHE);
     cache.put(request, response.clone());
   }

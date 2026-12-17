@@ -10,7 +10,8 @@ export default function ProfilePhotosRoute() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: false, gestureEnabled: false }} />
+      {/* Native bar: iOS UINavigationBar, Android glass header. The screen adds Save/Done. */}
+      <Stack.Screen options={{ headerShown: true, title: 'รูปภาพของฉัน', headerBackTitle: 'โปรไฟล์', gestureEnabled: false }} />
       <ProfilePhotosScreen onClose={close} />
     </>
   );

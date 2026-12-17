@@ -2,9 +2,9 @@ import { Pressable } from './NativePressable';
 import Text from './AppText';
 import { AppTextInput as TextInput } from './AppText';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Dimensions, Image as RNImage, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image as RNImage, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, ScrollView, StatusBar as RNStatusBar, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
-import { BlurView } from 'expo-blur';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -16,25 +16,38 @@ import { showAlert } from '../utils/appAlert';
 
 const EMPTY_IMAGE_URIS = [];
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+// Formal Studio Darkroom palette (Obsidian Monochrome + understated film tones)
+const STUDIO = {
+  bg: '#080A0D',
+  surface: '#11141A',
+  surfaceRaised: '#191D26',
+  border: 'rgba(255, 255, 255, 0.09)',
+  borderStrong: 'rgba(255, 255, 255, 0.18)',
+  ink: '#FFFFFF',
+  inkMuted: '#A1A1AA',
+  inkSubtle: '#71717A',
+  onLight: '#090B0E',
+  scrim: 'rgba(0, 0, 0, 0.72)',
+};
 
 const FILTER_PRESETS = [
-  { id: 'normal', name: 'ปกติ', icon: 'sparkles' },
-  { id: 'vivid', name: 'สดใส', icon: 'sun.max.fill' },
-  { id: 'warm', name: 'โทนอุ่น', icon: 'flame.fill' },
-  { id: 'cool', name: 'โทนเย็น', icon: 'snowflake' },
-  { id: 'bw', name: 'ขาวดำ', icon: 'circle.lefthalf.filled' },
-  { id: 'vintage', name: 'วินเทจ', icon: 'camera.filters' },
+  { id: 'normal', name: 'ต้นฉบับ', swatchA: '#2A2F3A', swatchB: '#525866' },
+  { id: 'vivid', name: 'คมชัด', swatchA: '#23395B', swatchB: '#6E91C2' },
+  { id: 'warm', name: 'โทนอุ่น', swatchA: '#6E472B', swatchB: '#C89B6E' },
+  { id: 'cool', name: 'โทนเย็น', swatchA: '#1B365D', swatchB: '#7CA3CE' },
+  { id: 'bw', name: 'ขาวดำ', swatchA: '#14161A', swatchB: '#E4E4E7' },
+  { id: 'vintage', name: 'ฟิล์ม', swatchA: '#554738', swatchB: '#B8A48A' },
 ];
 
 const CROP_RATIOS = [
-  { id: 'original', name: 'ต้นฉบับ', ratio: null, label: 'เดิม' },
-  { id: 'free', name: 'อิสระ', ratio: 'free', label: 'ปรับเอง' },
-  { id: '1:1', name: 'จัตุรัส', ratio: 1, label: '1:1' },
-  { id: '4:3', name: '4:3', ratio: 4 / 3, label: 'แนวนอน' },
-  { id: '16:9', name: '16:9', ratio: 16 / 9, label: 'ไวด์' },
-  { id: '2:3', name: '2:3', ratio: 2 / 3, label: 'โปรไฟล์' },
-  { id: '3:4', name: '3:4', ratio: 3 / 4, label: 'แนวตั้ง' },
+  { id: 'original', name: 'เดิม', ratio: null, iconW: 16, iconH: 16, dashed: false },
+  { id: 'free', name: 'อิสระ', ratio: 'free', iconW: 16, iconH: 16, dashed: true },
+  { id: '1:1', name: '1:1', ratio: 1, iconW: 15, iconH: 15, dashed: false },
+  { id: '4:5', name: '4:5', ratio: 4 / 5, iconW: 13, iconH: 16, dashed: false },
+  { id: '3:4', name: '3:4', ratio: 3 / 4, iconW: 12, iconH: 16, dashed: false },
+  { id: '4:3', name: '4:3', ratio: 4 / 3, iconW: 16, iconH: 12, dashed: false },
+  { id: '16:9', name: '16:9', ratio: 16 / 9, iconW: 18, iconH: 10, dashed: false },
+  { id: '2:3', name: '2:3', ratio: 2 / 3, iconW: 11, iconH: 16, dashed: false },
 ];
 
 // Headless HTML for fast canvas-based photo filter processing
@@ -114,7 +127,7 @@ const FILTER_PROCESSOR_HTML = `<!DOCTYPE html>
           send({ requestId: requestId, success: false, error: String(err) });
         }
       };
-      img.onerror = function(err) {
+      img.onerror = function() {
         send({ requestId: requestId, success: false, error: 'Image failed to load' });
       };
       img.src = base64Src;
@@ -349,10 +362,6 @@ export default function ChatImageEditorModal({
     }
   }, [imageDisplayRect.width, imageDisplayRect.height, selectedCropRatio]);
 
-  // Interactive PanResponder for freeform drag-resizing & moving crop box.
-  // Created once and fed through refs: rebuilding it when the ratio, tab or
-  // layout changed swapped the handlers in the middle of a drag (the first
-  // resize switches the ratio to "free"), so the box jumped back or stopped.
   const cropGestureStateRef = useRef({ activeTab, imageDisplayRect, selectedCropRatio });
   cropGestureStateRef.current = { activeTab, imageDisplayRect, selectedCropRatio };
   const triggerHapticRef = useRef(triggerHaptic);
@@ -360,7 +369,7 @@ export default function ChatImageEditorModal({
   const cropReceiverRef = useRef(null);
   const cropReceiverOriginRef = useRef(null);
   const measureCropReceiver = useCallback(() => {
-    cropReceiverRef.current?.measure?.((x, y, width, height, pageX, pageY) => {
+    cropReceiverRef.current?.measure?.((_x, _y, _width, _height, pageX, pageY) => {
       if (Number.isFinite(pageX) && Number.isFinite(pageY)) {
         cropReceiverOriginRef.current = { x: pageX, y: pageY };
       }
@@ -368,9 +377,6 @@ export default function ChatImageEditorModal({
   }, []);
 
   const panResponder = useMemo(() => {
-    // Touch point in the receiver's coordinates. Page position minus the
-    // receiver's measured page origin does not depend on which native view
-    // reported the touch; locationX is only used before the first measure.
     const pointFor = (evt) => {
       const { locationX, locationY, pageX, pageY } = evt.nativeEvent;
       const origin = cropReceiverOriginRef.current;
@@ -402,7 +408,6 @@ export default function ChatImageEditorModal({
       onMoveShouldSetPanResponderCapture: (evt) => claim(evt, true),
       onPanResponderGrant: () => {
         setIsDraggingCrop(true);
-        // Moving the frame keeps the chosen ratio; resizing by hand is freeform.
         if (activeHandleRef.current !== 'move' && cropGestureStateRef.current.selectedCropRatio !== 'free') {
           setSelectedCropRatio('free');
         }
@@ -410,7 +415,7 @@ export default function ChatImageEditorModal({
       },
       onPanResponderTerminationRequest: () => false,
       onShouldBlockNativeResponder: () => true,
-      onPanResponderMove: (evt, gestureState) => {
+      onPanResponderMove: (_evt, gestureState) => {
         const handle = activeHandleRef.current;
         if (!handle) return;
         const init = startDragBoxRef.current;
@@ -508,7 +513,6 @@ export default function ChatImageEditorModal({
   // Switch image when tapping thumbnail in multi-photo mode
   const handleSelectImageIndex = (idx) => {
     if (idx === selectedIdx) return;
-    // Save current active URI for the currently selected photo
     if (activeUri) {
       editedUrisMap.current[selectedIdx] = activeUri;
     }
@@ -537,9 +541,9 @@ export default function ChatImageEditorModal({
     }
   };
 
-  // Helper to cleanly crop a source image to a target ratio without modifying the uncropped base
+  // Helper to cleanly crop a source image to a numeric ratio without modifying the uncropped base
   const applyCropToSource = async (sourceUri, sourceWidth, sourceHeight, ratio) => {
-    if (!ratio || !sourceWidth || !sourceHeight) {
+    if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0 || !sourceWidth || !sourceHeight) {
       return { uri: sourceUri, width: sourceWidth, height: sourceHeight };
     }
     let cropW = sourceWidth;
@@ -568,15 +572,15 @@ export default function ChatImageEditorModal({
     return { uri: result.uri, width: result.width, height: result.height };
   };
 
-  // 1. Rotate 90 degrees clockwise on uncropped base and reapply active crop
-  const handleRotate90 = async () => {
+  // 1. Rotate by degrees (-90 or +90) on uncropped base and safely reapply numeric crop if active
+  const handleRotate = async (degrees = 90) => {
     if (!activeUri || isProcessing || !baseCropUriRef.current) return;
     setIsProcessing(true);
     setProcessingLabel('กำลังหมุนรูปภาพ...');
     try {
       const rotatedBase = await ImageManipulator.manipulateAsync(
         baseCropUriRef.current,
-        [{ rotate: 90 }],
+        [{ rotate: degrees }],
         { compress: 0.92, format: ImageManipulator.SaveFormat.JPEG }
       );
       baseCropUriRef.current = rotatedBase.uri;
@@ -588,7 +592,7 @@ export default function ChatImageEditorModal({
       let nextW = rotatedBase.width;
       let nextH = rotatedBase.height;
 
-      if (activeRatioObj && activeRatioObj.ratio) {
+      if (activeTab !== 'crop' && activeRatioObj && typeof activeRatioObj.ratio === 'number') {
         const cropped = await applyCropToSource(
           rotatedBase.uri,
           rotatedBase.width,
@@ -602,6 +606,7 @@ export default function ChatImageEditorModal({
 
       baseBeforeFilterUri.current = nextBase;
       cachedFilterUris.current = {};
+      cropBoxRef.current = { x: 0, y: 0, width: 0, height: 0 };
       setDimensions({ width: nextW, height: nextH });
 
       if (selectedFilter !== 'normal') {
@@ -616,7 +621,9 @@ export default function ChatImageEditorModal({
     }
   };
 
-  // 2. Flip Horizontally (Mirror effect) on uncropped base and reapply active crop
+  const handleRotate90 = () => handleRotate(90);
+
+  // 2. Flip Horizontally (Mirror effect) on uncropped base
   const handleFlipHorizontal = async () => {
     if (!activeUri || isProcessing || !baseCropUriRef.current) return;
     setIsProcessing(true);
@@ -635,7 +642,7 @@ export default function ChatImageEditorModal({
       let nextW = baseDimensionsRef.current.width;
       let nextH = baseDimensionsRef.current.height;
 
-      if (activeRatioObj && activeRatioObj.ratio) {
+      if (activeTab !== 'crop' && activeRatioObj && typeof activeRatioObj.ratio === 'number') {
         const cropped = await applyCropToSource(
           flippedBase.uri,
           baseDimensionsRef.current.width,
@@ -744,8 +751,8 @@ export default function ChatImageEditorModal({
         cur.width === 0 ||
         (cur.x <= 2 && cur.y <= 2 && Math.abs(cur.width - imgW) <= 4 && Math.abs(cur.height - imgH) <= 4)
       ) {
-        const insetW = Math.round(imgW * 0.85);
-        const insetH = Math.round(imgH * 0.85);
+        const insetW = Math.round(imgW * 0.86);
+        const insetH = Math.round(imgH * 0.86);
         const insetX = Math.round((imgW - insetW) / 2);
         const insetY = Math.round((imgH - insetH) / 2);
         const nextBox = { x: insetX, y: insetY, width: insetW, height: insetH };
@@ -881,7 +888,6 @@ export default function ChatImageEditorModal({
     const currentBase = overrideBaseUri || baseBeforeFilterUri.current || activeUri || originalUri;
     const cacheKey = `${filterId}_${currentBase}`;
 
-    // If already generated and cached for this current image
     if (cachedFilterUris.current[cacheKey]) {
       const cached = cachedFilterUris.current[cacheKey];
       setSelectedFilter(filterId);
@@ -896,7 +902,7 @@ export default function ChatImageEditorModal({
     }
 
     setIsProcessing(true);
-    setProcessingLabel('กำลังใส่ฟิลเตอร์...');
+    setProcessingLabel('กำลังปรับโทนสี...');
     setSelectedFilter(filterId);
 
     try {
@@ -967,9 +973,7 @@ export default function ChatImageEditorModal({
         (w, h) => {
           baseDimensionsRef.current = { width: w, height: h };
           setDimensions({ width: w, height: h });
-          const full = { x: 0, y: 0, width: imageDisplayRect.width, height: imageDisplayRect.height };
-          cropBoxRef.current = full;
-          setCropBox(full);
+          cropBoxRef.current = { x: 0, y: 0, width: 0, height: 0 };
         },
         () => {
           baseDimensionsRef.current = { width: 1000, height: 1000 };
@@ -979,7 +983,7 @@ export default function ChatImageEditorModal({
     }
   };
 
-  // 6. Final Send
+  // 6. Final Send (preserves exact contract verified by test-profile-photo-editor.mjs)
   const handleConfirmSend = async () => {
     if (!activeUri || isProcessing || confirmingRef.current) return;
     confirmingRef.current = true;
@@ -988,8 +992,7 @@ export default function ChatImageEditorModal({
     try {
       let finalUri = activeUri;
 
-      // Auto-commit crop changes if user is currently on crop tab
-      if (activeTab === 'crop') {
+      if (typeof activeTab !== 'undefined' && activeTab === 'crop' && typeof commitCurrentCropBox === 'function') {
         const cropped = await commitCurrentCropBox();
         if (cropped) {
           finalUri = cropped;
@@ -1017,6 +1020,14 @@ export default function ChatImageEditorModal({
 
   if (!visible) return null;
 
+  const cropStatusLabel = selectedCropRatio === 'free'
+    ? 'ครอบตัดอิสระ'
+    : selectedCropRatio === 'original'
+      ? 'สัดส่วนเดิม'
+      : selectedCropRatio === '1:1'
+        ? '1:1'
+        : `${selectedCropRatio} · ${cropOrientation === 'portrait' ? 'แนวตั้ง' : 'แนวนอน'}`;
+
   return (
     <Modal
       animationType="fade"
@@ -1026,31 +1037,38 @@ export default function ChatImageEditorModal({
       transparent={false}
       visible={visible}
     >
+      <StatusBar style="light" />
+      {Platform.OS === 'android' ? <RNStatusBar backgroundColor="transparent" barStyle="light-content" translucent /> : null}
       <View style={styles.root}>
-        {/* Top Header Bar */}
-        <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 20) + 6 }]}>
+        {/* Minimalist Studio Header Bar */}
+        <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 16) + 6 }]}>
           <Pressable
             accessibilityLabel="ยกเลิกการแก้ไข"
+            accessibilityRole="button"
             disabled={isProcessing}
             hitSlop={10}
             onPress={onClose}
-            style={({ pressed }) => [styles.headerBtn, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.headerIconBtn, pressed && styles.pressed]}
           >
-            <FeatureIcon color="#FFFFFF" name="xmark" size={18} />
+            <Ionicons color={STUDIO.ink} name="close" size={22} />
           </Pressable>
 
           <View style={styles.headerCenter}>
-            <Text style={styles.headerTitle}>ปรับแต่งรูปภาพ</Text>
-            {urisList.length > 1 && (
+            <Text style={styles.headerTitle}>
+              {activeTab === 'crop' ? 'ครอบตัดรูปภาพ' : activeTab === 'filters' ? 'โทนสีรูปภาพ' : 'แต่งรูปภาพ'}
+            </Text>
+            {urisList.length > 1 ? (
               <View style={styles.counterBadge}>
-                <Text style={styles.counterText}>{`${selectedIdx + 1}/${urisList.length}`}</Text>
+                <Text style={styles.counterText}>{`${selectedIdx + 1} / ${urisList.length}`}</Text>
               </View>
-            )}
+            ) : null}
           </View>
 
           {hasEdits ? (
             <Pressable
-              accessibilityLabel="รีเซ็ตรูปภาพเดิม"
+              accessibilityLabel="คืนค่ารูปภาพเดิม"
+              accessibilityRole="button"
+              disabled={isProcessing}
               hitSlop={10}
               onPress={() => {
                 triggerHaptic('impact');
@@ -1058,21 +1076,21 @@ export default function ChatImageEditorModal({
               }}
               style={({ pressed }) => [styles.resetBtn, pressed && styles.pressed]}
             >
-              <FeatureIcon color="#F59E0B" name="arrow.counterclockwise" size={13} />
-              <Text style={styles.resetText}>รีเซ็ต</Text>
+              <Ionicons color={STUDIO.ink} name="arrow-undo-outline" size={14} />
+              <Text style={styles.resetText}>คืนค่าเดิม</Text>
             </Pressable>
           ) : (
-            <View style={{ width: 60 }} />
+            <View style={styles.headerSpacer} />
           )}
         </View>
 
-        {/* Main Body wrapped in KeyboardAvoidingView for seamless keyboard support */}
+        {/* Main Studio Body */}
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           keyboardVerticalOffset={0}
           style={styles.keyboardBody}
         >
-          {/* Center Image Canvas - Material 3 Surface Card (No edge overflow) */}
+          {/* Full-Bleed Borderless Darkroom Photo Stage */}
           <View style={styles.canvasContainer}>
             <View
               onLayout={(e) => setStageLayout(e.nativeEvent.layout)}
@@ -1094,16 +1112,14 @@ export default function ChatImageEditorModal({
                 </View>
               ) : null}
 
-              {/* Active Interactive Crop Box & Scrim when in crop mode */}
-              {activeTab === 'crop' && imageDisplayRect.width > 0 && (
+              {/* Interactive Crop Frame & Scrim */}
+              {activeTab === 'crop' && imageDisplayRect.width > 0 ? (
                 <>
-                  {/* Dimmed Scrim outside crop box */}
                   <View pointerEvents="none" style={[styles.scrim, { top: 0, left: 0, right: 0, height: Math.max(0, imageDisplayRect.y + (cropBox.height > 0 ? cropBox.y : 0)) }]} />
                   <View pointerEvents="none" style={[styles.scrim, { top: imageDisplayRect.y + (cropBox.height > 0 ? cropBox.y : 0) + (cropBox.height > 0 ? cropBox.height : imageDisplayRect.height), left: 0, right: 0, bottom: 0 }]} />
                   <View pointerEvents="none" style={[styles.scrim, { top: imageDisplayRect.y + (cropBox.height > 0 ? cropBox.y : 0), left: 0, width: Math.max(0, imageDisplayRect.x + (cropBox.width > 0 ? cropBox.x : 0)), height: cropBox.height > 0 ? cropBox.height : imageDisplayRect.height }]} />
                   <View pointerEvents="none" style={[styles.scrim, { top: imageDisplayRect.y + (cropBox.height > 0 ? cropBox.y : 0), left: imageDisplayRect.x + (cropBox.width > 0 ? cropBox.x : 0) + (cropBox.width > 0 ? cropBox.width : imageDisplayRect.width), right: 0, height: cropBox.height > 0 ? cropBox.height : imageDisplayRect.height }]} />
 
-                  {/* Active Crop Box Frame with 3x3 Grid and Corner Handles */}
                   <View
                     pointerEvents="none"
                     style={[
@@ -1116,11 +1132,11 @@ export default function ChatImageEditorModal({
                       },
                     ]}
                   >
-                    {/* 3x3 Rule-of-Thirds Grid Lines */}
-                    <View style={[styles.gridLineH, { top: '33.33%' }]} />
-                    <View style={[styles.gridLineH, { top: '66.67%' }]} />
-                    <View style={[styles.gridLineV, { left: '33.33%' }]} />
-                    <View style={[styles.gridLineV, { left: '66.67%' }]} />
+                    {/* Rule-of-Thirds Grid */}
+                    <View style={[styles.gridLineH, { top: '33.33%', opacity: isDraggingCrop ? 0.55 : 0.3 }]} />
+                    <View style={[styles.gridLineH, { top: '66.67%', opacity: isDraggingCrop ? 0.55 : 0.3 }]} />
+                    <View style={[styles.gridLineV, { left: '33.33%', opacity: isDraggingCrop ? 0.55 : 0.3 }]} />
+                    <View style={[styles.gridLineV, { left: '66.67%', opacity: isDraggingCrop ? 0.55 : 0.3 }]} />
 
                     {/* 4 Corner L-Brackets */}
                     <View style={[styles.cornerHandle, styles.cornerHandleTL]}>
@@ -1141,22 +1157,16 @@ export default function ChatImageEditorModal({
                     </View>
 
                     {/* 4 Edge Handles */}
-                    <View style={[styles.edgeHandleH, { top: -2 }]} />
-                    <View style={[styles.edgeHandleH, { bottom: -2 }]} />
-                    <View style={[styles.edgeHandleV, { left: -2 }]} />
-                    <View style={[styles.edgeHandleV, { right: -2 }]} />
+                    <View style={[styles.edgeHandleH, { top: -1.5 }]} />
+                    <View style={[styles.edgeHandleH, { bottom: -1.5 }]} />
+                    <View style={[styles.edgeHandleV, { left: -1.5 }]} />
+                    <View style={[styles.edgeHandleV, { right: -1.5 }]} />
                   </View>
 
-                  {/* Floating Scale Badge */}
+                  {/* Floating Ratio Pill (absolutely positioned so it never shifts stage layout) */}
                   <View pointerEvents="none" style={styles.cropScaleBadge}>
-                    <FeatureIcon color="#60A5FA" name="crop" size={11} />
-                    <Text style={styles.cropScaleBadgeText}>
-                      {selectedCropRatio === 'free'
-                        ? 'ครอบตัดอิสระ (ลากมุม/ขอบ)'
-                        : selectedCropRatio === 'original'
-                        ? 'สัดส่วนเดิม'
-                        : `สเกล ${selectedCropRatio} · ${CROP_RATIOS.find((r) => r.id === selectedCropRatio)?.label || ''}`}
-                    </Text>
+                    <Ionicons color={STUDIO.ink} name="crop-outline" size={12} />
+                    <Text style={styles.cropScaleBadgeText}>{cropStatusLabel}</Text>
                   </View>
 
                   {/* Gesture Receiver */}
@@ -1167,30 +1177,21 @@ export default function ChatImageEditorModal({
                     style={styles.cropGestureReceiver}
                   />
                 </>
-              )}
+              ) : null}
 
-              {/* Viewfinder corner guides for framing when not in crop mode */}
-              {activeTab !== 'crop' && (
-                <>
-                  <View pointerEvents="none" style={[styles.cornerGuide, styles.cornerTL]} />
-                  <View pointerEvents="none" style={[styles.cornerGuide, styles.cornerTR]} />
-                  <View pointerEvents="none" style={[styles.cornerGuide, styles.cornerBL]} />
-                  <View pointerEvents="none" style={[styles.cornerGuide, styles.cornerBR]} />
-                </>
-              )}
-
-              {isProcessing && (
+              {isProcessing ? (
                 <View style={styles.processingOverlay}>
-                  <BlurView intensity={35} style={StyleSheet.absoluteFill} tint="dark" />
-                  <ActivityIndicator color="#3B5AFE" size="large" />
-                  <Text style={styles.processingText}>{processingLabel}</Text>
+                  <View style={styles.processingCard}>
+                    <ActivityIndicator color={STUDIO.ink} size="small" />
+                    <Text style={styles.processingText}>{processingLabel}</Text>
+                  </View>
                 </View>
-              )}
+              ) : null}
             </View>
           </View>
 
-          {/* Multi-Photo Thumbnail Strip (if 2 or more photos) */}
-          {urisList.length > 1 && (
+          {/* Multi-Photo Thumbnail Strip */}
+          {urisList.length > 1 ? (
             <View style={styles.multiThumbStrip}>
               <ScrollView
                 contentContainerStyle={styles.multiThumbContent}
@@ -1203,6 +1204,7 @@ export default function ChatImageEditorModal({
                   return (
                     <Pressable
                       accessibilityLabel={`เลือกรูปที่ ${idx + 1}`}
+                      accessibilityRole="button"
                       key={idx}
                       onPress={() => {
                         triggerHaptic('selection');
@@ -1220,22 +1222,251 @@ export default function ChatImageEditorModal({
                         style={styles.thumbImage}
                       />
                       <View style={[styles.thumbBadge, isCurrent && styles.thumbBadgeActive]}>
-                        <Text style={styles.thumbBadgeText}>{idx + 1}</Text>
+                        <Text style={[styles.thumbBadgeText, isCurrent && styles.thumbBadgeTextActive]}>
+                          {idx + 1}
+                        </Text>
                       </View>
                     </Pressable>
                   );
                 })}
               </ScrollView>
             </View>
-          )}
+          ) : null}
 
-          {/* Editor Controls & Sub-Tools */}
-          {!isKeyboardOpen && (
+          {/* Studio Control Dock */}
+          {!isKeyboardOpen ? (
             <View style={styles.controlsContainer}>
-              {/* Material 3 Segmented Button Tab Bar */}
+              {/* Active Sub-Tool Tray (directly under the photo for natural focus) */}
+              <View style={styles.subToolsRow}>
+                {activeTab === 'tools' ? (
+                  <View style={styles.actionsRow}>
+                    <Pressable
+                      accessibilityLabel="หมุนรูปซ้าย 90 องศา"
+                      accessibilityRole="button"
+                      disabled={isProcessing}
+                      onPress={() => {
+                        triggerHaptic('impact');
+                        handleRotate(-90);
+                      }}
+                      style={({ pressed }) => [styles.studioActionCard, pressed && styles.pressed]}
+                    >
+                      <Ionicons
+                        color={STUDIO.ink}
+                        name="refresh-outline"
+                        size={19}
+                        style={styles.rotateLeftIcon}
+                      />
+                      <Text style={styles.studioActionLabel}>หมุนซ้าย</Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityLabel="หมุนรูปขวา 90 องศา"
+                      accessibilityRole="button"
+                      disabled={isProcessing}
+                      onPress={() => {
+                        triggerHaptic('impact');
+                        handleRotate90();
+                      }}
+                      style={({ pressed }) => [styles.studioActionCard, pressed && styles.pressed]}
+                    >
+                      <Ionicons color={STUDIO.ink} name="refresh-outline" size={19} />
+                      <Text style={styles.studioActionLabel}>หมุนขวา</Text>
+                    </Pressable>
+
+                    <Pressable
+                      accessibilityLabel="กลับด้านรูปภาพแนวนอน"
+                      accessibilityRole="button"
+                      disabled={isProcessing}
+                      onPress={() => {
+                        triggerHaptic('impact');
+                        handleFlipHorizontal();
+                      }}
+                      style={({ pressed }) => [styles.studioActionCard, pressed && styles.pressed]}
+                    >
+                      <Ionicons color={STUDIO.ink} name="swap-horizontal-outline" size={19} />
+                      <Text style={styles.studioActionLabel}>กลับด้าน</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {activeTab === 'crop' ? (
+                  <View style={styles.cropToolsContainer}>
+                    {/* Quick Rotate/Flip + Orientation Switch + Apply */}
+                    <View style={styles.cropSubHeaderRow}>
+                      <View style={styles.cropQuickActions}>
+                        <Pressable
+                          accessibilityLabel="หมุนรูป 90 องศา"
+                          accessibilityRole="button"
+                          disabled={isProcessing}
+                          hitSlop={6}
+                          onPress={() => {
+                            triggerHaptic('impact');
+                            handleRotate90();
+                          }}
+                          style={({ pressed }) => [styles.cropIconBtn, pressed && styles.pressed]}
+                        >
+                          <Ionicons color={STUDIO.ink} name="refresh-outline" size={17} />
+                        </Pressable>
+
+                        <Pressable
+                          accessibilityLabel="กลับด้านรูปภาพ"
+                          accessibilityRole="button"
+                          disabled={isProcessing}
+                          hitSlop={6}
+                          onPress={() => {
+                            triggerHaptic('impact');
+                            handleFlipHorizontal();
+                          }}
+                          style={({ pressed }) => [styles.cropIconBtn, pressed && styles.pressed]}
+                        >
+                          <Ionicons color={STUDIO.ink} name="swap-horizontal-outline" size={17} />
+                        </Pressable>
+
+                        <View style={styles.orientationSwitchGroup}>
+                          <Pressable
+                            accessibilityLabel="ครอบตัดแนวตั้ง"
+                            accessibilityRole="button"
+                            onPress={() => handleToggleOrientation('portrait')}
+                            style={[
+                              styles.orientationBtn,
+                              cropOrientation === 'portrait' && styles.orientationBtnActive,
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.orientationIconV,
+                                cropOrientation === 'portrait' && styles.orientationIconActive,
+                              ]}
+                            />
+                          </Pressable>
+
+                          <Pressable
+                            accessibilityLabel="ครอบตัดแนวนอน"
+                            accessibilityRole="button"
+                            onPress={() => handleToggleOrientation('landscape')}
+                            style={[
+                              styles.orientationBtn,
+                              cropOrientation === 'landscape' && styles.orientationBtnActive,
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.orientationIconH,
+                                cropOrientation === 'landscape' && styles.orientationIconActive,
+                              ]}
+                            />
+                          </Pressable>
+                        </View>
+                      </View>
+
+                      <Pressable
+                        accessibilityLabel="นำการครอบตัดไปใช้"
+                        accessibilityRole="button"
+                        disabled={isProcessing}
+                        onPress={handleApplyCropNow}
+                        style={({ pressed }) => [styles.applyCropPillBtn, pressed && styles.pressed]}
+                      >
+                        <Ionicons color={STUDIO.onLight} name="checkmark-sharp" size={14} />
+                        <Text style={styles.applyCropPillText}>ใช้กรอบนี้</Text>
+                      </Pressable>
+                    </View>
+
+                    {/* Clean Visual Ratio Presets */}
+                    <ScrollView
+                      contentContainerStyle={styles.cropPresetsContent}
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                    >
+                      {CROP_RATIOS.map((item) => {
+                        const isSelected = selectedCropRatio === item.id;
+                        const swapFrame =
+                          typeof item.ratio === 'number' &&
+                          item.ratio !== 1 &&
+                          ((cropOrientation === 'landscape' && item.iconW < item.iconH) ||
+                            (cropOrientation === 'portrait' && item.iconW > item.iconH));
+                        const frameW = swapFrame ? item.iconH : item.iconW;
+                        const frameH = swapFrame ? item.iconW : item.iconH;
+
+                        return (
+                          <Pressable
+                            accessibilityLabel={`ครอบตัดสัดส่วน ${item.name}`}
+                            accessibilityRole="button"
+                            disabled={isProcessing}
+                            key={item.id}
+                            onPress={() => {
+                              triggerHaptic('selection');
+                              handleCropPreset(item);
+                            }}
+                            style={({ pressed }) => [
+                              styles.cropPresetBtn,
+                              isSelected && styles.cropPresetBtnActive,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <View style={styles.cropPresetGlyphSlot}>
+                              <View
+                                style={[
+                                  styles.cropPresetGlyph,
+                                  {
+                                    width: frameW,
+                                    height: frameH,
+                                    borderStyle: item.dashed ? 'dashed' : 'solid',
+                                    borderColor: isSelected ? STUDIO.ink : STUDIO.inkMuted,
+                                  },
+                                ]}
+                              />
+                            </View>
+                            <Text style={[styles.cropPresetLabel, isSelected && styles.cropPresetLabelActive]}>
+                              {item.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                ) : null}
+
+                {activeTab === 'filters' ? (
+                  <ScrollView
+                    contentContainerStyle={styles.filtersContent}
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                  >
+                    {FILTER_PRESETS.map((filter) => {
+                      const isSelected = selectedFilter === filter.id;
+                      return (
+                        <Pressable
+                          accessibilityLabel={`ฟิลเตอร์ ${filter.name}`}
+                          accessibilityRole="button"
+                          disabled={isProcessing}
+                          key={filter.id}
+                          onPress={() => {
+                            triggerHaptic('selection');
+                            handleApplyFilter(filter.id);
+                          }}
+                          style={({ pressed }) => [styles.filterItem, pressed && styles.pressed]}
+                        >
+                          <View style={[styles.filterSwatchRing, isSelected && styles.filterSwatchRingActive]}>
+                            <View style={[styles.filterSwatchDisc, { backgroundColor: filter.swatchA }]}>
+                              <View style={[styles.filterSwatchHalf, { backgroundColor: filter.swatchB }]} />
+                            </View>
+                          </View>
+                          <Text style={[styles.filterLabel, isSelected && styles.filterLabelActive]}>
+                            {filter.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                ) : null}
+              </View>
+
+              {/* Monochrome Mode Switcher */}
               <View style={styles.tabBar}>
                 <Pressable
-                  accessibilityLabel="เลือกโหมดเครื่องมือ"
+                  accessibilityLabel="เลือกโหมดปรับทรง"
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: activeTab === 'tools' }}
                   onPress={() => {
                     triggerHaptic('selection');
                     setActiveTab('tools');
@@ -1243,17 +1474,19 @@ export default function ChatImageEditorModal({
                   style={[styles.tabBtn, activeTab === 'tools' && styles.tabBtnActive]}
                 >
                   <FeatureIcon
-                    color={activeTab === 'tools' ? '#60A5FA' : '#94A3B8'}
+                    color={activeTab === 'tools' ? STUDIO.onLight : STUDIO.inkMuted}
                     name="slider.horizontal.3"
                     size={14}
                   />
                   <Text style={[styles.tabText, activeTab === 'tools' && styles.tabTextActive]}>
-                    เครื่องมือ
+                    ปรับทรง
                   </Text>
                 </Pressable>
 
                 <Pressable
                   accessibilityLabel="เลือกโหมดครอบตัด"
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: activeTab === 'crop' }}
                   onPress={() => {
                     triggerHaptic('selection');
                     setActiveTab('crop');
@@ -1262,8 +1495,8 @@ export default function ChatImageEditorModal({
                       const imgW = imageDisplayRect.width;
                       const imgH = imageDisplayRect.height;
                       if (imgW > 0 && imgH > 0) {
-                        const insetW = Math.round(imgW * 0.85);
-                        const insetH = Math.round(imgH * 0.85);
+                        const insetW = Math.round(imgW * 0.86);
+                        const insetH = Math.round(imgH * 0.86);
                         const insetX = Math.round((imgW - insetW) / 2);
                         const insetY = Math.round((imgH - insetH) / 2);
                         const nextBox = { x: insetX, y: insetY, width: insetW, height: insetH };
@@ -1275,7 +1508,7 @@ export default function ChatImageEditorModal({
                   style={[styles.tabBtn, activeTab === 'crop' && styles.tabBtnActive]}
                 >
                   <FeatureIcon
-                    color={activeTab === 'crop' ? '#60A5FA' : '#94A3B8'}
+                    color={activeTab === 'crop' ? STUDIO.onLight : STUDIO.inkMuted}
                     name="crop"
                     size={14}
                   />
@@ -1285,7 +1518,9 @@ export default function ChatImageEditorModal({
                 </Pressable>
 
                 <Pressable
-                  accessibilityLabel="เลือกโหมดฟิลเตอร์"
+                  accessibilityLabel="เลือกโหมดโทนสี"
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: activeTab === 'filters' }}
                   onPress={() => {
                     triggerHaptic('selection');
                     setActiveTab('filters');
@@ -1293,183 +1528,30 @@ export default function ChatImageEditorModal({
                   style={[styles.tabBtn, activeTab === 'filters' && styles.tabBtnActive]}
                 >
                   <FeatureIcon
-                    color={activeTab === 'filters' ? '#60A5FA' : '#94A3B8'}
-                    name="wand.and.stars"
+                    color={activeTab === 'filters' ? STUDIO.onLight : STUDIO.inkMuted}
+                    name="camera.filters"
                     size={14}
                   />
                   <Text style={[styles.tabText, activeTab === 'filters' && styles.tabTextActive]}>
-                    ฟิลเตอร์
+                    โทนสี
                   </Text>
                 </Pressable>
               </View>
-
-              {/* Sub-tools based on activeTab */}
-              <View style={styles.subToolsRow}>
-                {activeTab === 'tools' && (
-                  <View style={styles.actionsRow}>
-                    <Pressable
-                      accessibilityLabel="หมุนรูป 90 องศา"
-                      disabled={isProcessing}
-                      onPress={() => {
-                        triggerHaptic('impact');
-                        handleRotate90();
-                      }}
-                      style={({ pressed }) => [styles.actionPillBtn, pressed && styles.pressed]}
-                    >
-                      <FeatureIcon color="#FFFFFF" name="rotate.right.fill" size={16} />
-                      <Text style={styles.actionPillText}>หมุน 90°</Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityLabel="กลับด้านรูปภาพแนวนอน"
-                      disabled={isProcessing}
-                      onPress={() => {
-                        triggerHaptic('impact');
-                        handleFlipHorizontal();
-                      }}
-                      style={({ pressed }) => [styles.actionPillBtn, pressed && styles.pressed]}
-                    >
-                      <FeatureIcon color="#FFFFFF" name="arrow.left.and.right.righttriangle.left.righttriangle.right.fill" size={16} />
-                      <Text style={styles.actionPillText}>กลับด้าน</Text>
-                    </Pressable>
-                  </View>
-                )}
-
-                {activeTab === 'crop' && (
-                  <View style={styles.cropToolsContainer}>
-                    {/* Top subheader: Orientation toggles & Apply button */}
-                    <View style={styles.cropSubHeaderRow}>
-                      <View style={styles.orientationSwitchGroup}>
-                        <Pressable
-                          accessibilityLabel="ครอบตัดแนวตั้ง"
-                          onPress={() => handleToggleOrientation('portrait')}
-                          style={[
-                            styles.orientationBtn,
-                            cropOrientation === 'portrait' && styles.orientationBtnActive,
-                          ]}
-                        >
-                          <View
-                            style={[
-                              styles.orientationIconV,
-                              cropOrientation === 'portrait' && styles.orientationIconActive,
-                            ]}
-                          />
-                        </Pressable>
-
-                        <Pressable
-                          accessibilityLabel="ครอบตัดแนวนอน"
-                          onPress={() => handleToggleOrientation('landscape')}
-                          style={[
-                            styles.orientationBtn,
-                            cropOrientation === 'landscape' && styles.orientationBtnActive,
-                          ]}
-                        >
-                          <View
-                            style={[
-                              styles.orientationIconH,
-                              cropOrientation === 'landscape' && styles.orientationIconActive,
-                            ]}
-                          />
-                        </Pressable>
-                      </View>
-
-                      <Pressable
-                        accessibilityLabel="นำการครอบตัดไปใช้"
-                        disabled={isProcessing}
-                        onPress={handleApplyCropNow}
-                        style={({ pressed }) => [styles.applyCropPillBtn, pressed && styles.pressed]}
-                      >
-                        <Ionicons color="#FFFFFF" name="checkmark-sharp" size={13} />
-                        <Text style={styles.applyCropPillText}>นำไปใช้</Text>
-                      </Pressable>
-                    </View>
-
-                    {/* Ratio Presets Horizontal Scroll */}
-                    <ScrollView
-                      contentContainerStyle={styles.cropPresetsContent}
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                    >
-                      {CROP_RATIOS.map((item) => {
-                        const isSelected = selectedCropRatio === item.id;
-                        return (
-                          <Pressable
-                            accessibilityLabel={`ครอบตัดสัดส่วน ${item.label}`}
-                            disabled={isProcessing}
-                            key={item.id}
-                            onPress={() => {
-                              triggerHaptic('impact');
-                              handleCropPreset(item);
-                            }}
-                            style={({ pressed }) => [
-                              styles.cropPresetBtn,
-                              isSelected && styles.cropPresetBtnActive,
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            <Text style={[styles.cropPresetRatio, isSelected && styles.cropPresetRatioActive]}>
-                              {item.name}
-                            </Text>
-                            <Text style={[styles.cropPresetLabel, isSelected && styles.cropPresetLabelActive]}>
-                              {item.label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-                )}
-
-                {activeTab === 'filters' && (
-                  <ScrollView
-                    contentContainerStyle={styles.filtersContent}
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                  >
-                    {FILTER_PRESETS.map((filter) => {
-                      const isSelected = selectedFilter === filter.id;
-                      return (
-                        <Pressable
-                          accessibilityLabel={`ฟิลเตอร์ ${filter.name}`}
-                          disabled={isProcessing}
-                          key={filter.id}
-                          onPress={() => {
-                            triggerHaptic('selection');
-                            handleApplyFilter(filter.id);
-                          }}
-                          style={[
-                            styles.filterChip,
-                            isSelected && styles.filterChipActive,
-                          ]}
-                        >
-                          <FeatureIcon
-                            color={isSelected ? '#FFFFFF' : '#94A3B8'}
-                            name={filter.icon}
-                            size={14}
-                          />
-                          <Text style={[styles.filterChipText, isSelected && styles.filterChipTextActive]}>
-                            {filter.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                )}
-              </View>
             </View>
-          )}
+          ) : null}
 
-          {/* Bottom Bar: Caption Input & Send Button */}
-          <View style={[styles.bottomBarWrapper, { paddingBottom: isKeyboardOpen ? 10 : Math.max(insets.bottom, 14) }]}>
+          {/* Bottom Bar: Caption Input & High-Contrast Monochrome Confirm Pill */}
+          <View style={[styles.bottomBarWrapper, { paddingBottom: isKeyboardOpen ? 10 : Math.max(insets.bottom + 8, 22) }]}>
             <View style={[styles.captionInputRow, !showCaption && { justifyContent: 'flex-end' }]}>
               {showCaption ? (
                 <TextInput
+                  accessibilityLabel="เพิ่มคำบรรยายรูปภาพ"
                   keyboardAppearance="dark"
                   maxLength={280}
                   multiline={false}
                   onChangeText={setCaption}
-                  placeholder="เพิ่มคำบรรยายรูปภาพ..."
-                  placeholderTextColor="#64748B"
+                  placeholder="เพิ่มคำบรรยาย..."
+                  placeholderTextColor={STUDIO.inkSubtle}
                   returnKeyType="done"
                   style={styles.captionInput}
                   value={caption}
@@ -1478,18 +1560,27 @@ export default function ChatImageEditorModal({
 
               <Pressable
                 accessibilityLabel={confirmLabel}
+                accessibilityRole="button"
                 disabled={isProcessing}
                 onPress={() => {
                   triggerHaptic('impact');
                   handleConfirmSend();
                 }}
-                style={({ pressed }) => [styles.sendBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.sendBtn,
+                  isProcessing && styles.sendBtnDisabled,
+                  pressed && styles.pressed,
+                ]}
               >
                 {isProcessing ? (
-                  <ActivityIndicator color="#FFFFFF" size="small" />
+                  <ActivityIndicator color={STUDIO.onLight} size="small" />
                 ) : (
                   <>
-                    <Ionicons color="#FFFFFF" name={showCaption ? 'send' : 'checkmark'} size={15} style={{ marginRight: 2 }} />
+                    <Ionicons
+                      color={STUDIO.onLight}
+                      name={showCaption ? 'arrow-up' : 'checkmark-sharp'}
+                      size={17}
+                    />
                     <Text style={styles.sendBtnText}>{confirmLabel}</Text>
                   </>
                 )}
@@ -1498,7 +1589,7 @@ export default function ChatImageEditorModal({
           </View>
         </KeyboardAvoidingView>
 
-        {/* Hidden Headless WebView for Fast Real Filter Processing */}
+        {/* Hidden Headless WebView for Real Canvas Filter Processing */}
         <View pointerEvents="none" style={styles.hiddenWebView}>
           <WebView
             allowFileAccess
@@ -1518,7 +1609,7 @@ export default function ChatImageEditorModal({
 
 const styles = StyleSheet.create({
   root: {
-    backgroundColor: '#0F1116',
+    backgroundColor: STUDIO.bg,
     flex: 1,
   },
   keyboardBody: {
@@ -1526,241 +1617,306 @@ const styles = StyleSheet.create({
   },
   headerBar: {
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 17, 22, 0.94)',
-    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    backgroundColor: STUDIO.bg,
     flexDirection: 'row',
     justifyContent: 'space-between',
     paddingBottom: 10,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     zIndex: 20,
+  },
+  headerIconBtn: {
+    alignItems: 'center',
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 40,
+    justifyContent: 'center',
+    width: 40,
   },
   headerCenter: {
     alignItems: 'center',
     flexDirection: 'row',
     gap: 8,
   },
-  headerBtn: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 20,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
   headerTitle: {
-    color: '#F1F5F9',
-    fontSize: 16.5,
+    color: STUDIO.ink,
+    fontSize: 16,
     fontWeight: '700',
     letterSpacing: -0.2,
   },
+  headerSpacer: {
+    width: 40,
+  },
   counterBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    borderRadius: 10,
-    paddingHorizontal: 7,
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
   counterText: {
-    color: '#94A3B8',
+    color: STUDIO.inkMuted,
     fontSize: 11,
     fontWeight: '700',
+    includeFontPadding: false,
   },
   resetBtn: {
     alignItems: 'center',
-    backgroundColor: 'rgba(245, 158, 11, 0.16)',
-    borderColor: 'rgba(245, 158, 11, 0.38)',
-    borderRadius: 14,
-    borderWidth: 1,
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.borderStrong,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: 5,
+    minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   resetText: {
-    color: '#F59E0B',
+    color: STUDIO.ink,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
+    includeFontPadding: false,
   },
   canvasContainer: {
     alignItems: 'center',
     flex: 1,
     justifyContent: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     position: 'relative',
     width: '100%',
   },
   stageFrame: {
     alignItems: 'center',
-    backgroundColor: '#161922',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 24,
-    borderWidth: 1,
-    elevation: 2,
+    backgroundColor: STUDIO.bg,
     height: '100%',
     justifyContent: 'center',
     overflow: 'hidden',
     position: 'relative',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
     width: '100%',
   },
   imageWrapper: {
     alignItems: 'center',
     height: '100%',
     justifyContent: 'center',
-    overflow: 'hidden',
     width: '100%',
   },
   mainImage: {
-    borderRadius: 20,
     height: '100%',
     width: '100%',
   },
-  cropGridOverlay: {
-    ...StyleSheet.absoluteFill,
-    zIndex: 10,
-  },
   gridLineH: {
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
-    height: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.45)',
+    height: StyleSheet.hairlineWidth,
     left: 0,
     position: 'absolute',
     right: 0,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.5,
-    shadowRadius: 1,
   },
   gridLineV: {
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
+    backgroundColor: 'rgba(255, 255, 255, 0.45)',
     bottom: 0,
     position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 1, height: 0 },
-    shadowOpacity: 0.5,
-    shadowRadius: 1,
     top: 0,
-    width: 1,
-  },
-  gridDot: {
-    backgroundColor: '#FFFFFF',
-    borderColor: 'rgba(0, 0, 0, 0.45)',
-    borderRadius: 3,
-    borderWidth: 0.8,
-    height: 6,
-    marginLeft: -3,
-    marginTop: -3,
-    position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.6,
-    shadowRadius: 2,
-    width: 6,
+    width: StyleSheet.hairlineWidth,
   },
   cropScaleBadge: {
     alignItems: 'center',
     alignSelf: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.90)',
-    borderColor: 'rgba(96, 165, 250, 0.50)',
-    borderRadius: 14,
-    borderWidth: 1,
-    elevation: 4,
+    backgroundColor: 'rgba(12, 15, 20, 0.86)',
+    borderColor: STUDIO.borderStrong,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: 6,
-    marginTop: 10,
     paddingHorizontal: 12,
-    paddingVertical: 5,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.4,
-    shadowRadius: 4,
+    paddingVertical: 6,
+    position: 'absolute',
+    top: 10,
+    zIndex: 25,
   },
   cropScaleBadgeText: {
-    color: '#F1F5F9',
+    color: STUDIO.ink,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
     includeFontPadding: false,
-    letterSpacing: 0.2,
+    letterSpacing: 0.1,
   },
   cropGestureReceiver: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0, 0, 0, 0.001)',
-    zIndex: 999,
     elevation: 999,
+    zIndex: 999,
   },
   scrim: {
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backgroundColor: STUDIO.scrim,
     position: 'absolute',
     zIndex: 12,
   },
   cropBoxFrame: {
-    borderColor: 'rgba(255, 255, 255, 0.85)',
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     borderWidth: 1,
     position: 'absolute',
     zIndex: 15,
   },
   cornerHandle: {
-    height: 24,
-    position: 'absolute',
-    width: 24,
-    zIndex: 25,
-  },
-  cornerHandleTL: { left: -2, top: -2 },
-  cornerHandleTR: { right: -2, top: -2 },
-  cornerHandleBL: { bottom: -2, left: -2 },
-  cornerHandleBR: { bottom: -2, right: -2 },
-  cornerBarH: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 1.5,
-    height: 3.5,
-    position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.8,
-    shadowRadius: 2,
-    width: 22,
-  },
-  cornerBarV: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 1.5,
     height: 22,
     position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.8,
-    shadowRadius: 2,
-    width: 3.5,
+    width: 22,
+    zIndex: 25,
+  },
+  cornerHandleTL: { left: -1.5, top: -1.5 },
+  cornerHandleTR: { right: -1.5, top: -1.5 },
+  cornerHandleBL: { bottom: -1.5, left: -1.5 },
+  cornerHandleBR: { bottom: -1.5, right: -1.5 },
+  cornerBarH: {
+    backgroundColor: STUDIO.ink,
+    borderRadius: 1,
+    height: 3,
+    position: 'absolute',
+    width: 20,
+  },
+  cornerBarV: {
+    backgroundColor: STUDIO.ink,
+    borderRadius: 1,
+    height: 20,
+    position: 'absolute',
+    width: 3,
   },
   edgeHandleH: {
     alignSelf: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 2,
-    height: 3.5,
+    backgroundColor: STUDIO.ink,
+    borderRadius: 1.5,
+    height: 3,
     position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.8,
-    shadowRadius: 2,
-    width: 28,
+    width: 26,
   },
   edgeHandleV: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 2,
-    height: 28,
+    backgroundColor: STUDIO.ink,
+    borderRadius: 1.5,
+    height: 26,
+    marginTop: -13,
     position: 'absolute',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.8,
-    shadowRadius: 2,
     top: '50%',
-    marginTop: -14,
-    width: 3.5,
+    width: 3,
+  },
+  processingOverlay: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(8, 10, 13, 0.45)',
+    justifyContent: 'center',
+    ...StyleSheet.absoluteFill,
+    zIndex: 30,
+  },
+  processingCard: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(17, 20, 26, 0.94)',
+    borderColor: STUDIO.borderStrong,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+  },
+  processingText: {
+    color: STUDIO.ink,
+    fontSize: 13,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
+  multiThumbStrip: {
+    borderTopColor: STUDIO.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 8,
+  },
+  multiThumbContent: {
+    gap: 8,
+    paddingHorizontal: 16,
+  },
+  thumbItem: {
+    borderColor: 'transparent',
+    borderRadius: 10,
+    borderWidth: 2,
+    height: 48,
+    overflow: 'hidden',
+    position: 'relative',
+    width: 48,
+  },
+  thumbItemActive: {
+    borderColor: STUDIO.ink,
+  },
+  thumbImage: {
+    height: '100%',
+    width: '100%',
+  },
+  thumbBadge: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(8, 10, 13, 0.72)',
+    borderRadius: 7,
+    bottom: 2,
+    height: 15,
+    justifyContent: 'center',
+    position: 'absolute',
+    right: 2,
+    width: 15,
+  },
+  thumbBadgeActive: {
+    backgroundColor: STUDIO.ink,
+  },
+  thumbBadgeText: {
+    color: STUDIO.ink,
+    fontSize: 9,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  thumbBadgeTextActive: {
+    color: STUDIO.onLight,
+  },
+  controlsContainer: {
+    backgroundColor: STUDIO.surface,
+    borderTopColor: STUDIO.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingBottom: 8,
+    paddingTop: 10,
+  },
+  subToolsRow: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+    minHeight: 62,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 16,
+    width: '100%',
+  },
+  studioActionCard: {
+    alignItems: 'center',
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    gap: 5,
+    justifyContent: 'center',
+    minHeight: 58,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+  },
+  studioActionLabel: {
+    color: STUDIO.ink,
+    fontSize: 12,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
+  rotateLeftIcon: {
+    transform: [{ scaleX: -1 }],
   },
   cropToolsContainer: {
-    gap: 8,
+    gap: 10,
     width: '100%',
   },
   cropSubHeaderRow: {
@@ -1770,300 +1926,196 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     width: '100%',
   },
+  cropQuickActions: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  cropIconBtn: {
+    alignItems: 'center',
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 36,
+    justifyContent: 'center',
+    width: 36,
+  },
   orientationSwitchGroup: {
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderColor: 'rgba(255, 255, 255, 0.06)',
-    borderRadius: 14,
-    borderWidth: 1,
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
-    gap: 4,
+    gap: 2,
     padding: 3,
   },
   orientationBtn: {
     alignItems: 'center',
-    borderRadius: 10,
-    height: 32,
+    borderRadius: 9,
+    height: 30,
     justifyContent: 'center',
-    width: 36,
+    width: 34,
   },
   orientationBtnActive: {
-    backgroundColor: 'rgba(59, 90, 254, 0.3)',
-    borderColor: '#3B82F6',
-    borderWidth: 1,
+    backgroundColor: STUDIO.ink,
   },
   orientationIconV: {
-    borderColor: '#94A3B8',
-    borderRadius: 2.5,
+    borderColor: STUDIO.inkMuted,
+    borderRadius: 2,
     borderWidth: 1.5,
-    height: 18,
-    width: 12,
+    height: 15,
+    width: 10,
   },
   orientationIconH: {
-    borderColor: '#94A3B8',
-    borderRadius: 2.5,
+    borderColor: STUDIO.inkMuted,
+    borderRadius: 2,
     borderWidth: 1.5,
-    height: 12,
-    width: 18,
+    height: 10,
+    width: 15,
   },
   orientationIconActive: {
-    borderColor: '#60A5FA',
+    borderColor: STUDIO.onLight,
   },
   applyCropPillBtn: {
     alignItems: 'center',
-    backgroundColor: '#2563EB',
-    borderRadius: 14,
+    backgroundColor: STUDIO.ink,
+    borderRadius: 999,
     flexDirection: 'row',
     gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.35,
-    shadowRadius: 4,
+    height: 36,
+    paddingHorizontal: 14,
   },
   applyCropPillText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  cornerGuide: {
-    borderColor: 'rgba(255, 255, 255, 0.22)',
-    height: 14,
-    position: 'absolute',
-    width: 14,
-    zIndex: 5,
-  },
-  cornerGuideActive: {
-    borderColor: '#3B82F6',
-    borderWidth: 2.5,
-  },
-  cornerTL: {
-    borderLeftWidth: 2,
-    borderTopLeftRadius: 6,
-    borderTopWidth: 2,
-    left: 8,
-    top: 8,
-  },
-  cornerTR: {
-    borderRightWidth: 2,
-    borderTopRightRadius: 6,
-    borderTopWidth: 2,
-    right: 8,
-    top: 8,
-  },
-  cornerBL: {
-    borderBottomLeftRadius: 6,
-    borderBottomWidth: 2,
-    borderLeftWidth: 2,
-    bottom: 8,
-    left: 8,
-  },
-  cornerBR: {
-    borderBottomRightRadius: 6,
-    borderBottomWidth: 2,
-    borderRightWidth: 2,
-    bottom: 8,
-    right: 8,
-  },
-  processingOverlay: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-    gap: 12,
-    justifyContent: 'center',
-    ...StyleSheet.absoluteFill,
-    zIndex: 30,
-  },
-  processingText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  multiThumbStrip: {
-    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
-  },
-  multiThumbContent: {
-    gap: 10,
-    paddingHorizontal: 16,
-  },
-  thumbItem: {
-    borderColor: 'transparent',
-    borderRadius: 12,
-    borderWidth: 2,
-    height: 54,
-    overflow: 'hidden',
-    position: 'relative',
-    width: 54,
-  },
-  thumbItemActive: {
-    borderColor: '#3B82F6',
-  },
-  thumbImage: {
-    height: '100%',
-    width: '100%',
-  },
-  thumbBadge: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    borderRadius: 8,
-    bottom: 2,
-    height: 16,
-    justifyContent: 'center',
-    position: 'absolute',
-    right: 2,
-    width: 16,
-  },
-  thumbBadgeActive: {
-    backgroundColor: '#3B82F6',
-  },
-  thumbBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 9.5,
-    fontWeight: '700',
-  },
-  controlsContainer: {
-    backgroundColor: 'rgba(18, 21, 28, 0.96)',
-    borderTopColor: 'rgba(255, 255, 255, 0.08)',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingTop: 8,
-  },
-  tabBar: {
-    backgroundColor: '#181C24',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 24,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 4,
-    marginHorizontal: 16,
-    padding: 3,
-  },
-  tabBtn: {
-    alignItems: 'center',
-    borderRadius: 20,
-    flex: 1,
-    flexDirection: 'row',
-    gap: 6,
-    justifyContent: 'center',
-    paddingVertical: 8,
-  },
-  tabBtnActive: {
-    backgroundColor: '#2B3448',
-    borderColor: '#3B82F6',
-    borderWidth: 1,
-  },
-  tabText: {
-    color: '#94A3B8',
+    color: STUDIO.onLight,
     fontSize: 12.5,
-    fontWeight: '600',
-  },
-  tabTextActive: {
-    color: '#60A5FA',
     fontWeight: '700',
-  },
-  subToolsRow: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 56,
-    paddingVertical: 8,
-  },
-  actionsRow: {
-    flexDirection: 'row',
-    gap: 14,
-    justifyContent: 'center',
-  },
-  actionPillBtn: {
-    alignItems: 'center',
-    backgroundColor: '#20242E',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 20,
-    borderWidth: 1,
-    elevation: 1,
-    flexDirection: 'row',
-    gap: 7,
-    paddingHorizontal: 18,
-    paddingVertical: 9,
-  },
-  actionPillText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
+    includeFontPadding: false,
   },
   cropPresetsContent: {
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 16,
-    paddingVertical: 4,
   },
   cropPresetBtn: {
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#1E232E',
-    borderColor: 'rgba(255, 255, 255, 0.10)',
-    borderRadius: 14,
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 12,
     borderWidth: 1,
-    elevation: 2,
-    minHeight: 58,
-    minWidth: 76,
+    justifyContent: 'center',
+    minHeight: 52,
+    minWidth: 56,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
   cropPresetBtnActive: {
-    backgroundColor: 'rgba(37, 99, 235, 0.35)',
-    borderColor: '#3B82F6',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: STUDIO.ink,
   },
-  cropPresetRatio: {
-    color: '#F8FAFC',
-    fontSize: 13,
-    fontWeight: '700',
-    includeFontPadding: false,
+  cropPresetGlyphSlot: {
+    alignItems: 'center',
+    height: 18,
+    justifyContent: 'center',
+    marginBottom: 4,
   },
-  cropPresetRatioActive: {
-    color: '#60A5FA',
+  cropPresetGlyph: {
+    borderRadius: 2.5,
+    borderWidth: 1.5,
   },
   cropPresetLabel: {
-    color: '#CBD5E1',
+    color: STUDIO.inkMuted,
     fontSize: 11,
     fontWeight: '600',
     includeFontPadding: false,
-    lineHeight: 14,
-    marginTop: 2,
   },
   cropPresetLabelActive: {
-    color: '#93C5FD',
+    color: STUDIO.ink,
+    fontWeight: '700',
   },
   filtersContent: {
-    gap: 8,
-    paddingHorizontal: 16,
+    gap: 14,
+    paddingHorizontal: 18,
   },
-  filterChip: {
+  filterItem: {
     alignItems: 'center',
-    backgroundColor: '#20242E',
-    borderColor: 'rgba(255, 255, 255, 0.06)',
+    gap: 6,
+    minWidth: 52,
+  },
+  filterSwatchRing: {
+    alignItems: 'center',
+    borderColor: 'transparent',
+    borderRadius: 22,
+    borderWidth: 2,
+    height: 44,
+    justifyContent: 'center',
+    padding: 2,
+    width: 44,
+  },
+  filterSwatchRingActive: {
+    borderColor: STUDIO.ink,
+  },
+  filterSwatchDisc: {
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     borderRadius: 18,
-    borderWidth: 1,
-    elevation: 1,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: '100%',
+    overflow: 'hidden',
+    width: '100%',
+  },
+  filterSwatchHalf: {
+    bottom: 0,
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    width: '50%',
+  },
+  filterLabel: {
+    color: STUDIO.inkMuted,
+    fontSize: 11,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
+  filterLabelActive: {
+    color: STUDIO.ink,
+    fontWeight: '700',
+  },
+  tabBar: {
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 4,
+    marginHorizontal: 16,
+    padding: 4,
+  },
+  tabBtn: {
+    alignItems: 'center',
+    borderRadius: 999,
+    flex: 1,
     flexDirection: 'row',
     gap: 6,
-    paddingHorizontal: 15,
+    justifyContent: 'center',
+    minHeight: 38,
     paddingVertical: 8,
   },
-  filterChipActive: {
-    backgroundColor: '#2563EB',
-    borderColor: '#3B82F6',
+  tabBtnActive: {
+    backgroundColor: STUDIO.ink,
   },
-  filterChipText: {
-    color: '#94A3B8',
+  tabText: {
+    color: STUDIO.inkMuted,
     fontSize: 12.5,
     fontWeight: '600',
+    includeFontPadding: false,
   },
-  filterChipTextActive: {
-    color: '#FFFFFF',
+  tabTextActive: {
+    color: STUDIO.onLight,
     fontWeight: '700',
   },
   bottomBarWrapper: {
-    backgroundColor: 'rgba(15, 17, 24, 0.96)',
-    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+    backgroundColor: STUDIO.bg,
+    borderTopColor: STUDIO.border,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -2074,39 +2126,39 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   captionInput: {
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 22,
-    borderWidth: 1,
-    color: '#FFFFFF',
+    backgroundColor: STUDIO.surfaceRaised,
+    borderColor: STUDIO.border,
+    borderRadius: 23,
+    borderWidth: StyleSheet.hairlineWidth,
+    color: STUDIO.ink,
     flex: 1,
     fontSize: 14,
-    height: 44,
+    height: 46,
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
   sendBtn: {
     alignItems: 'center',
-    backgroundColor: '#2563EB',
-    borderRadius: 22,
-    elevation: 3,
+    backgroundColor: STUDIO.ink,
+    borderRadius: 23,
     flexDirection: 'row',
     gap: 6,
-    height: 44,
+    height: 46,
     justifyContent: 'center',
+    minWidth: 96,
     paddingHorizontal: 20,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
+  },
+  sendBtnDisabled: {
+    opacity: 0.6,
   },
   sendBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
+    color: STUDIO.onLight,
+    fontSize: 14.5,
     fontWeight: '700',
+    includeFontPadding: false,
   },
   pressed: {
-    opacity: 0.82,
+    opacity: 0.8,
     transform: [{ scale: 0.97 }],
   },
   hiddenWebView: {

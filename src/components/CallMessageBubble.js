@@ -98,8 +98,8 @@ export default function CallMessageBubble({
       ]}
     >
       <View style={styles.contentRow}>
-        <View style={[styles.iconCircle, { backgroundColor: iconBg }]}>
-          <FeatureIcon color="#FFFFFF" name={iconName} size={18} />
+        <View style={styles.iconCircle}>
+          <FeatureIcon color={titleColor} name={iconName} size={20} />
         </View>
         <View style={styles.infoCol}>
           <Text numberOfLines={1} style={[styles.titleText, { color: titleColor }]}>

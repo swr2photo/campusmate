@@ -228,6 +228,12 @@ export async function clearEncryptionIdentity(userId) {
   } else {
     await SecureStore.deleteItemAsync(storageKey, SECURE_STORE_IDENTITY_OPTIONS);
   }
+  const uidPrefix = `${String(userId)}:`;
+  for (const cacheKey of Array.from(publishedDevices)) {
+    if (cacheKey === String(userId) || cacheKey.startsWith(uidPrefix)) {
+      publishedDevices.delete(cacheKey);
+    }
+  }
   identityLocks.delete(String(userId));
   publishLocks.delete(String(userId));
 }

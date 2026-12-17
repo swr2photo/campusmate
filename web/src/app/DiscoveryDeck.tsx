@@ -232,6 +232,7 @@ export function DiscoveryDeck({
   const [filters, setFilters] = useState<DiscoveryFilterState>(EMPTY_DISCOVERY_FILTERS);
   const [catalog, setCatalog] = useState<EducationCatalogRow[]>([]);
   const [canAdvanced, setCanAdvanced] = useState(false);
+  const [plusFeatures, setPlusFeatures] = useState<Record<string, boolean>>({});
   const [serverCanRewind, setServerCanRewind] = useState(false);
   const [hintsHidden, setHintsHidden] = useState(readHintsHidden);
   const [busyFlag, setBusyFlag] = useState(false);
@@ -239,7 +240,24 @@ export function DiscoveryDeck({
   const deckRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
 
-  const canSuperLike = canAdvanced || user.role === 'admin';
+  const canSuperLike =
+    typeof plusFeatures.superLike === 'boolean'
+      ? plusFeatures.superLike
+      : canAdvanced || user.role === 'admin';
+
+  const applyMembershipState = useCallback(
+    (state: { plus?: boolean; features?: Record<string, boolean> } | null | undefined) => {
+      const nextFeatures =
+        state?.features && typeof state.features === 'object' ? state.features : {};
+      setPlusFeatures(nextFeatures);
+      setCanAdvanced(
+        typeof nextFeatures.advancedFilters === 'boolean'
+          ? nextFeatures.advancedFilters
+          : state?.plus === true,
+      );
+    },
+    [],
+  );
 
   const setBusy = (value: boolean) => {
     busy.current = value;
@@ -257,11 +275,11 @@ export function DiscoveryDeck({
   useEffect(
     () =>
       subscribePlusChanges(() => {
-        void rpc<{ plus?: boolean }>('getMembershipState', {})
-          .then((state) => setCanAdvanced(state.plus === true))
+        void rpc<{ plus?: boolean; features?: Record<string, boolean> }>('getMembershipState', {})
+          .then((state) => applyMembershipState(state))
           .catch(() => undefined);
       }),
-    [],
+    [applyMembershipState],
   );
 
   const loadMore = useCallback(
@@ -336,15 +354,15 @@ export function DiscoveryDeck({
         }
       })
       .catch(() => undefined);
-    void rpc<{ plus?: boolean }>('getMembershipState', {})
+    void rpc<{ plus?: boolean; features?: Record<string, boolean> }>('getMembershipState', {})
       .then((state) => {
-        if (active) setCanAdvanced(state.plus === true);
+        if (active) applyMembershipState(state);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyMembershipState]);
 
   useEffect(() => {
     if (queue.length <= 3 && hasMore && !loading && cursor) void loadMore(cursor);
@@ -637,7 +655,7 @@ export function DiscoveryDeck({
 
       {top ? (
         <div className="relative z-10 flex w-full max-w-[420px] flex-1 flex-col items-center gap-3 md:max-w-none md:flex-none md:gap-4">
-          <div ref={deckRef} className="cm-deck-card relative min-h-[380px] w-full flex-1">
+          <div ref={deckRef} className="cm-deck-card relative min-h-[340px] w-full flex-1 md:min-h-[380px]">
             {next && <PeekCard key={next.id} candidate={next} />}
             {expanded ? (
               <ExpandedCard

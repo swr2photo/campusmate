@@ -468,15 +468,26 @@ pub async fn browse(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
         .unwrap_or(10)
         .clamp(4, 25) as usize;
     let size = limit.max(8);
-    let recommended = match get_json(
-        url::Url::parse(&format!(
-            "https://itunes.apple.com/th/rss/topsongs/limit={size}/json"
-        ))
-        .expect("url"),
-        None,
-    )
-    .await
-    {
+    // Both charts at once: a slow feed must not hold the other one up.
+    // Apple moved its RSS generator from rss.applemarketingtools.com (which no
+    // longer answers) to rss.marketingtools.apple.com.
+    let (top_songs, most_played) = tokio::join!(
+        get_json(
+            url::Url::parse(&format!(
+                "https://itunes.apple.com/th/rss/topsongs/limit={size}/json"
+            ))
+            .expect("url"),
+            None,
+        ),
+        get_json(
+            url::Url::parse(&format!(
+                "https://rss.marketingtools.apple.com/api/v2/th/music/most-played/{size}/songs.json"
+            ))
+            .expect("url"),
+            None,
+        )
+    );
+    let recommended = match top_songs {
         Ok((200, data)) => data["feed"]["entry"]
             .as_array()
             .cloned()
@@ -487,15 +498,7 @@ pub async fn browse(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
             .collect(),
         _ => Vec::new(),
     };
-    let trending: Vec<Value> = match get_json(
-        url::Url::parse(&format!(
-            "https://rss.applemarketingtools.com/api/v2/th/music/most-played/{size}/songs.json"
-        ))
-        .expect("url"),
-        None,
-    )
-    .await
-    {
+    let trending: Vec<Value> = match most_played {
         Ok((200, data)) => data["feed"]["results"]
             .as_array()
             .cloned()
@@ -529,15 +532,15 @@ pub async fn browse(state: &AppState, headers: &HeaderMap, data: Value) -> Resul
             })
             .collect()
     };
-    let recommended = strip(enrich(recommended).await);
-    let trending = strip(
+    let (recommended, trending) = tokio::join!(
+        enrich(recommended),
         enrich(if filtered.is_empty() {
             trending
         } else {
             filtered
         })
-        .await,
     );
+    let (recommended, trending) = (strip(recommended), strip(trending));
     Ok(json!({"recommended":recommended,"trending":trending,"source":"apple-th"}))
 }
 

@@ -75,7 +75,7 @@ export function NationwideUniversityHub({
 
   // Intelligence report state
   const [report, setReport] = useState<CampusAreaIntelligenceReport | null>(null);
-  const [reportLoading, setReportLoading] = useState(false);
+  const [, setReportLoading] = useState(false);
   const [showAnalyticsPanel, setShowAnalyticsPanel] = useState(true);
   const [showStudentIdDecoder, setShowStudentIdDecoder] = useState(true);
   const [studentIdRulesMap, setStudentIdRulesMap] = useState<Record<string, UniversityStudentIdRule>>(

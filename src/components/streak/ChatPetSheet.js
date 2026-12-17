@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import Animated, {
@@ -60,7 +60,7 @@ function Ember({ index, width, color }) {
       opacity: k === 0 ? 0 : Math.sin(k * Math.PI) * 0.95,
       transform: [{ translateY: -k * 120 }, { translateX: Math.sin(k * Math.PI * 2) * drift }, { scale: 1 - k * 0.6 }],
     };
-  }, [drift]);
+  }, Platform.OS === 'web' ? [drift] : undefined);
   const size = 3 + (index % 3);
   return (
     <Animated.View

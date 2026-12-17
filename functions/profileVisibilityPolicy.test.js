@@ -44,6 +44,8 @@ test('direct API advanced-filter payload cannot bypass Plus', () => {
     assert.throws(() => validateDiscoveryFilters({ [key]: ['value'] }, null, now), { code: 'permission-denied' });
     assert.equal(validateDiscoveryFilters({ [key]: ['value'] }, active, now)[key].length, 1);
   }
+  assert.deepEqual(validateDiscoveryFilters({ universities: ['psu'], genders: [] }, null, now).universities, ['psu']);
+  assert.deepEqual(validateDiscoveryFilters({ universities: [] }, null, now).universities, []);
   assert.throws(() => validateDiscoveryFilters({ plus: true }, active, now), { code: 'invalid-argument' });
   assert.throws(() => validateDiscoveryFilters({ distanceKm: Infinity }, null, now), { code: 'invalid-argument' });
   assert.throws(() => validateDiscoveryFilters({ activities: ['__proto__'], activityDetails: JSON.parse('{"__proto__":{"choices":["x"]}}') }, active, now), { code: 'invalid-argument' });

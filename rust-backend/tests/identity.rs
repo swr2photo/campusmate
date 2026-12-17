@@ -1506,7 +1506,7 @@ async fn gesture_phase_is_off_by_default_in_production(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{created}");
     assert!(created["gestures"].is_null());
     assert!(created["gesturesExpiresAt"].is_null());
-    assert_eq!(finish(&h, &token, &created["verificationId"].as_str().unwrap()).await.1["status"], "VERIFIED");
+    assert_eq!(finish(&h, &token, created["verificationId"].as_str().unwrap()).await.1["status"], "VERIFIED");
 }
 
 #[sqlx::test(migrations = "./migrations")]

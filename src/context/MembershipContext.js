@@ -9,7 +9,7 @@ import { requireFirebase } from '../services/dbService';
 import { RUST_BACKEND, rpc } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
 import { getCachedPackages, isPurchaseCancelled, loadMembershipPackages, membershipConfigured, purchaseMembership, purchasesConfigured, releasePurchases, restoreMembership, subscribeMembership, syncMembership } from '../services/membershipService';
-import { featuresForPlan, hasFeature, isPlusRecord, PLAN_FREE, PLAN_PLUS, PLUS_ENTITLEMENT_ID } from '../data/plans';
+import { featuresForPlan, isPlusRecord, PLAN_FREE, PLAN_PLUS, PLUS_ENTITLEMENT_ID, resolveFeatures } from '../data/plans';
 import { showAlert } from '../utils/appAlert';
 import { membershipManagement } from '../utils/membershipManagement';
 import { formatThaiDateOnly } from '../utils/safeThaiDate';
@@ -18,6 +18,7 @@ const DEFAULT_MEMBERSHIP_CONTEXT = Object.freeze({
   status: 'free',
   plan: PLAN_FREE,
   features: featuresForPlan(PLAN_FREE),
+  plusConfig: featuresForPlan(PLAN_PLUS),
   can: () => false,
   plus: false,
   ready: true,
@@ -59,7 +60,10 @@ function celebrate(kind, plus) {
 function sanitize(record) {
   if (!record || typeof record !== 'object') return null;
   return {
-    source: record.source === 'revenuecat' || record.source === 'admin_grant' ? record.source : null,
+    source:
+      record.source === 'revenuecat' || record.source === 'admin_grant' || record.source === 'promo_grant'
+        ? record.source
+        : null,
     entitlementId: record.entitlementId === PLUS_ENTITLEMENT_ID ? PLUS_ENTITLEMENT_ID : null,
     activeUntil: Number.isSafeInteger(record.activeUntil) ? record.activeUntil : 0,
     verifiedAt: Number.isSafeInteger(record.verifiedAt) ? record.verifiedAt : 0,
@@ -83,15 +87,31 @@ export function MembershipProvider({ children }) {
   const userEmail = (user?.email || '').toLowerCase().trim();
   const isSuperAdmin = userEmail === '6710210317@psu.ac.th' || userEmail === 'doralaikon.th@gmail.com';
   const [isAdmin, setIsAdmin] = useState(isSuperAdmin);
+  const [plusConfig, setPlusConfig] = useState(null);
+  const [serverFeatures, setServerFeatures] = useState(null);
 
   useEffect(() => {
-    if (!uid) { setIsAdmin(false); return undefined; }
-    if (isSuperAdmin) { setIsAdmin(true); return undefined; }
+    if (!uid) {
+      setIsAdmin(false);
+      setPlusConfig(null);
+      setServerFeatures(null);
+      return undefined;
+    }
+    if (isSuperAdmin) setIsAdmin(true);
     if (RUST_BACKEND) {
       return liveQuery(['membership', 'account'], () => rpc('getMembershipState'),
-        (state) => setIsAdmin(state?.isAdmin === true),
+        (state) => {
+          setIsAdmin(isSuperAdmin || state?.isAdmin === true);
+          if (state?.plusConfig && typeof state.plusConfig === 'object') {
+            setPlusConfig(state.plusConfig);
+          }
+          if (state?.features && typeof state.features === 'object') {
+            setServerFeatures(state.features);
+          }
+        },
         (err) => console.warn('[Membership] Admin check error:', err?.message || err));
     }
+    if (isSuperAdmin) return undefined;
     try {
       const { db } = requireFirebase();
       const unsub = onSnapshot(doc(db, 'users', uid), (snap) => {
@@ -154,6 +174,12 @@ export function MembershipProvider({ children }) {
     const off = subscribeMembership(uid, (data, metadata) => {
       if (!live) return;
       setClock(Date.now());
+      if (metadata?.plusConfig && typeof metadata.plusConfig === 'object') {
+        setPlusConfig(metadata.plusConfig);
+      }
+      if (metadata?.serverFeatures && typeof metadata.serverFeatures === 'object') {
+        setServerFeatures(metadata.serverFeatures);
+      }
       if (metadata?.fromCache === false) {
         setError('');
         confirm(uid, data, true);
@@ -296,22 +322,25 @@ export function MembershipProvider({ children }) {
   }), [perform, acceptVerified]);
 
   const value = useMemo(() => {
-    const features = featuresForPlan(plan);
+    const resolvedPlusConfig = plusConfig || featuresForPlan(PLAN_PLUS);
+    const features = resolveFeatures(plan, serverFeatures, plusConfig, isAdmin);
     const management = membershipManagement(record, clock);
     return {
       status, plan, features,
+      plusConfig: resolvedPlusConfig,
       loading: status === 'loading',
-      can: (feature) => (isAdmin ? true : hasFeature(plan, feature)),
+      can: (feature) => Boolean(features[feature]),
       plus: status === PLAN_PLUS, ready: status !== 'loading', configured, busy, error, packages, loadPackages,
       isAdmin,
       serverConfirmed: isAdmin || (Boolean(uid) && confirmed?.owner === uid && confirmed?.server === true),
       activeUntil: record?.activeUntil || 0,
+      recordSource: record?.source || null,
       managementUrl: management?.url || null,
       managementStore: management?.store || null,
       hasStoreSubscription: Boolean(management),
       purchase, restore, refresh,
     };
-  }, [status, plan, isAdmin, configured, busy, error, packages, loadPackages, confirmed, record, clock, uid, purchase, restore, refresh]);
+  }, [status, plan, serverFeatures, plusConfig, isAdmin, configured, busy, error, packages, loadPackages, confirmed, record, clock, uid, purchase, restore, refresh]);
   return <MembershipContext.Provider value={value}>{children}</MembershipContext.Provider>;
 }
 export function useMembership() {
@@ -328,7 +357,7 @@ export function useMembership() {
  */
 export function useEntitlement(feature) {
   const membership = useMembership();
-  const allowed = Boolean(membership.isAdmin) || membership.can(feature);
+  const allowed = membership.can(feature);
   const loading = !membership.isAdmin && membership.status === 'loading';
   const guard = useCallback(() => {
     if (allowed) return true;

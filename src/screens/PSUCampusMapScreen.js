@@ -630,7 +630,7 @@ export default function PSUCampusMapScreen() {
             return (
               <Pressable accessibilityRole="button" accessibilityLabel={`${item.title} ${item.subtitle}`} onPress={() => { if (item.pinId) select(item.pinId); }}
                 style={({ pressed }) => [styles.card, { backgroundColor: active ? withAlpha(meta.color, 0.14) : colors.canvas, borderColor: active ? meta.color : 'transparent' }, pressed && { opacity: 0.8 }]}>
-                <View style={[styles.cardIcon, { backgroundColor: withAlpha(meta.color, 0.16) }]}><FeatureIcon name={meta.icon} size={18} color={meta.color} /></View>
+                <View style={styles.cardIcon}><FeatureIcon name={meta.icon} size={20} color={colors.ink} /></View>
                 <View style={styles.cardCopy}>
                   <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.ink }]}>{item.title}</Text>
                   {item.subtitle ? <Text numberOfLines={1} style={[styles.cardSubtitle, { color: colors.inkMuted }]}>{item.subtitle}</Text> : null}

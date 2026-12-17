@@ -1110,7 +1110,7 @@ const getStyles = (colors, isDark, isTablet) => StyleSheet.create({
   },
   lockedBadgeIconWrap: {
     alignItems: 'center',
-    backgroundColor: isDark ? 'rgba(245, 158, 11, 0.22)' : 'rgba(254, 243, 199, 1)',
+    backgroundColor: 'transparent',
     borderRadius: 12,
     height: 24,
     justifyContent: 'center',
@@ -1165,7 +1165,7 @@ const getStyles = (colors, isDark, isTablet) => StyleSheet.create({
   },
   plusPromoIcon: {
     alignItems: 'center',
-    backgroundColor: isDark ? 'rgba(245, 158, 11, 0.2)' : '#FFFFFF',
+    backgroundColor: 'transparent',
     borderRadius: 16,
     height: 38,
     justifyContent: 'center',

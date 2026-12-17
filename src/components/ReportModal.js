@@ -86,7 +86,7 @@ export default function ReportModal({
       visible={isOpen}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.backdrop}
       >
         <Pressable onPress={handleClose} style={StyleSheet.absoluteFill} />
@@ -97,8 +97,8 @@ export default function ReportModal({
           <GlassBackground style={{ borderRadius: 24 }} tintColor={glassTint} />
           {/* Header */}
           <View style={styles.header}>
-            <View style={[styles.iconCircle, { backgroundColor: 'rgba(255, 75, 75, 0.15)' }]}>
-              <FeatureIcon color={palette.danger} name="exclamationmark.bubble.fill" size={20} />
+            <View style={styles.iconCircle}>
+              <FeatureIcon color={palette.ink} name="exclamationmark.bubble.fill" size={22} />
             </View>
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={[styles.title, { color: palette.ink }]}>

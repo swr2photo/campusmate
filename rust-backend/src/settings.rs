@@ -103,16 +103,11 @@ async fn signal_peers(db: &mut PgConnection, uid: &str) -> Result<(), ApiError> 
         AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.actor_id=c.member_a AND b.target_id=c.member_b)
             OR (b.actor_id=c.member_b AND b.target_id=c.member_a)) LIMIT 500")
         .bind(uid).fetch_all(&mut *db).await?;
-    for row in rows {
-        events::publish_one(
-            db,
-            &row.get::<String, _>("peer"),
-            "presence",
-            Some(&row.get::<String, _>("id")),
-        )
-        .await?;
-    }
-    Ok(())
+    let pairs: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| (row.get("peer"), row.get("id")))
+        .collect();
+    events::publish_each(db, &pairs, "presence").await
 }
 
 pub async fn save(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
@@ -181,6 +176,15 @@ pub async fn heartbeat(
         .fetch_one(&mut *tx)
         .await?;
     auth::reauthorize_session(&mut tx, headers).await?;
+    // Peers poll presence every 30 seconds and a lease lasts 90, so a beat
+    // that only extends an online lease needs no signal. Signalling every
+    // beat made each one fan out into up to 500 peer refetches.
+    let was_online: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_presence WHERE user_id=$1 AND online_until>now())",
+    )
+    .bind(&user.uid)
+    .fetch_one(&mut *tx)
+    .await?;
     let family: Uuid =
         sqlx::query_scalar("SELECT family_id FROM sessions WHERE access_hash=$1 AND user_id=$2")
             .bind(auth::bearer_hash(headers)?)
@@ -192,7 +196,9 @@ pub async fn heartbeat(
         ON CONFLICT(user_id,family_id) DO UPDATE SET online_until=excluded.online_until,
         last_active_at=CASE WHEN $3 THEN now() ELSE user_presence.last_active_at END")
         .bind(&user.uid).bind(family).bind(active).execute(&mut *tx).await?;
-    signal_peers(&mut tx, &user.uid).await?;
+    if !active || !was_online {
+        signal_peers(&mut tx, &user.uid).await?;
+    }
     tx.commit().await?;
     Ok(json!({"ok":true,"leaseSeconds":90}))
 }
@@ -231,7 +237,7 @@ pub async fn presence(
                 AND s.revoked_at IS NULL AND s.used_at IS NULL AND s.expires_at>now())) AS until
             FROM user_presence p WHERE p.user_id=a.id) activity ON true
         WHERE c.id=ANY($2) AND c.active")
-        .bind(&user.uid).bind(&ids).fetch_all(&state.db).await?;
+        .bind(&user.uid).bind(&ids).fetch_all(&state.db_read).await?;
     let now = chrono::Utc::now().timestamp_millis();
     let mut out = Map::new();
     for row in rows {
@@ -303,7 +309,7 @@ pub async fn profile_presence(
     )
     .bind(&user.uid)
     .bind(&ids)
-    .fetch_all(&state.db)
+    .fetch_all(&state.db_read)
     .await?;
     let now = chrono::Utc::now().timestamp_millis();
     let mut out = Map::new();

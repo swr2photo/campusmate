@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::{
     account, auth, calls, chat, discovery, error::ApiError, matching, media, membership, notify,
-    parties, rooms, social, AppState,
+    parties, promo, rooms, social, AppState,
 };
 
 fn input<T: DeserializeOwned>(data: Value) -> Result<T, ApiError> {
@@ -40,14 +40,19 @@ pub async fn call(
     }
     let data = object(body.get("data").cloned().unwrap_or(Value::Null));
     tracing::info!(rpc_name = %name, "RPC call dispatch");
-    let audit_user = crate::auth::authenticate_session(&state, &headers)
+    let principal = crate::auth::authenticate_session(&state, &headers)
         .await
-        .ok()
-        .map(|principal| principal.uid);
+        .ok();
+    let audit_user = principal.as_ref().map(|principal| principal.uid.clone());
     // Maintenance and incident protection refuse before any work is done.
     crate::service_status::gate(&state, &headers, &name).await?;
     let started = std::time::Instant::now();
-    let outcome = dispatch(&state, &headers, &name, data).await;
+    let outcome = crate::auth::with_request_principal(
+        &headers,
+        principal,
+        dispatch(&state, &headers, &name, data),
+    )
+    .await;
     crate::service_status::record(outcome.as_ref().err(), started.elapsed());
     crate::activity::audit_rpc(
         &state.db,
@@ -143,6 +148,11 @@ pub async fn dispatch(
         "listSpots" => social::spots(state, headers, data).await?,
         "getAppConfig" => social::app_config(state, headers, data).await?,
         "getMembershipState" => membership::get_state(state, headers, data).await?,
+        "getPromotionHub" => promo::get_hub(state, headers, data).await?,
+        "searchReferrers" => promo::search_referrers(state, headers, data).await?,
+        "previewCampusQr" => promo::preview_qr(state, headers, data).await?,
+        "redeemCampusQr" => promo::redeem_qr(state, headers, data).await?,
+        "claimReferrer" => promo::claim_referrer(state, headers, data).await?,
         "syncMembership" => membership::sync_rpc(state, headers, data).await?,
         "createWebCheckout" => membership::web_checkout(state, headers, data).await?,
 
@@ -231,6 +241,7 @@ pub async fn dispatch(
             chat::remove_device(s(), h(), Path(id)).await?.0
         }
         "getR2ChatUploadUrl" => media::chat_upload_ticket(state, headers, data).await?,
+        "signMediaUrls" => crate::media_sign::sign_urls_rpc(state, headers, data).await?,
         "listAppointments" => rooms::appointments(state, headers, data).await?,
         "cancelAppointment" => rooms::cancel_appointment(state, headers, data).await?,
         "ensureAppointmentHistory" => rooms::ensure_appointment(state, headers, data).await?,

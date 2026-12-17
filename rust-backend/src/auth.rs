@@ -430,8 +430,40 @@ pub async fn authenticate_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Principal, ApiError> {
+    if let Some(principal) = request_principal(headers) {
+        return Ok(principal);
+    }
     let mut connection = state.db.acquire().await?;
     reauthorize_session(&mut connection, headers).await
+}
+
+tokio::task_local! {
+    /// The session already checked at the start of this request, keyed by
+    /// its token hash. It lives only for one request, never across requests.
+    static REQUEST_PRINCIPAL: (Vec<u8>, Principal);
+}
+
+fn request_principal(headers: &HeaderMap) -> Option<Principal> {
+    let digest = bearer_hash(headers).ok()?;
+    REQUEST_PRINCIPAL
+        .try_with(|(checked, principal)| (*checked == digest).then(|| principal.clone()))
+        .ok()
+        .flatten()
+}
+
+/// Runs `work` with `principal` as the already-checked session for these
+/// headers, so handlers inside it skip a second identical session query.
+/// Writes that must see revocation still call [`reauthorize_session`] under
+/// their own lock.
+pub async fn with_request_principal<F: std::future::Future>(
+    headers: &HeaderMap,
+    principal: Option<Principal>,
+    work: F,
+) -> F::Output {
+    match (principal, bearer_hash(headers)) {
+        (Some(principal), Ok(digest)) => REQUEST_PRINCIPAL.scope((digest, principal), work).await,
+        _ => work.await,
+    }
 }
 
 /// Recheck after the caller locks the account in a write transaction. Logout,

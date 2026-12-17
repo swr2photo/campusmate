@@ -135,8 +135,8 @@ function MenuView({ onKind, shakeOn, onShakeChange }) {
   return (
     <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)} style={styles.body}>
       <View style={styles.header}>
-        <View style={[styles.headerIcon, { backgroundColor: colors.primarySoft }]}>
-          <FeatureIcon color={colors.primary} name="iphone.radiowaves.left.and.right" size={22} />
+        <View style={styles.headerIcon}>
+          <FeatureIcon color={colors.ink} name="iphone.radiowaves.left.and.right" size={24} />
         </View>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>มีอะไรให้เราช่วยไหม?</Text>
         <Text style={[styles.subtitle, { color: colors.inkMuted }]}>แจ้งปัญหาหรือบอกไอเดียให้ทีม CampusMate</Text>
@@ -151,8 +151,8 @@ function MenuView({ onKind, shakeOn, onShakeChange }) {
               onPress={() => onKind(id)}
               style={({ pressed }) => [styles.option, { backgroundColor: colors.canvas, borderColor: colors.line, opacity: pressed ? 0.9 : 1 }]}
             >
-              <View style={[styles.optionIcon, { backgroundColor: `${item.color}1F` }]}>
-                <FeatureIcon color={item.color} name={item.icon} size={20} />
+              <View style={styles.optionIcon}>
+                <FeatureIcon color={colors.ink} name={item.icon} size={20} />
               </View>
               <View style={styles.optionCopy}>
                 <Text style={[styles.optionTitle, { color: colors.ink }]}>{item.title}</Text>
@@ -214,8 +214,8 @@ function FormView({ kind, onBack, onSent, shot, screen }) {
         <Pressable accessibilityLabel="กลับไปเลือกประเภท" accessibilityRole="button" hitSlop={8} onPress={onBack} style={[styles.back, { backgroundColor: colors.surfaceRaised }]}>
           <FeatureIcon color={colors.ink} name="chevron.left" size={16} />
         </Pressable>
-        <View style={[styles.optionIcon, { backgroundColor: `${item.color}1F` }]}>
-          <FeatureIcon color={item.color} name={item.icon} size={18} />
+        <View style={styles.optionIcon}>
+          <FeatureIcon color={colors.ink} name={item.icon} size={20} />
         </View>
         <Text accessibilityRole="header" style={[styles.formTitle, { color: colors.ink }]}>{item.title}</Text>
       </View>

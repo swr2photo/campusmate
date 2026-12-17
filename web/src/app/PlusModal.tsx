@@ -1,15 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Crown, Loader2, X } from 'lucide-react';
+import { Crown, Gift, Loader2, X } from 'lucide-react';
 import { errorMessage, notifyPlusChanged, rpc, subscribePlusChanges, subscribePlusRequests } from './api';
+import { openPromotionsModal } from './promoApi';
+import { webAnalyticsManager } from '../lib/analytics-manager';
 
 type Package = 'monthly' | 'term';
 
-const BENEFITS = [
-  'ปัดถูกใจและ Super Like ได้ไม่จำกัด',
-  'ย้อนกลับ (Rewind) คนที่กดไม่เลือกได้ไม่จำกัด',
-  'ดูว่าใครกดถูกใจคุณได้ทันที',
-  'ตัวกรองคณะ ชั้นปี และเวลาว่าง',
-  'ไม่มีโฆษณาและสิทธิ์ Plus badge',
+const BENEFIT_ITEMS: { key: string; label: string }[] = [
+  { key: 'superLike', label: 'ส่ง Super Like ให้คนที่สนใจเป็นพิเศษ' },
+  { key: 'unlimitedRewind', label: 'ย้อนกลับ (Rewind) คนที่กดไม่เลือกได้ไม่จำกัด' },
+  { key: 'incomingLikeProfiles', label: 'ดูว่าใครกดถูกใจคุณได้ทันที' },
+  { key: 'profileBoost', label: 'Boost โปรไฟล์ขึ้นอันดับแรก 1 วัน / สัปดาห์' },
+  { key: 'advancedFilters', label: 'ตัวกรองคณะ ชั้นปี และโหมดแนะนำขั้นสูง' },
+  { key: 'campusPassport', label: 'Campus Passport สำรวจเพื่อนต่างวิทยาเขต' },
+  { key: 'incognito', label: 'โหมดไม่ระบุตัวตน (Incognito)' },
+  { key: 'readReceipts', label: 'ดูเวลาที่อีกฝ่ายอ่านข้อความแชต' },
+  { key: 'partyVip', label: 'สิทธิ์ VIP ตี้และปักหมุดกิจกรรม' },
+  { key: 'noAds', label: 'ไม่มีโฆษณาคั่นตลอดการใช้งาน' },
+  { key: 'vipBadge', label: 'กรอบทองและป้ายสถานะ Plus พิเศษ' },
 ];
 
 const PACKAGES: { id: Package; label: string; note: string }[] = [
@@ -24,6 +32,26 @@ export function PlusModal() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [waiting, setWaiting] = useState(false);
+  const [plusConfig, setPlusConfig] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let active = true;
+    const loadConfig = () => {
+      void rpc<{ plusConfig?: Record<string, boolean> }>('getMembershipState', {})
+        .then((state) => {
+          if (active && state?.plusConfig && typeof state.plusConfig === 'object') {
+            setPlusConfig(state.plusConfig);
+          }
+        })
+        .catch(() => undefined);
+    };
+    if (feature) loadConfig();
+    const stop = subscribePlusChanges(loadConfig);
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [feature]);
 
   useEffect(
     () =>
@@ -31,6 +59,7 @@ export function PlusModal() {
         setFeature(requested);
         setError('');
         setWaiting(false);
+        webAnalyticsManager.track('plus_paywall_viewed', { feature: requested }, 'plus-modal');
       }),
     [],
   );
@@ -58,9 +87,12 @@ export function PlusModal() {
 
   if (!feature) return null;
 
+  const visibleBenefits = BENEFIT_ITEMS.filter((item) => plusConfig[item.key] !== false);
+
   const checkout = async () => {
     setBusy(true);
     setError('');
+    webAnalyticsManager.track('begin_checkout', { package: selected, feature: feature || 'plus' }, 'plus-modal');
     try {
       const result = await rpc<{ url: string }>('createWebCheckout', { package: selected });
       window.open(result.url, '_blank', 'noopener,noreferrer');
@@ -84,10 +116,10 @@ export function PlusModal() {
         </div>
         <p className="mt-1 text-xs text-muted-foreground">ฟีเจอร์นี้ต้องเป็นสมาชิก Plus</p>
         <ul className="mt-4 space-y-2 text-sm text-foreground">
-          {BENEFITS.map((benefit) => (
-            <li key={benefit} className="flex gap-2">
+          {visibleBenefits.map((benefit) => (
+            <li key={benefit.key} className="flex gap-2">
               <span className="text-amber">•</span>
-              {benefit}
+              {benefit.label}
             </li>
           ))}
         </ul>
@@ -116,6 +148,17 @@ export function PlusModal() {
         >
           {busy && <Loader2 size={16} className="animate-spin" />}
           สมัคร CampusMate Plus ผ่านเว็บ
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFeature(null);
+            openPromotionsModal();
+          }}
+          className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs font-extrabold text-indigo-700 transition hover:bg-indigo-100/70 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300"
+        >
+          <Gift size={14} />
+          สแกน QR โปรโมชั่น / ชวนเพื่อนรับ Plus ฟรี
         </button>
       </div>
     </div>

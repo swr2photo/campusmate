@@ -157,15 +157,29 @@ fn cached(key: &str) -> Option<Vec<Value>> {
 
 fn remember(key: String, items: &[Value]) {
     if let Ok(mut map) = cache().lock() {
+        let now = Instant::now();
         if map.len() >= CACHE_MAX_ENTRIES {
-            map.clear();
+            map.retain(|_, (cached_at, _)| now.duration_since(*cached_at) < CACHE_TTL);
         }
-        map.insert(key, (Instant::now(), items.to_vec()));
+        while map.len() >= CACHE_MAX_ENTRIES {
+            let oldest_key = map
+                .iter()
+                .min_by_key(|(_, (cached_at, _))| *cached_at)
+                .map(|(k, _)| k.clone());
+            match oldest_key {
+                Some(k) => {
+                    map.remove(&k);
+                }
+                None => break,
+            }
+        }
+        map.insert(key, (now, items.to_vec()));
     }
 }
 
 pub async fn search(state: &AppState, headers: &HeaderMap, data: Value) -> Result<Value, ApiError> {
-    crate::auth::authenticate_session(state, headers).await?;
+    let user = crate::auth::authenticate(state, headers).await?;
+    crate::throttle(&state.db, "interests-search", &user.uid, 40).await?;
     let category = data["category"].as_str().unwrap_or_default().trim();
     if !CATEGORIES.contains(&category) {
         return Err(ApiError::invalid("หมวดความสนใจไม่ถูกต้อง"));

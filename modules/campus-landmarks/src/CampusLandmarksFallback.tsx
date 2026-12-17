@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
-import { Pressable } from '../../../src/components/NativePressable';
+import { Pressable } from 'react-native';
 import type { PressableStateCallbackType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 

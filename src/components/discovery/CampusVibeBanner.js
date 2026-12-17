@@ -23,7 +23,7 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
   const { bannerHeight } = useResponsiveSize();
   const look = mascotLookFor(condition);
   const ink = isDark || condition === 'night' ? theme.inkDark : theme.ink;
-  const mascotSize = Math.round(bannerHeight * 0.5);
+  const mascotSize = Math.round(bannerHeight * (look.outfit === 'rain' ? 0.37 : 0.48));
   const people = count > 0 ? `${count}${hasMore ? '+' : ''} คน` : '';
   return (
     <View style={[styles.banner, { minHeight: bannerHeight }, style]}>
@@ -40,7 +40,7 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
           style={StyleSheet.absoluteFill}
         />
       ) : null}
-      <View style={styles.mascot}>
+      <View style={[styles.mascot, look.outfit === 'rain' && styles.mascotRain]}>
         <Mascot size={mascotSize} outfit={look.outfit} pose={look.pose} mood={look.mood} accessory={look.outfit === 'rain' ? 'none' : undefined} />
       </View>
       <View style={styles.copy}>
@@ -68,7 +68,8 @@ export default function CampusVibeBanner({ count = 0, hasMore = false, style }) 
 
 const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 24, borderCurve: 'continuous', overflow: 'hidden', paddingLeft: 4, paddingRight: 12, paddingVertical: 6 },
-  mascot: { marginBottom: -6 },
+  mascot: { marginTop: 2, marginBottom: -2 },
+  mascotRain: { marginTop: 10, marginBottom: -2 },
   copy: { flex: 1, minWidth: 0, gap: 2 },
   weatherRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   weather: { fontSize: 12, fontWeight: '700', opacity: 0.9 },

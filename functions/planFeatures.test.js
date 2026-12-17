@@ -72,3 +72,24 @@ test('Google Play base-plan subscription keys are matched to the entitlement', (
   assert.equal(isPlusActive(entitlementFromSubscriber(payload({ 'plus_sub:annual': sub }), now), now), true);
   assert.equal(isPlusActive(entitlementFromSubscriber(payload({ other: sub }), now), now), false);
 });
+
+test('admin grant is accepted by client and server but never with an expired or unverified record', () => {
+  const grant = { source: 'admin_grant', entitlementId: 'campusmate_plus', activeUntil: now + 1000, verifiedAt: now - 1 };
+  assert.equal(client.isPlusRecord(grant, now), true);
+  assert.equal(isPlusActive(grant, now), true);
+  assert.equal(client.isPlusRecord({ ...grant, activeUntil: now }, now), false);
+  assert.equal(isPlusActive({ ...grant, activeUntil: now }, now), false);
+  assert.equal(client.isPlusRecord({ ...grant, verifiedAt: 0 }, now), false);
+  assert.equal(isPlusActive({ ...grant, verifiedAt: 0 }, now), false);
+});
+
+test('promo grant (referral or admin QR) is accepted until expiry and rejected when expired or unverified', () => {
+  const promo = { source: 'promo_grant', entitlementId: 'campusmate_plus', activeUntil: now + 86_400_000, verifiedAt: now };
+  assert.equal(client.isPlusRecord(promo, now), true);
+  assert.equal(isPlusActive(promo, now), true);
+  assert.equal(hasPlanFeature(promo, 'unlimitedRewind', now), true);
+  assert.equal(client.isPlusRecord({ ...promo, activeUntil: now }, now), false);
+  assert.equal(isPlusActive({ ...promo, activeUntil: now }, now), false);
+  assert.equal(client.isPlusRecord({ ...promo, verifiedAt: 0 }, now), false);
+  assert.equal(isPlusActive({ ...promo, verifiedAt: 0 }, now), false);
+});

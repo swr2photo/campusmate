@@ -2,12 +2,14 @@ import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
 import Text, { AppTextInput as TextInput } from '../components/AppText';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, BackHandler, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, { FadeInLeft, FadeInRight, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import CachedImage from '../components/CachedImage';
+import CampusQrScannerModal from '../components/CampusQrScannerModal';
 import FeatureIcon from '../components/FeatureIcon';
 import BentoPhotoGrid from '../components/BentoPhotoGrid';
 import FaceVerificationModal from '../components/FaceVerificationModal';
@@ -16,12 +18,23 @@ import ProfileActivityChip from '../components/ProfileActivityChip';
 import ProfileFavoriteTrackRow from '../components/ProfileFavoriteTrackRow';
 import SpotifyConnectCard from '../components/SpotifyConnectCard';
 import SpotifyTrackSearchSheet, { MAX_FAVORITE_TRACKS } from '../components/SpotifyTrackSearchSheet';
+import { SkeletonRows } from '../components/SkeletonRows';
 import { WelcomeScene } from '../components/illustrations';
 import { Chip, PrimaryButton, TonalButton } from '../components/ui';
 import { uploadGalleryImage } from '../services/profileGalleryService';
+import { claimReferrer, searchReferrers } from '../services/promoService';
 import { useAppActions, useAppProfile } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useMembership } from '../context/MembershipContext';
 import { useToast } from '../context/ToastContext';
+import {
+  clearPendingPromo,
+  extractPromoTokenFromUrl,
+  readPendingPromo,
+  savePendingPromo,
+} from '../utils/pendingPromoStorage';
+import { formatThaiDateTime } from '../utils/qrCode';
+import { getImageRequestUri } from '../utils/useRemoteImage';
 import {
   ACTIVITY_CATEGORIES,
   RUNNING_PACE_OPTIONS,
@@ -64,6 +77,7 @@ const ALL_STEPS = [
   { id: 'lifestyle', icon: 'sparkles', title: 'ชอบทำอะไรบ้าง?', subtitle: 'เลือกได้หลายอย่าง เพื่อเจอเพื่อนที่ชอบเหมือนกัน' },
   { id: 'interests', icon: 'heart.fill', title: 'สิ่งที่คุณสนใจ', subtitle: 'เพิ่มได้ทีละหมวด ข้ามได้ถ้ายังไม่อยากกรอก' },
   { id: 'music', icon: 'music.note', title: 'เพลงที่ฟังวนบ่อย ๆ', subtitle: 'แชร์เพลงโปรดให้เพื่อนรู้จักสไตล์คุณ ข้ามขั้นนี้ไปก่อนก็ได้' },
+  { id: 'referral', icon: 'gift.fill', title: 'คนที่แนะนำคุณ', subtitle: 'เลือกเพื่อนที่แนะนำหรือสแกน QR เพื่อรับทดลอง CampusMate Plus ฟรี 1 วัน (ข้ามได้)' },
 ];
 
 const PHOTO_SLOTS = 6;
@@ -135,6 +149,7 @@ export default function ProfileSetupScreen({ onComplete }) {
   const { profile } = useAppProfile();
   const { markFaceVerified } = useAppActions();
   const { user } = useAuth();
+  const { refresh: refreshMembership } = useMembership();
   const { catalog: educationCatalog } = useEducationCatalog(user?.id || profile?.id);
   const FACULTY_OPTIONS = educationFaculties({ ...profile, email: user?.email || profile?.email }, undefined, educationCatalog).map(value => ({ label: value, value }));
 
@@ -180,10 +195,35 @@ export default function ProfileSetupScreen({ onComplete }) {
   const [showSpotifySearch, setShowSpotifySearch] = useState(false);
   const [showFaceVerificationModal, setShowFaceVerificationModal] = useState(false);
   const [verificationCandidate, setVerificationCandidate] = useState(null);
+  const [refQuery, setRefQuery] = useState('');
+  const [refResults, setRefResults] = useState([]);
+  const [refSearching, setRefSearching] = useState(false);
+  const [refClaimingUid, setRefClaimingUid] = useState(null);
+  const [refError, setRefError] = useState('');
+  const [claimedReferral, setClaimedReferral] = useState(null);
+  const [pendingUrlToken, setPendingUrlToken] = useState(null);
+  const [refScannerInitialToken, setRefScannerInitialToken] = useState(null);
+  const [showRefScanner, setShowRefScanner] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState(null);
   const photoOwnerRef = useRef(profile?.id);
   photoOwnerRef.current = profile?.id;
   useEffect(() => () => { photoOwnerRef.current = null; }, []);
+  useEffect(() => {
+    let active = true;
+    void readPendingPromo().then((token) => {
+      if (active && token) setPendingUrlToken(token);
+    });
+    const sub = Linking.addEventListener('url', (event) => {
+      const token = extractPromoTokenFromUrl(event?.url);
+      if (!token) return;
+      void savePendingPromo(token);
+      if (active) setPendingUrlToken(token);
+    });
+    return () => {
+      active = false;
+      sub?.remove?.();
+    };
+  }, []);
   const [saving, setSaving] = useState(false);
   const verificationPassedRef = useRef(false);
   const scrollRef = useRef(null);
@@ -199,6 +239,53 @@ export default function ProfileSetupScreen({ onComplete }) {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
     AccessibilityInfo.announceForAccessibility?.(`ขั้นตอนที่ ${stepIndex + 1} จาก ${steps.length} ${step.title}`);
   }, [step.title, stepIndex, steps.length]);
+
+  useEffect(() => {
+    if (step.id !== 'referral' || claimedReferral) return;
+    const trimmed = refQuery.trim();
+    if (trimmed.length < 2) {
+      setRefResults([]);
+      setRefSearching(false);
+      return;
+    }
+    let active = true;
+    setRefSearching(true);
+    const timer = setTimeout(() => {
+      void searchReferrers(trimmed, 8)
+        .then((rows) => {
+          if (active) setRefResults(rows);
+        })
+        .catch(() => {
+          if (active) setRefResults([]);
+        })
+        .finally(() => {
+          if (active) setRefSearching(false);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [step.id, refQuery, claimedReferral]);
+
+  const handleClaimReferrer = async (payload, key) => {
+    if (refClaimingUid || claimedReferral) return;
+    setRefClaimingUid(key);
+    setRefError('');
+    try {
+      const res = await claimReferrer(payload);
+      void clearPendingPromo();
+      setPendingUrlToken(null);
+      setClaimedReferral(res);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      void refreshMembership().catch(() => {});
+      showToast(`รับสิทธิ์ทดลอง CampusMate Plus ฟรี ${res.grantedDays} วันแล้ว!`, 'success');
+    } catch (err) {
+      setRefError(err?.message || (payload.code ? 'ไม่พบรหัสแนะนำเพื่อนนี้หรือรหัสไม่ถูกต้อง' : 'ไม่สามารถยืนยันเพื่อนที่แนะนำได้'));
+    } finally {
+      setRefClaimingUid(null);
+    }
+  };
 
   const moveTo = useCallback((next) => {
     Keyboard.dismiss();
@@ -327,6 +414,8 @@ export default function ProfileSetupScreen({ onComplete }) {
     }
     setSaving(true);
     try {
+      await clearPendingPromo();
+      setPendingUrlToken(null);
       const activities = Array.isArray(interests) ? interests : [];
       const activityDetails = sanitizeActivityDetails({
         ...sanitizeActivityDetails(initialProfile.activityDetails),
@@ -581,23 +670,210 @@ const renderMusic = () => (
     </View>
   );
 
+  const renderReferral = () => {
+    const trimmed = refQuery.trim();
+    const looksLikeRefCode = /^CM[-_]?[A-Z0-9]{4,}$/i.test(trimmed);
+
+    if (claimedReferral) {
+      const friend = claimedReferral.referrer;
+      const friendPhoto = friend?.photoUrl ? getImageRequestUri(friend.photoUrl) : null;
+      return (
+        <View style={styles.stack}>
+          <NativeCard style={styles.refClaimedCard}>
+            <View style={styles.refClaimedHead}>
+              <View style={[styles.verifiedPill, { marginBottom: 0 }]}>
+                <FeatureIcon color={colors.green} name="checkmark.seal.fill" size={14} />
+                <Text style={styles.verifiedText}>รับสิทธิ์ Plus ฟรี {claimedReferral.grantedDays} วันแล้ว!</Text>
+              </View>
+            </View>
+            <Text style={styles.footnote}>
+              ใช้งาน CampusMate Plus ได้ถึง {formatThaiDateTime(claimedReferral.newUntilMs)}
+            </Text>
+            {friend ? (
+              <View style={styles.refSelectedFriend}>
+                {friendPhoto ? (
+                  <CachedImage
+                    source={{ uri: friendPhoto }}
+                    imageIdentity={`setup-ref:${friend.uid}`}
+                    contentFit="cover"
+                    style={styles.refAvatar}
+                  />
+                ) : (
+                  <View style={[styles.refAvatarFallback, { backgroundColor: colors.primarySoft }]}>
+                    <Text style={[styles.refAvatarInitial, { color: colors.primary }]}>
+                      {(friend.displayName || 'C').slice(0, 1).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.refFriendInfo}>
+                  <View style={styles.inlineHeader}>
+                    <Text style={styles.refFriendName} numberOfLines={1}>{friend.displayName}</Text>
+                    {friend.isFaceVerified ? <FeatureIcon name="checkmark.seal.fill" size={14} color="#0EA5E9" /> : null}
+                  </View>
+                  <Text style={styles.footnote} numberOfLines={1}>
+                    {friend.username ? `@${friend.username} · ` : ''}
+                    {friend.faculty || friend.university || 'ผู้แนะนำ'}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+          </NativeCard>
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.stack}>
+        {pendingUrlToken ? (
+          <NativeCard style={styles.refPendingCard}>
+            <View style={styles.inlineHeader}>
+              <FeatureIcon color="#D97706" name="sparkles" size={18} />
+              <Text style={styles.refCardTitle}>มีลิงก์โปรโมชั่น / เพื่อนแนะนำรอรับสิทธิ์อยู่</Text>
+            </View>
+            <Text style={styles.footnote}>
+              กดปุ่มด้านล่างเพื่อตรวจสอบและรับสิทธิ์ CampusMate Plus จากลิงก์ที่คุณเปิดได้ทันที
+            </Text>
+            <PrimaryButton
+              iconName="gift.fill"
+              label="กดรับสิทธิ์จากลิงก์นี้เลย"
+              onPress={() => {
+                setRefError('');
+                setRefScannerInitialToken(pendingUrlToken);
+                setShowRefScanner(true);
+              }}
+            />
+          </NativeCard>
+        ) : null}
+
+        <NativeCard style={styles.groupCard}>
+          <View style={styles.inlineHeader}>
+            <FeatureIcon color={colors.primary} name="gift.fill" size={18} />
+            <Text style={styles.refCardTitle}>เพื่อนชวน หรือมี QR โปรโมชั่น? รับ Plus ฟรี</Text>
+          </View>
+          <Text style={styles.footnote}>
+            สแกน QR เพื่อนที่แนะนำ หรือ QR โปรโมชั่น / ค้นหาชื่อเพื่อน (ข้ามได้)
+          </Text>
+          <TonalButton
+            iconName="qrcode.viewfinder"
+            label="สแกน QR เพื่อน / โปรโมชั่น Plus"
+            onPress={() => {
+              setRefError('');
+              setRefScannerInitialToken(null);
+              setShowRefScanner(true);
+            }}
+          />
+        </NativeCard>
+
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>ค้นหาเพื่อนที่แนะนำ (ชื่อ / @username / รหัสแนะนำ)</Text>
+          <View style={styles.refSearchWrap}>
+            <FeatureIcon color={colors.inkMuted} name="magnifyingglass" size={16} />
+            <TextInput
+              value={refQuery}
+              onChangeText={(txt) => {
+                setRefQuery(txt);
+                if (refError) setRefError('');
+              }}
+              placeholder="พิมพ์อย่างน้อย 2 ตัวอักษร เช่น @mild หรือ CM-XXXX"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.refSearchInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+        </View>
+
+        {refError ? <Text style={styles.refErrorText}>{refError}</Text> : null}
+
+        {refSearching && refResults.length === 0 ? (
+          <NativeCard style={styles.groupCard}>
+            <SkeletonRows count={2} avatarSize={40} label="กำลังค้นหาเพื่อนที่แนะนำ" />
+          </NativeCard>
+        ) : null}
+
+        {refResults.length > 0 ? (
+          <NativeCard style={styles.groupCard}>
+            {refResults.map((person, index) => {
+              const avatar = person.photoUrl ? getImageRequestUri(person.photoUrl) : null;
+              const busy = refClaimingUid === person.uid;
+              return (
+                <View
+                  key={person.uid}
+                  style={[styles.refResultRow, index > 0 && styles.refResultDivider]}
+                >
+                  {avatar ? (
+                    <CachedImage
+                      source={{ uri: avatar }}
+                      imageIdentity={`setup-cand:${person.uid}`}
+                      contentFit="cover"
+                      style={styles.refAvatar}
+                    />
+                  ) : (
+                    <View style={[styles.refAvatarFallback, { backgroundColor: colors.primarySoft }]}>
+                      <Text style={[styles.refAvatarInitial, { color: colors.primary }]}>
+                        {(person.displayName || 'C').slice(0, 1).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={styles.refFriendInfo}>
+                    <View style={styles.inlineHeader}>
+                      <Text style={styles.refFriendName} numberOfLines={1}>{person.displayName}</Text>
+                      {person.isFaceVerified ? <FeatureIcon name="checkmark.seal.fill" size={14} color="#0EA5E9" /> : null}
+                    </View>
+                    <Text style={styles.footnote} numberOfLines={1}>
+                      {person.username ? `@${person.username} · ` : ''}
+                      {person.faculty || person.university || 'CampusMate'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    disabled={Boolean(refClaimingUid)}
+                    onPress={() => void handleClaimReferrer({ referrerUid: person.uid }, person.uid)}
+                    style={({ pressed }) => [styles.refSelectBtn, { opacity: pressed || refClaimingUid ? 0.65 : 1 }]}
+                  >
+                    <Text style={styles.refSelectBtnText}>{busy ? 'กำลังบันทึก' : 'เลือก'}</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </NativeCard>
+        ) : null}
+
+        {!refSearching && trimmed.length >= 2 && refResults.length === 0 ? (
+          <NativeCard style={styles.groupCard}>
+            <Text style={styles.footnote}>ไม่พบผู้ใช้ที่ตรงกับ “{trimmed}”</Text>
+            {looksLikeRefCode ? (
+              <TonalButton
+                iconName="sparkles"
+                label={`ใช้รหัส ${trimmed.toUpperCase()} รับ Plus 1 วัน`}
+                onPress={() => void handleClaimReferrer({ code: trimmed.toUpperCase() }, 'code')}
+              />
+            ) : null}
+          </NativeCard>
+        ) : null}
+      </View>
+    );
+  };
+
   const renderCurrentStep = () => {
     switch (step.id) {
       case 'photos': return renderPhotos();
       case 'lifestyle': return renderLifestyle();
       case 'interests': return renderInterests();
       case 'music': return renderMusic();
+      case 'referral': return renderReferral();
       default: return renderIntro();
     }
   };
 
   const entering = (direction > 0 ? FadeInRight : FadeInLeft).springify().damping(20).stiffness(180);
   const primaryLabel = !isLastStep ? 'ถัดไป'
-    : step.id === 'music' && !favoriteTracks.length ? 'ข้ามและสร้างโปรไฟล์' : 'สร้างโปรไฟล์';
+    : step.id === 'referral'
+      ? (claimedReferral ? 'สร้างโปรไฟล์' : 'ข้ามและสร้างโปรไฟล์')
+      : step.id === 'music' && !favoriteTracks.length ? 'ข้ามและสร้างโปรไฟล์' : 'สร้างโปรไฟล์';
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={styles.safe}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.flex}>
         <View style={styles.header}>
           {stepIndex > 0 ? (
             <Pressable accessibilityLabel="ย้อนกลับ" accessibilityRole="button" hitSlop={8} onPress={() => moveTo(stepIndex - 1)} style={styles.headerButton}>
@@ -619,6 +895,23 @@ const renderMusic = () => (
           showsVerticalScrollIndicator={false}
         >
           <Animated.View key={step.id} entering={entering}>
+            {pendingUrlToken && !claimedReferral && step.id !== 'referral' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setRefError('');
+                  setRefScannerInitialToken(pendingUrlToken);
+                  setShowRefScanner(true);
+                }}
+                style={({ pressed }) => [styles.refPendingBanner, pressed && styles.refPendingBannerPressed]}
+              >
+                <FeatureIcon color="#D97706" name="sparkles" size={16} />
+                <Text style={styles.refPendingBannerText} numberOfLines={1}>
+                  มีลิงก์แนะนำ / โปรโมชั่น Plus รอรับสิทธิ์
+                </Text>
+                <Text style={styles.refPendingBannerCta}>รับสิทธิ์</Text>
+              </Pressable>
+            ) : null}
             {step.id === 'intro' ? (
               <View style={styles.hero}>
                 <WelcomeScene size={responsive.illustration.hero} />
@@ -687,6 +980,22 @@ const renderMusic = () => (
           visible
         />
       ) : null}
+      <CampusQrScannerModal
+        visible={showRefScanner}
+        initialToken={refScannerInitialToken}
+        title="สแกน QR เพื่อน / โปรโมชั่น Plus"
+        onClose={() => {
+          setShowRefScanner(false);
+          setRefScannerInitialToken(null);
+        }}
+        onSuccess={(res) => {
+          void clearPendingPromo();
+          setPendingUrlToken(null);
+          setRefScannerInitialToken(null);
+          setClaimedReferral(res);
+          setRefError('');
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -701,7 +1010,7 @@ const getStyles = (colors, gutter) => StyleSheet.create({
   content: { paddingHorizontal: gutter, paddingTop: spacing.sm, paddingBottom: spacing.xxxl, width: '100%', maxWidth: 640, alignSelf: 'center' },
   hero: { alignItems: 'center', marginBottom: spacing.xl },
   stepHeader: { marginBottom: spacing.xl },
-  stepIcon: { alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: 16, borderCurve: 'continuous', height: 48, justifyContent: 'center', marginBottom: spacing.md, width: 48 },
+  stepIcon: { alignItems: 'center', height: 32, justifyContent: 'center', marginBottom: spacing.sm, width: 32 },
   title: { color: colors.ink, fontWeight: '900', letterSpacing: -0.4, lineHeight: 36, marginTop: spacing.sm },
   centerText: { textAlign: 'center' },
   subtitle: { color: colors.inkMuted, fontSize: type.subheadline, lineHeight: 22, marginTop: spacing.xs },
@@ -727,4 +1036,25 @@ const getStyles = (colors, gutter) => StyleSheet.create({
   footerGlass: { borderRadius: radius.pill, borderCurve: 'continuous', padding: 4 },
   footerGlassContent: { alignItems: 'stretch', width: '100%' },
   footerButton: { alignSelf: 'stretch', borderRadius: radius.pill },
+  refCardTitle: { color: colors.ink, flex: 1, fontSize: type.subheadline, fontWeight: '800' },
+  refSearchWrap: { alignItems: 'center', backgroundColor: colors.card, borderColor: colors.line, borderCurve: 'continuous', borderRadius: radius.lg, borderWidth: 1, flexDirection: 'row', gap: 8, minHeight: 48, paddingHorizontal: spacing.md },
+  refSearchInput: { color: colors.ink, flex: 1, fontSize: type.subheadline, paddingVertical: 8 },
+  refErrorText: { color: colors.danger, fontSize: type.caption, fontWeight: '600' },
+  refResultRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, paddingVertical: 4 },
+  refResultDivider: { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: spacing.sm },
+  refAvatar: { borderRadius: 21, height: 42, width: 42 },
+  refAvatarFallback: { alignItems: 'center', borderRadius: 21, height: 42, justifyContent: 'center', width: 42 },
+  refAvatarInitial: { fontSize: 15, fontWeight: '900' },
+  refFriendInfo: { flex: 1, gap: 2, minWidth: 0 },
+  refFriendName: { color: colors.ink, flexShrink: 1, fontSize: type.subheadline, fontWeight: '800' },
+  refSelectBtn: { backgroundColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: 14, paddingVertical: 7 },
+  refSelectBtnText: { color: colors.onPrimary, fontSize: type.caption, fontWeight: '800' },
+  refClaimedCard: { backgroundColor: colors.card, borderColor: colors.green, borderCurve: 'continuous', borderRadius: radius.xl, borderWidth: 1.5, gap: spacing.sm, padding: spacing.md },
+  refPendingCard: { backgroundColor: colors.card, borderColor: '#F59E0B', borderCurve: 'continuous', borderRadius: radius.xl, borderWidth: 1.5, gap: spacing.sm, padding: spacing.md },
+  refPendingBanner: { alignItems: 'center', backgroundColor: colors.card, borderColor: '#F59E0B', borderCurve: 'continuous', borderRadius: radius.lg, borderWidth: 1, flexDirection: 'row', gap: 8, marginBottom: spacing.md, paddingHorizontal: spacing.md, paddingVertical: 10 },
+  refPendingBannerPressed: { opacity: 0.85 },
+  refPendingBannerText: { color: colors.ink, flex: 1, fontSize: type.caption, fontWeight: '700' },
+  refPendingBannerCta: { color: '#D97706', fontSize: type.caption, fontWeight: '800' },
+  refClaimedHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  refSelectedFriend: { alignItems: 'center', backgroundColor: colors.surfaceContainerLow, borderRadius: radius.lg, flexDirection: 'row', gap: spacing.sm, padding: spacing.sm },
 });

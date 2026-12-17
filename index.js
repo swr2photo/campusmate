@@ -1,3 +1,4 @@
+import './src/utils/startupDiagnosticsBootstrap';
 import './src/services/notificationBackgroundTask';
 import { LogBox, Platform } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';

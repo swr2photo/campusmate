@@ -96,6 +96,8 @@ GRANT INSERT ON public.app_action_audit TO campusmate_api;
 -- PIN key backups (0027/0028): the API stores, reads, counts attempts on and
 -- deletes the caller's own row; nothing else reads it.
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.e2ee_key_backups TO campusmate_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.promo_campaigns,public.promo_redemptions,public.user_referral_codes,public.user_referrals TO campusmate_api;
+REVOKE ALL ON public.promo_campaigns,public.promo_redemptions,public.user_referral_codes,public.user_referrals FROM PUBLIC,campusmate_mail;
 -- Admin aggregates use metadata only; never grant access to request payloads.
 GRANT SELECT(user_id,action,success,error_code,duration_ms,created_at) ON public.app_action_audit TO campusmate_api;
 GRANT INSERT,UPDATE,DELETE ON public.entitlements TO campusmate_api;

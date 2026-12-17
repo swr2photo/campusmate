@@ -1449,7 +1449,7 @@ async fn mfa_ceremony_and_exchange_survive_additive_column_migration_on_warm_poo
     // statements handle every pre- and post-DDL query cleanly.
     let single = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .connect_with((&*pool.connect_options()).clone())
+        .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
     let app = router(new_state(single.clone(), vec![87; 32]).await.unwrap());

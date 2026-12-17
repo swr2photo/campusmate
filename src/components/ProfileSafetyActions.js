@@ -99,8 +99,8 @@ function ProfileActionsSheet({ colors, name, profile, onChoose, onCancel }) {
           onPress={() => onChoose(item.key)}
           style={styles.item}
         >
-          <View style={[styles.itemIcon, { backgroundColor: item.tint }]}>
-            <FeatureIcon color={item.tone} name={item.icon} size={22} />
+          <View style={styles.itemIcon}>
+            <FeatureIcon color={colors.ink} name={item.icon} size={22} />
           </View>
           <View style={styles.itemText}>
             <Text style={[styles.itemTitle, { color: item.tone }]}>{item.title}</Text>

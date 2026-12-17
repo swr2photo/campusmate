@@ -180,7 +180,7 @@ pub async fn system_health(state:&AppState)->Value{
 
 async fn queue_health(state:&AppState,id:&str,name:&str,sql:&str,stale_seconds:u64)->Value{
     let started=Instant::now();
-    let result=tokio::time::timeout(Duration::from_secs(2),sqlx::query_scalar::<_,Value>(sql).fetch_one(&state.db)).await;
+    let result=tokio::time::timeout(Duration::from_secs(2),sqlx::query_scalar::<_,Value>(sql).fetch_one(&state.db_read)).await;
     match result{
         Ok(Ok(queue))=>{
             let pending=queue["pending"].as_u64().unwrap_or(0);
@@ -212,9 +212,9 @@ pub async fn product_analytics(state:&AppState)->Result<Value,ApiError>{
     let mut cache=state.monitor.analytics.lock().await;
     if let Some((at,value))=cache.as_ref(){if at.elapsed()<ANALYTICS_TTL{return Ok(value.clone());}}
     let query=async{
-        let summary=sqlx::query_scalar::<_,Value>(include_str!("observability_summary.sql")).fetch_one(&state.db);
-        let days=sqlx::query_scalar::<_,Value>(include_str!("observability_days.sql")).fetch_one(&state.db);
-        let features=sqlx::query_scalar::<_,Value>(include_str!("observability_features.sql")).fetch_one(&state.db);
+        let summary=sqlx::query_scalar::<_,Value>(include_str!("observability_summary.sql")).fetch_one(&state.db_read);
+        let days=sqlx::query_scalar::<_,Value>(include_str!("observability_days.sql")).fetch_one(&state.db_read);
+        let features=sqlx::query_scalar::<_,Value>(include_str!("observability_features.sql")).fetch_one(&state.db_read);
         let (summary,days,features)=tokio::try_join!(summary,days,features)?;
         Ok::<_,sqlx::Error>(json!({"summary":summary,"days":days,"features":features}))
     };

@@ -32,7 +32,7 @@ export function validateVisibilityChange(mode, entitlement, now = Date.now()) {
 const ADVANCED_KEYS = ['faculties', 'years', 'availabilityPeriods', 'availabilityWeekdays', 'paces'];
 export function validateDiscoveryFilters(input = {}, entitlement, now = Date.now()) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpsError('invalid-argument', 'ตัวกรองไม่ถูกต้อง');
-  const allowed = ['genders', 'minAge', 'maxAge', 'distanceKm', 'activities', 'requirePhoto', 'requireAvailability', 'activityDetails', ...ADVANCED_KEYS];
+  const allowed = ['genders', 'universities', 'minAge', 'maxAge', 'distanceKm', 'activities', 'requirePhoto', 'requireAvailability', 'activityDetails', ...ADVANCED_KEYS];
   if (Object.keys(input).some((key) => !allowed.includes(key))) throw new HttpsError('invalid-argument', 'ตัวกรองไม่ถูกต้อง');
   const result = { minAge: 18, maxAge: 100, distanceKm: 0 };
   for (const key of ['minAge', 'maxAge', 'distanceKm']) {
@@ -44,7 +44,7 @@ export function validateDiscoveryFilters(input = {}, entitlement, now = Date.now
     || result.maxAge > 100 || result.minAge > result.maxAge || result.distanceKm < 0 || result.distanceKm > 100) {
     throw new HttpsError('invalid-argument', 'ช่วงตัวกรองไม่ถูกต้อง');
   }
-  for (const key of ['genders', 'activities', ...ADVANCED_KEYS]) {
+  for (const key of ['genders', 'universities', 'activities', ...ADVANCED_KEYS]) {
     const values = input[key] || [];
     if (!Array.isArray(values) || values.length > 30 || values.some((value) => typeof value !== 'string' || !value.length || value.length > 100)) {
       throw new HttpsError('invalid-argument', 'รายการตัวกรองไม่ถูกต้อง');

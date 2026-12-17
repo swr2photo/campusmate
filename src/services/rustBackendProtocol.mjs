@@ -101,7 +101,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
     }
     return accept(value, expected);
   }
-  async function refresh() {
+  async function refresh({ bumpEpoch = true } = {}) {
     if (refreshing) return refreshing;
     const expected = epoch, previous = session;
     if (!previous?.refreshToken) throw Object.assign(new Error('กรุณาเข้าสู่ระบบ'), { code: 'unauthenticated' });
@@ -112,7 +112,8 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
         await accept(value, expected);
       } catch (error) {
         if (epoch === expected && (error.status === 401 || error.code === 'unauthenticated' || String(error?.message || '').includes('กรุณาเข้าสู่ระบบ'))) {
-          epoch++; session = null;
+          if (bumpEpoch) epoch++;
+          session = null;
           await persist(() => storage.clear()); notify();
         }
         throw error;
@@ -121,11 +122,13 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
     refreshing = pending;
     try { return await pending; } finally { if (refreshing === pending) refreshing = null; }
   }
+  let restoreAuthError = null;
   async function restore() {
     if (session?.accessToken) return session.user;
     if (restoring) return restoring;
     const expected = epoch;
     const pending = (async () => {
+      restoreAuthError = null;
       let saved;
       try { saved = await storage.read(); }
       catch (error) {
@@ -142,11 +145,13 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
       }
       session = { ...saved, expiresAt: 0 };
       try {
-        await refresh();
+        await refresh({ bumpEpoch: false });
         return session?.user ?? null;
       } catch (err) {
+        if (epoch !== expected) throw changed();
         if (err.status === 401 || err.code === 'unauthenticated' || String(err?.message || '').includes('กรุณาเข้าสู่ระบบ')) {
           session = null;
+          restoreAuthError = err;
           return null;
         }
         throw err;
@@ -159,8 +164,13 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
   // Until that first read, callers wait for the stored session instead of
   // being told to sign in. Any sign-in/out bumps the epoch and ends the wait,
   // so a late read can never revive a session that was replaced or cleared.
-  async function settled() {
+  async function settled({ rethrowAuthError = false } = {}) {
     if (!session?.user && launching && epoch === 0) await restore();
+    if (rethrowAuthError && restoreAuthError) {
+      const error = restoreAuthError;
+      restoreAuthError = null;
+      throw error;
+    }
   }
   return {
     origin,
@@ -224,7 +234,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
     },
     async request(path, options = {}) {
       const expected = epoch;
-      if (!session?.user) await settled();
+      if (!session?.user) await settled({ rethrowAuthError: true });
       if (epoch !== expected) throw changed();
       if (!session?.user) throw Object.assign(new Error('กรุณาเข้าสู่ระบบ'), { code: 'unauthenticated' });
       if (session.expiresAt <= now() + 30000) await refresh();
@@ -246,7 +256,7 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
     // (Server-Sent Events, native file uploads). Never persist the result.
     async accessToken() {
       const expected = epoch;
-      if (!session?.user) await settled();
+      if (!session?.user) await settled({ rethrowAuthError: true });
       if (epoch !== expected) throw changed();
       if (!session?.user) throw Object.assign(new Error('กรุณาเข้าสู่ระบบ'), { code: 'unauthenticated' });
       if (session.expiresAt <= now() + 30000) await refresh();
@@ -254,11 +264,18 @@ export function createRustBackendClient({ baseURL, fetch, storage, performSecond
       return { token: session.accessToken, uid: session.user.uid };
     },
     async refreshUser() {
+      const expected = epoch;
+      const currentRefreshToken = session?.refreshToken;
       const value = await this.request('/v1/auth/me', { method: 'GET' });
-      if (value?.user?.uid && session?.user?.uid === value.user.uid) {
+      if (
+        epoch === expected
+        && value?.user?.uid
+        && session?.user?.uid === value.user.uid
+        && session?.refreshToken === currentRefreshToken
+      ) {
         session = { ...session, user: value.user };
         await persist(() => storage.write({ refreshToken: session.refreshToken, user: value.user }));
-        notify();
+        if (epoch === expected) notify();
       }
       return session?.user ?? null;
     },

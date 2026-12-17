@@ -1094,13 +1094,19 @@ pub async fn encryption_profiles(
 const PARTY_COLUMNS: &str = "p.id,p.host_id,p.host,p.location,p.schedule,p.max_people,p.status,p.legacy,p.chat_activation_required,
     (extract(epoch FROM p.starts_at)*1000)::bigint AS starts_ms,(extract(epoch FROM p.created_at)*1000)::bigint AS created_ms,
     (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,(extract(epoch FROM p.cancelled_at)*1000)::bigint AS cancelled_ms,
-    EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=p.host_id AND (e.record->>'activeUntil') ~ '^[0-9]+$' AND (e.record->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) AS is_vip";
+    EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=p.host_id AND COALESCE(e.record->>'testTier','')<>'free' AND (
+        ((e.record->>'activeUntil') ~ '^[0-9]+$' AND (e.record->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint)
+        OR ((e.record->'adminGrant'->>'activeUntil') ~ '^[0-9]+$' AND (e.record->'adminGrant'->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint)
+        OR ((e.record->'promoGrant'->>'activeUntil') ~ '^[0-9]+$' AND (e.record->'promoGrant'->>'activeUntil')::bigint > (extract(epoch FROM now())*1000)::bigint)
+    )) AS is_vip";
 
 async fn parties_json(
     connection: &mut PgConnection,
     rows: Vec<sqlx::postgres::PgRow>,
 ) -> Result<Vec<Value>, ApiError> {
     let ids: Vec<String> = rows.iter().map(|r| r.get("id")).collect();
+    let plus_config = crate::policy::load_plus_features_config_conn(connection).await;
+    let vip_enabled = crate::policy::is_plus_feature_enabled_in_config(Some(&plus_config), "partyVip");
     let members = sqlx::query("SELECT party_id,user_id,name,avatar_uri FROM party_members WHERE party_id=ANY($1) ORDER BY position,joined_at")
         .bind(&ids).fetch_all(&mut *connection).await?;
     Ok(rows.iter().map(|row| {
@@ -1110,7 +1116,7 @@ async fn parties_json(
         if schedule["startsAt"].is_null() {
             schedule["startsAt"] = json!(row.get::<i64,_>("starts_ms"));
         }
-        let is_vip = row.get::<bool, _>("is_vip");
+        let is_vip = vip_enabled && row.get::<bool, _>("is_vip");
         json!({
             "id": id, "hostId": row.get::<String,_>("host_id"), "host": row.get::<Value,_>("host"),
             "location": row.get::<Value,_>("location"), "schedule": schedule,
@@ -1422,7 +1428,9 @@ pub async fn update_profile(
     {
         return Err(ApiError::invalid("ชื่อกลุ่มต้องมี 1-80 ตัวอักษร"));
     }
-    let avatar = data["avatarUri"].as_str().unwrap_or_default().trim();
+    let avatar_raw = data["avatarUri"].as_str().unwrap_or_default().trim();
+    let avatar_clean = crate::media_sign::strip_signed_cdn_url(avatar_raw);
+    let avatar = avatar_clean.as_str();
     if avatar.len() > 2000
         || (!avatar.is_empty() && !crate::media::owned_profile_url(state, avatar, &user.uid))
     {

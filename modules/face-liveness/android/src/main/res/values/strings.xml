@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Thai text for the AWS Amplify Face Liveness screen (com.amplifyframework.ui:liveness).
+     This module depends on the library, so these values replace its English ones.
+     Keep the names in step with the pinned library version in build.gradle. -->
+<resources>
+    <string name="amplify_ui_liveness_challenge_a11y_cancel_content_description">ยกเลิกการตรวจ</string>
+    <string name="amplify_ui_liveness_challenge_connecting">กำลังเชื่อมต่อ</string>
+    <string name="amplify_ui_liveness_challenge_instruction_hold_face_during_freshness">อยู่นิ่ง ๆ</string>
+    <string name="amplify_ui_liveness_challenge_instruction_move_face">ให้ใบหน้าอยู่ตรงหน้ากล้อง</string>
+    <string name="amplify_ui_liveness_challenge_instruction_move_face_closer">ขยับเข้ามาใกล้อีกนิด</string>
+    <string name="amplify_ui_liveness_challenge_instruction_move_face_further">ถอยออกไปอีกนิด</string>
+    <string name="amplify_ui_liveness_challenge_instruction_multiple_faces_detected">ให้มีใบหน้าเดียวในกล้อง</string>
+    <string name="amplify_ui_liveness_challenge_recording_indicator_label">บันทึก</string>
+    <string name="amplify_ui_liveness_challenge_verifying">กำลังตรวจสอบ</string>
+    <string name="amplify_ui_liveness_get_ready_a11y_photosensitivity_icon_content_description">ข้อมูลเรื่องแสงกะพริบ</string>
+    <string name="amplify_ui_liveness_get_ready_begin_check">เริ่มตรวจ</string>
+    <string name="amplify_ui_liveness_get_ready_center_face_label">จัดใบหน้าให้อยู่กลางกรอบ</string>
+    <string name="amplify_ui_liveness_get_ready_photosensitivity_description">การตรวจนี้มีแสงสีกะพริบ โปรดระวังหากคุณไวต่อแสง</string>
+    <string name="amplify_ui_liveness_get_ready_photosensitivity_dialog_description">บางคนอาจเกิดอาการชักเมื่อเห็นแสงสีกะพริบ โปรดระวังหากคุณหรือคนในครอบครัวเป็นโรคลมชัก</string>
+    <string name="amplify_ui_liveness_get_ready_photosensitivity_dialog_dismiss">เข้าใจแล้ว</string>
+    <string name="amplify_ui_liveness_get_ready_photosensitivity_dialog_title">คำเตือนเรื่องแสงกะพริบ</string>
+    <string name="amplify_ui_liveness_get_ready_photosensitivity_title">คำเตือนเรื่องแสงกะพริบ</string>
+</resources>

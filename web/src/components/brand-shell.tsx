@@ -19,12 +19,20 @@ export function HostedShell({
   eyebrow,
   title,
   description,
+  subtitle = 'บัญชีและความปลอดภัย',
+  badgeText = 'การเชื่อมต่อปลอดภัย',
+  badgeIcon,
+  badgeTone = 'default',
   footer,
   children,
 }: {
   eyebrow: string;
   title: string;
   description: ReactNode;
+  subtitle?: string;
+  badgeText?: string;
+  badgeIcon?: ReactNode;
+  badgeTone?: 'default' | 'destructive' | 'muted';
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -40,11 +48,20 @@ export function HostedShell({
             <BrandMark size={34} />
             <span className="min-w-0">
               <span className="block text-sm font-bold tracking-tight">CampusMate</span>
-              <span className="block text-xs text-muted-foreground">บัญชีและความปลอดภัย</span>
+              <span className="block text-xs text-muted-foreground">{subtitle}</span>
             </span>
           </a>
-          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-secondary-foreground">
-            <Lock className="size-3.5" aria-hidden /> การเชื่อมต่อปลอดภัย
+          <span
+            className={cn(
+              'ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold',
+              badgeTone === 'destructive'
+                ? 'bg-destructive/12 text-destructive'
+                : badgeTone === 'muted'
+                  ? 'bg-muted text-muted-foreground'
+                  : 'bg-secondary text-secondary-foreground'
+            )}
+          >
+            {badgeIcon !== undefined ? badgeIcon : <Lock className="size-3.5" aria-hidden />} {badgeText}
           </span>
         </div>
       </header>

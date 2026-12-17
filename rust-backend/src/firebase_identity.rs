@@ -169,7 +169,8 @@ impl FirebaseIdentity {
         let (header, claims, signature, signed) = parts(token)?;
         check_claims(&claims, &self.project, Utc::now().timestamp())?;
         let mut keys = self.keys.lock().await;
-        if keys.expires <= Instant::now() || !keys.entries.contains_key(&header.kid) {
+        let expired = keys.expires <= Instant::now();
+        if expired || !keys.entries.contains_key(&header.kid) {
             // A lock-phase recheck never fetches external data while holding a
             // database transaction. Unknown keys cannot trigger a fetch storm.
             if !refresh
@@ -177,7 +178,7 @@ impl FirebaseIdentity {
                     .refreshed
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
             {
-                return Err(denied());
+                return Err(if expired { unavailable() } else { denied() });
             }
             keys.refreshed = Some(Instant::now());
             let response = self

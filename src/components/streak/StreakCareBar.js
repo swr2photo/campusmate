@@ -81,9 +81,9 @@ export default function StreakCareBar({ streak, partnerName, isPlus, isDark, col
         onPress={onOpenPet}
         style={({ pressed }) => [styles.left, pressed && styles.pressed]}
       >
-        <View style={[styles.petWell, { borderColor: palette.borderColor }]}>
+        <View style={styles.petWell}>
           <View style={styles.petOffset}>
-            <FireSpirit bounceKey={celebration?.key || 0} mood={celebration ? 'joy' : pet.mood} size={21} stage={pet.stage.key} tier={state.tier} />
+            <FireSpirit bounceKey={celebration?.key || 0} mood={celebration ? 'joy' : pet.mood} size={23} stage={pet.stage.key} tier={state.tier} />
           </View>
           <ParticleBurst burstKey={celebration?.key || 0} color="#FF6B8B" distance={34} icon="heart.fill" />
         </View>
@@ -114,7 +114,7 @@ export default function StreakCareBar({ streak, partnerName, isPlus, isDark, col
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 12, paddingVertical: 7, borderTopWidth: 1 },
   left: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  petWell: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: 'center', justifyContent: 'center', overflow: 'visible', backgroundColor: 'rgba(20, 12, 30, 0.85)' },
+  petWell: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', overflow: 'visible' },
   petOffset: { marginTop: -2 },
   copy: { flex: 1, minWidth: 0 },
   title: { fontSize: 13, fontWeight: '800' },

@@ -2,10 +2,16 @@ import { SkeletonLines } from '@/components/ui/skeleton';
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   BadgeCheck,
   Check,
+  LogOut,
+  RefreshCw,
+  Trash2,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   Film,
   Gamepad2,
@@ -15,22 +21,27 @@ import {
   Heart,
   Pencil,
   Plus,
+  QrCode,
   Quote,
   Search,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
   Trophy,
   Tv,
   User,
   Users,
   Utensils,
   X,
+  Zap,
 } from 'lucide-react';
-import { errorMessage, rpc, subscribePlusChanges } from './api';
-import { AccountSettingsSection } from './AccountSettingsSection';
-import { BlockedUsersSection } from './BlockedUsersSection';
+import { errorMessage, requestPlus, rpc, subscribePlusChanges } from './api';
+import { DeleteAccountModal } from './DeleteAccountModal';
 import { FaceVerificationDialog } from './FaceVerificationDialog';
-import { ProfileSecuritySection } from './ProfileSecuritySection';
+import { formatRemainingPlusWindow, openPromotionsModal } from './promoApi';
+import { ProfileSettingsSection, type ThemeMode } from './ProfileSettingsSection';
+import { checkForNewVersion, subscribeNewVersion } from './versionCheck';
 import { addGalleryPhoto, saveGallery } from './gallery';
 import { TrackPlayButton } from './TrackPlayButton';
 import { PhotoGridEditor, PHOTO_SLOTS } from './PhotoGridEditor';
@@ -91,6 +102,7 @@ export type MyProfile = {
   longitude?: number;
   // Read by the first-run setup wizard (ProfileSetupWizard).
   isNewUser?: boolean;
+  isDiscoverable?: boolean;
   isAdmin?: boolean;
   role?: string;
   email?: string;
@@ -100,6 +112,8 @@ export type MyProfile = {
   interests?: string[];
   activityDetails?: Record<string, unknown>;
   notificationsEnabled?: boolean;
+  boostUntil?: number;
+  lastBoostAt?: number;
 };
 
 type ProfileResult = { profile: MyProfile | null; revision?: number };
@@ -141,22 +155,35 @@ export function ProfileTab({
   userId,
   email,
   emailVerified,
+  view = 'profile',
+  onOpenSettings,
+  onBackToProfile,
   onSignOut,
   onProfileSync,
   onOpenLikes,
   onOpenChat,
+  onThemeChange,
 }: {
   userId: string;
   email: string;
   emailVerified: boolean;
+  view?: 'profile' | 'settings';
+  onOpenSettings?: () => void;
+  onBackToProfile?: () => void;
   onSignOut: () => void;
   onProfileSync?: (profile: MyProfile) => void;
   onOpenLikes?: () => void;
   onOpenChat?: () => void;
+  onThemeChange?: (mode: ThemeMode) => void;
 }) {
   // Like the app: a profile hub first, editing on its own screen.
   const [mode, setMode] = useState<'hub' | 'edit'>('hub');
   const [editFocus, setEditFocus] = useState<EditFocus | null>(null);
+
+  useEffect(() => {
+    setMode('hub');
+    setEditFocus(null);
+  }, [view]);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [candidate, setCandidate] = useState<string | null>(null);
@@ -212,24 +239,135 @@ export function ProfileTab({
   }
   const [galleryMessage, setGalleryMessage] = useState('');
   const [plusActive, setPlusActive] = useState(false);
+  const [membershipFeatures, setMembershipFeatures] = useState<Record<string, boolean>>({});
+  const [promoGrant, setPromoGrant] = useState<{ activeUntil: number; campaignTitle?: string } | null>(null);
+  const [boostState, setBoostState] = useState<{ boostUntil: number; lastBoostAt: number } | null>(null);
+  const [boosting, setBoosting] = useState(false);
+  const [boostNotice, setBoostNotice] = useState('');
   const [likesCount, setLikesCount] = useState(0);
   const [matchCount, setMatchCount] = useState(0);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [hasUpdateAvailable, setHasUpdateAvailable] = useState(false);
+  const [versionNotice, setVersionNotice] = useState<string | null>(null);
+
+  useEffect(() => subscribeNewVersion(setHasUpdateAvailable), []);
+
+  async function handleCheckVersion() {
+    if (!import.meta.env.PROD) {
+      setVersionNotice('กำลังทำงานในโหมดพัฒนา (Dev Build)');
+      return;
+    }
+    setCheckingUpdate(true);
+    setVersionNotice(null);
+    let detected = false;
+    const unsubscribe = subscribeNewVersion((next) => {
+      if (next) detected = true;
+    });
+    try {
+      await checkForNewVersion();
+      if (detected || hasUpdateAvailable) {
+        setHasUpdateAvailable(true);
+        setVersionNotice('พบเวอร์ชันใหม่พร้อมอัปเดตแล้ว');
+      } else {
+        setVersionNotice('คุณกำลังใช้เวอร์ชันล่าสุดแล้ว');
+      }
+    } finally {
+      unsubscribe();
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function changeDiscoverable(next: boolean) {
+    await rpc('saveMyProfile', { patch: {}, isDiscoverable: next });
+    setProfile((curr) => (curr ? { ...curr, isDiscoverable: next } : curr));
+  }
+
+  function applyMembership(
+    membership:
+      | {
+          plus?: boolean;
+          features?: Record<string, boolean>;
+          record?: {
+            promoGrant?: {
+              activeUntil?: number;
+              campaignTitle?: string;
+            } | null;
+          } | null;
+        }
+      | null
+      | undefined,
+  ) {
+    setPlusActive(membership?.plus === true);
+    if (membership?.features && typeof membership.features === 'object') {
+      setMembershipFeatures(membership.features);
+    }
+    const pg = membership?.record?.promoGrant;
+    if (pg && typeof pg.activeUntil === 'number' && pg.activeUntil > Date.now()) {
+      setPromoGrant({ activeUntil: pg.activeUntil, campaignTitle: pg.campaignTitle });
+    } else {
+      setPromoGrant(null);
+    }
+  }
+
+  const canUseBoost =
+    typeof membershipFeatures.profileBoost === 'boolean'
+      ? membershipFeatures.profileBoost
+      : plusActive;
+  const showVipBadge =
+    plusActive &&
+    (typeof membershipFeatures.vipBadge === 'boolean' ? membershipFeatures.vipBadge : true);
+  const boostUntil = Math.max(boostState?.boostUntil || 0, Number(profile?.boostUntil || 0));
+  const lastBoostAt = Math.max(boostState?.lastBoostAt || 0, Number(profile?.lastBoostAt || 0));
+  const nowMs = Date.now();
+  const isBoostActive = boostUntil > nowMs;
+  const BOOST_WEEK_MS = 7 * 86_400_000;
+  const boostNextAt = lastBoostAt > 0 ? lastBoostAt + BOOST_WEEK_MS : 0;
+  const isBoostCooldown = !isBoostActive && boostNextAt > nowMs;
+  const boostHoursLeft = isBoostActive ? Math.max(1, Math.ceil((boostUntil - nowMs) / 3_600_000)) : 0;
+  const boostCooldownDays = isBoostCooldown ? Math.max(1, Math.ceil((boostNextAt - nowMs) / 86_400_000)) : 0;
+
+  async function handleBoostProfile() {
+    if (boosting) return;
+    if (isBoostActive) {
+      setBoostNotice(`โปรไฟล์กำลัง Boost อยู่ (ใช้งานได้อีก ${boostHoursLeft} ชม.)`);
+      return;
+    }
+    if (isBoostCooldown) {
+      setBoostNotice(`ใช้สิทธิ์ Boost สัปดาห์นี้ไปแล้ว (1 วัน/สัปดาห์) ใช้ได้อีกใน ${boostCooldownDays} วัน`);
+      return;
+    }
+    setBoosting(true);
+    setBoostNotice('');
+    try {
+      const res = await rpc<{ boostUntil?: number; lastBoostAt?: number }>('activateProfileBoost', {});
+      setBoostState({
+        boostUntil: Number(res?.boostUntil || Date.now() + 24 * 3_600_000),
+        lastBoostAt: Number(res?.lastBoostAt || Date.now()),
+      });
+      setBoostNotice('บูสต์โปรไฟล์สำเร็จ! แสดงอันดับแรกในฟีด 24 ชม. (1 วัน/สัปดาห์)');
+    } catch (failure) {
+      setBoostNotice(errorMessage(failure) || 'ไม่สามารถบูสต์โปรไฟล์ได้ กรุณาลองใหม่');
+    } finally {
+      setBoosting(false);
+    }
+  }
 
   useEffect(() => subscribePlusChanges(() => {
-    void rpc<{ plus?: boolean }>('getMembershipState', {})
-      .then((membership) => setPlusActive(membership?.plus === true))
+    void rpc<{ plus?: boolean; features?: Record<string, boolean>; plusConfig?: Record<string, boolean> }>('getMembershipState', {})
+      .then((membership) => applyMembership(membership))
       .catch(() => undefined);
   }), []);
 
   useEffect(() => {
     let active = true;
     void Promise.all([
-      rpc<{ plus?: boolean }>('getMembershipState', {}).catch(() => null),
+      rpc<{ plus?: boolean; features?: Record<string, boolean>; plusConfig?: Record<string, boolean> }>('getMembershipState', {}).catch(() => null),
       rpc<{ pendingCount?: number }>('getIncomingLikeSummary', {}).catch(() => null),
       rpc<{ conversations?: MatchConversation[] }>('listConversations', {}).catch(() => null),
     ]).then(([membership, likes, chats]) => {
       if (!active) return;
-      setPlusActive(membership?.plus === true);
+      applyMembership(membership);
       setLikesCount(typeof likes?.pendingCount === 'number' ? likes.pendingCount : 0);
       setMatchCount(countMatches(chats?.conversations, userId));
     });
@@ -737,6 +875,143 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
     );
   }
 
+  if (view === 'settings') {
+    return (
+      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-28 pt-5 md:px-6 md:pb-12 md:pt-7">
+        {/* Compact Account Summary Header + Quick Back to Profile */}
+        <section className={`${card} flex items-center justify-between gap-3.5 p-4`}>
+          <div className="flex min-w-0 items-center gap-3.5">
+            <span className={`size-13 shrink-0 overflow-hidden rounded-2xl bg-muted ring-2 ${showVipBadge ? 'ring-amber' : 'ring-border/60'}`}>
+              {avatar && !avatarFailed ? (
+                <img src={avatar} alt="รูปโปรไฟล์" onError={() => setAvatarFailed(true)} className="size-full object-cover" />
+              ) : (
+                <span className="grid size-full place-items-center text-lg font-black text-muted-foreground">{displayName.slice(0, 1)}</span>
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="truncate text-base font-extrabold text-foreground">{displayName}</h1>
+                {profile?.isFaceVerified && (
+                  <BadgeCheck size={17} aria-label="ยืนยันใบหน้าแล้ว" className="shrink-0 fill-[#3B82F6] text-white dark:text-background" />
+                )}
+                {showVipBadge && (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-amber/15 px-1.5 py-0.5 text-[9px] font-black text-amber">
+                    <Crown size={10} className="fill-current" />
+                    PLUS
+                  </span>
+                )}
+              </div>
+              <p className="truncate text-xs text-muted-foreground">{email}</p>
+            </div>
+          </div>
+
+          {onBackToProfile && (
+            <button
+              type="button"
+              onClick={onBackToProfile}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-2 text-xs font-bold text-foreground transition hover:bg-muted active:scale-95"
+            >
+              <User size={14} />
+              ดูโปรไฟล์
+            </button>
+          )}
+        </section>
+
+        <section className="space-y-4">
+          <ProfileSettingsSection
+            email={email}
+            emailVerified={emailVerified}
+            studentId={profile?.studentId}
+            isDiscoverable={profile?.isDiscoverable !== false}
+            profileIsAdmin={profile?.isAdmin}
+            membershipFeatures={membershipFeatures}
+            searchSummary={`อายุ ${matchingDraft.ageMin}–${matchingDraft.ageMax} ปี${matchingDraft.sameFacultyOnly ? ' · คณะเดียวกัน' : ''}${
+              profile?.locationEnabled === false ? ' · ไม่แชร์ตำแหน่ง' : ' · แชร์ระยะห่าง'
+            }`}
+            onlineStatus={onlineStatus !== false}
+            onlineStatusError={onlineStatusError}
+            onChangeOnlineStatus={changeOnlineStatus}
+            onOpenSearchEditor={() => openEditor('search')}
+            onJumpToSecurity={() => undefined}
+            onThemeChange={onThemeChange}
+            onDiscoverableChange={changeDiscoverable}
+          />
+
+          {/* Sign Out & Version & Danger Zone */}
+          <div className="space-y-3 pt-1">
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="flex w-full items-center justify-center gap-2 rounded-[22px] bg-card py-3.5 text-sm font-bold text-foreground ring-1 ring-border/60 transition hover:bg-muted/50"
+            >
+              <LogOut size={16} />
+              ออกจากระบบ
+            </button>
+
+            {/* Current Version Card */}
+            <div className="rounded-[22px] bg-card px-4 py-3.5 ring-1 ring-border/50">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-extrabold text-foreground">
+                    CampusMate เวอร์ชัน {typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.2.7'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Build {typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 'web'} · Web{' '}
+                    {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+                  </p>
+                </div>
+                {hasUpdateAvailable ? (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-extrabold text-primary-foreground shadow-xs"
+                  >
+                    <RefreshCw size={12} />
+                    รีเฟรชเพื่ออัปเดต
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleCheckVersion()}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted disabled:opacity-50"
+                  >
+                    <RefreshCw size={12} className={checkingUpdate ? 'animate-spin' : ''} />
+                    {checkingUpdate ? 'กำลังตรวจสอบ...' : 'ตรวจสอบอัปเดต'}
+                  </button>
+                )}
+              </div>
+              {versionNotice && (
+                <p className="mt-2 text-[11.5px] font-semibold text-primary">{versionNotice}</p>
+              )}
+            </div>
+
+            {/* Delete Account Danger Button */}
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => setDeleteModalOpen(true)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-[22px] border border-destructive/30 bg-destructive/8 py-3.5 text-sm font-extrabold text-destructive transition hover:bg-destructive/15"
+              >
+                <Trash2 size={16} />
+                ลบบัญชีผู้ใช้ถาวร
+              </button>
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
+                การลบบัญชีต้องยืนยันรหัสผ่านและรหัส OTP ทางอีเมลสถาบัน
+              </p>
+            </div>
+          </div>
+
+          <DeleteAccountModal
+            open={deleteModalOpen}
+            email={email}
+            onClose={() => setDeleteModalOpen(false)}
+          />
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto w-full max-w-3xl space-y-7 px-4 pb-28 pt-5 md:px-6 md:pb-12 md:pt-7">
       {/* Profile header: stacked photos, name, badges, quick actions (as in the app) */}
@@ -746,7 +1021,7 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
             {photos[1] && (
               <img src={photos[1]} alt="" className="absolute left-0 top-2 h-[88px] w-[72px] -rotate-[8deg] rounded-[20px] object-cover opacity-80 shadow-md ring-2 ring-card" />
             )}
-            <span className={`absolute bottom-0 right-0 block h-[96px] w-[78px] overflow-hidden rounded-[22px] bg-muted shadow-lg ring-[3px] ${plusActive ? 'ring-amber' : 'ring-card'}`}>
+            <span className={`absolute bottom-0 right-0 block h-[96px] w-[78px] overflow-hidden rounded-[22px] bg-muted shadow-lg ring-[3px] ${showVipBadge ? 'ring-amber' : 'ring-card'}`}>
               {avatar && !avatarFailed ? (
                 <img src={avatar} alt="รูปโปรไฟล์" onError={() => setAvatarFailed(true)} className="size-full object-cover" />
               ) : (
@@ -759,7 +1034,7 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
             <div className="flex flex-wrap items-center gap-1.5">
               <h1 className="truncate text-2xl font-extrabold tracking-tight text-foreground">{displayName}</h1>
               {profile?.isFaceVerified && <BadgeCheck size={21} aria-label="ยืนยันใบหน้าแล้ว" className="shrink-0 fill-[#3B82F6] text-white dark:text-background" />}
-              {plusActive && (
+              {showVipBadge && (
                 <span className="inline-flex items-center gap-0.5 rounded-full bg-amber/15 px-2 py-0.5 text-[10px] font-black text-amber">
                   <Crown size={11} className="fill-current" />
                   PLUS
@@ -776,7 +1051,33 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canUseBoost && (
+            <button
+              type="button"
+              disabled={boosting}
+              onClick={() => void handleBoostProfile()}
+              aria-label="บูสต์โปรไฟล์ขึ้นอันดับหนึ่ง (1 วัน / สัปดาห์)"
+              className={`inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-4 text-sm font-bold transition active:scale-[0.98] disabled:opacity-60 ${
+                isBoostActive
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : isBoostCooldown
+                  ? 'bg-card text-muted-foreground ring-1 ring-border hover:bg-muted'
+                  : 'bg-[#F59E0B] text-white shadow-sm hover:bg-[#D97706]'
+              }`}
+            >
+              <Zap size={15} className={isBoostCooldown ? '' : 'fill-current'} />
+              <span>
+                {boosting
+                  ? 'กำลังบูสต์...'
+                  : isBoostActive
+                  ? `Boosted ${boostHoursLeft}ชม.`
+                  : isBoostCooldown
+                  ? `อีก ${boostCooldownDays}วัน`
+                  : 'Boost · 1วัน'}
+              </span>
+            </button>
+          )}
           <button type="button" onClick={() => openEditor('info')} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-foreground px-4 text-sm font-semibold text-background transition hover:opacity-90 active:scale-[0.98]">
             <Pencil size={15} />
             แก้ไขโปรไฟล์
@@ -788,7 +1089,18 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
           <button type="button" onClick={() => openEditor('search')} aria-label="การค้นหาและความเป็นส่วนตัว" title="การค้นหาและความเป็นส่วนตัว" className="grid size-11 shrink-0 place-items-center rounded-full bg-card text-foreground ring-1 ring-border transition hover:bg-muted">
             <SlidersHorizontal size={17} />
           </button>
+          {onOpenSettings && (
+            <button type="button" onClick={onOpenSettings} aria-label="การตั้งค่า" title="การตั้งค่า" className="grid size-11 shrink-0 place-items-center rounded-full bg-card text-foreground ring-1 ring-border transition hover:bg-muted">
+              <Settings size={17} />
+            </button>
+          )}
         </div>
+
+        {boostNotice && (
+          <p className="rounded-2xl border border-amber/30 bg-amber/10 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            {boostNotice}
+          </p>
+        )}
 
         {completion < 100 && nextStep && (
           <button type="button" onClick={() => (nextStep.focus ? openEditor(nextStep.focus) : setVerifyOpen(true))} className={`${card} flex w-full items-center gap-4 p-4 text-left transition hover:bg-muted/40`}>
@@ -939,21 +1251,43 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
 
       {/* CampusMate Plus + stats, like the bottom of the app's profile hub */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-4 rounded-[22px] bg-gradient-to-br from-[#F59E0B] to-[#D97706] p-5 text-white shadow-md dark:from-[#B45309] dark:to-[#78350F]">
+        <button
+          type="button"
+          onClick={() => requestPlus('membership')}
+          className="flex w-full items-center justify-between gap-4 rounded-[22px] bg-gradient-to-br from-[#F59E0B] to-[#D97706] p-5 text-left text-white shadow-md transition hover:brightness-105 active:scale-[0.99] dark:from-[#B45309] dark:to-[#78350F]"
+        >
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Crown size={17} className="text-[#FFEAA7]" />
               <span className="text-sm font-black tracking-wide">CAMPUSMATE</span>
               <span className="rounded-full bg-white/25 px-2 py-0.5 text-[10px] font-black">PLUS</span>
             </div>
-            <p className="mt-1.5 text-xs font-semibold text-white/90">
+            <p className="mt-1.5 text-xs font-semibold text-white/95">
               {plusActive ? 'สิทธิ์ Plus ของคุณพร้อมใช้งาน' : 'ดูว่าใครถูกใจ แล้วเริ่มรู้จักกันเร็วขึ้น'}
             </p>
           </div>
-          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/20">
-            <ChevronRight size={17} />
+          <ChevronRight size={19} className="shrink-0 text-white/90" />
+        </button>
+        <button
+          type="button"
+          onClick={() => openPromotionsModal()}
+          className="flex w-full items-center justify-between gap-3 rounded-[22px] border border-white/20 bg-gradient-to-r from-[#4F46E5] to-[#E11D48] px-4 py-3.5 text-left text-white shadow-sm transition hover:brightness-105 active:scale-[0.99] dark:from-[#312E81] dark:to-[#881337]"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <QrCode size={19} className="shrink-0 text-white" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-extrabold">โปรโมชั่นพิเศษ</p>
+              <p className="truncate text-xs text-white/90">
+                {promoGrant
+                  ? formatRemainingPlusWindow(promoGrant.activeUntil)
+                  : 'สแกนรับสิทธิ์ Plus'}
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-extrabold text-white">
+            สแกน QR
           </span>
-        </div>
+        </button>
         <div className={`${card} grid grid-cols-2 divide-x divide-border/70 overflow-hidden`}>
           <button type="button" onClick={onOpenLikes} disabled={!onOpenLikes} className="flex flex-col items-center gap-1 p-4 transition hover:bg-muted/40">
             <Heart size={21} className="fill-current text-[#8BB2E9]" />
@@ -968,42 +1302,6 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
         </div>
       </section>
 
-      <section className="space-y-3">
-        <h2 className="px-1 text-[19px] font-extrabold tracking-tight text-foreground">การตั้งค่า</h2>
-        <button type="button" onClick={() => openEditor('search')} className={`${card} flex w-full items-center gap-3 p-4 text-left transition hover:bg-muted/40`}>
-          <span className="grid size-9 place-items-center rounded-xl bg-secondary text-secondary-foreground">
-            <SlidersHorizontal size={17} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-[15px] font-semibold text-foreground">การค้นหาและความเป็นส่วนตัว</span>
-            <span className="block truncate text-[13px] text-muted-foreground">
-              อายุ {matchingDraft.ageMin}–{matchingDraft.ageMax} ปี{matchingDraft.sameFacultyOnly ? ' · คณะเดียวกัน' : ''}
-              {profile?.locationEnabled === false ? ' · ไม่แชร์ตำแหน่ง' : ' · แชร์ระยะห่าง'}
-            </span>
-          </span>
-          <ChevronRight size={17} className="text-muted-foreground" />
-        </button>
-        <div className={`${card} px-4 py-1`}>
-          <ToggleRow
-            label="แสดงสถานะออนไลน์"
-            checked={onlineStatus !== false}
-            onChange={(value) => void changeOnlineStatus(value)}
-          />
-          <p className="-mt-1 pb-2.5 text-[12px] leading-snug text-muted-foreground">
-            ปิดแล้วคุณจะไม่เห็นสถานะออนไลน์ของคนอื่นเช่นกัน
-          </p>
-          {onlineStatusError && <p className="pb-2.5 text-xs text-destructive">{onlineStatusError}</p>}
-        </div>
-        <div className="profile-settings-stack space-y-3">
-          <ProfileSecuritySection />
-          <BlockedUsersSection />
-          <AccountSettingsSection onSignOut={onSignOut} />
-        </div>
-        <button type="button" onClick={onSignOut} className="w-full rounded-[22px] bg-card py-3.5 text-sm font-bold text-destructive ring-1 ring-border/50 transition hover:bg-destructive/5">
-          ออกจากระบบ
-        </button>
-      </section>
-
       {previewOpen && (
         <ProfilePreview
           name={displayName}
@@ -1013,7 +1311,13 @@ function sanitizeInterestCards(cards: Record<string, (string | InterestItem)[]>)
           bio={profile?.bio}
           photos={previewPhotos}
           verified={Boolean(profile?.isFaceVerified) && !candidateUrl}
-          interests={Object.values(savedInterests).flat().map((it) => (typeof it === 'string' ? it : it.title)).filter(Boolean).slice(0, 6)}
+          isDiscoverable={profile?.isDiscoverable !== false}
+          interestCards={savedInterests}
+          favoriteTracks={savedTracks}
+          onEdit={() => {
+            setPreviewOpen(false);
+            openEditor('info');
+          }}
           onClose={() => setPreviewOpen(false)}
         />
       )}
@@ -1103,7 +1407,10 @@ function ProfilePreview({
   bio,
   photos,
   verified,
-  interests,
+  isDiscoverable,
+  interestCards,
+  favoriteTracks,
+  onEdit,
   onClose,
 }: {
   name: string;
@@ -1113,60 +1420,465 @@ function ProfilePreview({
   bio?: string;
   photos: string[];
   verified: boolean;
-  interests: string[];
+  isDiscoverable: boolean;
+  interestCards: Record<string, (string | InterestItem)[]>;
+  favoriteTracks: FavoriteTrack[];
+  onEdit: () => void;
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(0);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [bioExpanded, setBioExpanded] = useState(false);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  const src = photos[index];
+
+  const safeIndex = photos.length ? Math.min(index, photos.length - 1) : 0;
+  const src = photos[safeIndex];
+  const prevPhoto = () => setIndex((i) => (photos.length > 1 ? (i - 1 + photos.length) % photos.length : 0));
+  const nextPhoto = () => setIndex((i) => (photos.length > 1 ? (i + 1) % photos.length : 0));
+
+  // Build per-photo info slots matching mobile's PhotoInfoSwitcher & DiscoveryDeck
+  const infoSlots = (() => {
+    const slots: {
+      key: string;
+      kind: 'about' | 'chips' | 'music';
+      title?: string;
+      text?: string;
+      chips?: { text: string; color?: string }[];
+      track?: FavoriteTrack;
+    }[] = [];
+    if (bio?.trim()) {
+      slots.push({ key: 'about', kind: 'about', text: bio.trim() });
+    }
+    const studyChips: { text: string; color?: string }[] = [];
+    if (faculty) {
+      studyChips.push({
+        text: faculty.startsWith('คณะ') ? faculty : `คณะ${faculty}`,
+        color: facultyColor(faculty),
+      });
+    }
+    if (year) studyChips.push({ text: year });
+    studyChips.push({ text: 'มหาวิทยาลัยสงขลานครินทร์' });
+    if (studyChips.length) {
+      slots.push({ key: 'study', kind: 'chips', chips: studyChips });
+    }
+    for (const cfg of CARD_CONFIGS) {
+      const items = (interestCards[cfg.key] || [])
+        .map((it) => (typeof it === 'string' ? it : it.title))
+        .filter(Boolean)
+        .slice(0, 4);
+      if (items.length > 0) {
+        slots.push({
+          key: `card-${cfg.key}`,
+          kind: 'chips',
+          title: getInterestCard(cfg.key)?.title || cfg.title,
+          chips: items.map((text) => ({ text })),
+        });
+      }
+    }
+    const firstTrack = favoriteTracks.find((t) => Boolean(t?.name));
+    if (firstTrack) {
+      slots.push({
+        key: 'music',
+        kind: 'music',
+        text: firstTrack.artists ? `${firstTrack.name} · ${firstTrack.artists}` : firstTrack.name,
+        track: firstTrack,
+      });
+    }
+    return slots;
+  })();
+
+  const groupCount = Math.max(1, Math.min(Math.max(1, photos.length), infoSlots.length || 1));
+  const activeGroup = safeIndex % groupCount;
+  const visibleSlots = infoSlots.filter((_, idx) => idx % groupCount === activeGroup);
+
+  const filledInterestCards = CARD_CONFIGS.map((cfg) => ({
+    ...cfg,
+    items: (interestCards[cfg.key] || [])
+      .map((it) => (typeof it === 'string' ? { title: it } : it))
+      .filter((it) => Boolean(it.title)),
+  })).filter((c) => c.items.length > 0);
+
+  const readyForDiscovery = photos.length > 0 && isDiscoverable;
+
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="ตัวอย่างโปรไฟล์" className="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-black/70 p-5 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <p className="text-sm font-semibold text-white/85">เพื่อน ๆ จะเห็นการ์ดของคุณแบบนี้</p>
-      <div
-        className="relative aspect-[2/3] w-full max-w-[360px] overflow-hidden rounded-[26px] bg-muted shadow-2xl"
-        onClick={(e) => {
-          if (photos.length < 2) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          setIndex((i) => (e.clientX - rect.left < rect.width / 2 ? (i - 1 + photos.length) % photos.length : (i + 1) % photos.length));
-        }}
-      >
-        {src ? <img src={src} alt="" className="absolute inset-0 size-full object-cover" /> : <div className="absolute inset-0 grid place-items-center text-7xl font-black text-muted-foreground">{name.slice(0, 1)}</div>}
-        {photos.length > 1 && (
-          <div className="absolute inset-x-3 top-2.5 flex gap-1">
-            {photos.map((p, i) => (
-              <span key={p} className={`h-[3px] flex-1 rounded-full ${i === index ? 'bg-white' : 'bg-white/35'}`} />
-            ))}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="ตัวอย่างโปรไฟล์"
+      className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="flex max-h-[94dvh] w-full max-w-[410px] flex-col overflow-hidden rounded-[30px] border border-border/60 bg-background shadow-2xl">
+        {/* Top App-style Navigation Bar */}
+        <div className="flex items-center justify-between border-b border-border/60 bg-card/90 px-4 py-3 backdrop-blur">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-bold text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          >
+            <ChevronLeft size={16} />
+            โปรไฟล์
+          </button>
+          <span className="text-sm font-extrabold text-foreground">ตัวอย่างโปรไฟล์</span>
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-3 py-1 text-xs font-extrabold text-primary transition hover:bg-primary/20"
+          >
+            <Pencil size={12} />
+            แก้ไข
+          </button>
+        </div>
+
+        {/* App-style Preview Readiness Banner (matches ProfileScreen.js previewNotice) */}
+        <div className="mx-3 mt-2.5 flex items-center justify-between gap-2.5 rounded-2xl border border-border/70 bg-card px-3.5 py-2.5 shadow-2xs">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={`grid size-6 shrink-0 place-items-center rounded-full ${
+                readyForDiscovery
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              <Check size={13} strokeWidth={2.8} />
+            </span>
+            <p className="truncate text-xs font-bold text-foreground">
+              {readyForDiscovery
+                ? 'เพื่อนเห็นการ์ดของคุณแบบนี้ในหน้าค้นหา'
+                : !isDiscoverable
+                ? 'คุณปิดการแสดงโปรไฟล์ในหน้าค้นหาอยู่'
+                : 'เพิ่มรูปโปรไฟล์เพื่อแสดงการ์ดในหน้าค้นหา'}
+            </p>
           </div>
-        )}
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-5 pb-5 pt-24 text-white">
-          <p className="flex items-center gap-2 text-[28px] font-extrabold leading-tight">
-            <span className="truncate">{name}</span>
-            {age ? <span className="font-normal">{age}</span> : null}
-            {verified && <BadgeCheck size={22} className="shrink-0 fill-[#38BDF8] text-white" />}
-          </p>
-          {(faculty || year) && (
-            <p className="mt-1 flex flex-wrap gap-1.5">
-              {faculty && <span className="rounded-full px-2.5 py-1 text-xs font-semibold" style={{ backgroundColor: facultyColor(faculty) }}>{faculty.startsWith('คณะ') ? faculty : `คณะ${faculty}`}</span>}
-              {year && <span className="rounded-full bg-white/15 px-2.5 py-1 text-xs font-semibold backdrop-blur">{year}</span>}
-            </p>
-          )}
-          {index === 0 && bio?.trim() && <p className="mt-2 line-clamp-3 text-sm text-white/90">{bio}</p>}
-          {index > 0 && interests.length > 0 && (
-            <p className="mt-2 flex flex-wrap gap-1.5">
-              {interests.map((label) => (
-                <span key={label} className="rounded-full border border-white/15 bg-white/15 px-2.5 py-1 text-xs font-semibold backdrop-blur">{label}</span>
-              ))}
-            </p>
-          )}
+        </div>
+
+        {/* Main Card Container (matches DiscoverProfileScreen ProfileCardView + ProfileDetailsSections) */}
+        <div className="flex-1 overflow-y-auto p-3 scrollbar-subtle">
+          <div className="relative overflow-hidden rounded-[26px] bg-card shadow-xl ring-1 ring-border/60">
+            {/* Hero Photo Section */}
+            <div
+              className={`group relative w-full select-none overflow-hidden bg-muted transition-all ${
+                detailsExpanded ? 'aspect-[3/4] max-h-[340px]' : 'aspect-[2/3] min-h-[450px]'
+              }`}
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                if (photos.length < 2) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (e.clientX - rect.left < rect.width / 2) prevPhoto();
+                else nextPhoto();
+              }}
+            >
+              {src ? (
+                <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />
+              ) : (
+                <div className="absolute inset-0 grid place-items-center bg-gradient-to-br from-primary/30 via-muted to-coral/25 text-7xl font-black text-white/80">
+                  {name.slice(0, 1)}
+                </div>
+              )}
+
+              {/* Segmented Photo Progress Bars */}
+              {photos.length > 1 && (
+                <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex gap-1">
+                  {photos.map((p, i) => (
+                    <span
+                      key={`${p}-${i}`}
+                      className={`h-[3.5px] flex-1 rounded-full transition-colors ${
+                        i === safeIndex ? 'bg-white shadow-2xs' : 'bg-white/35'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {/* Desktop Hover Photo Arrows */}
+              {photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="รูปก่อนหน้า"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      prevPhoto();
+                    }}
+                    className="absolute left-2.5 top-1/2 z-20 hidden size-8 -translate-y-1/2 place-items-center rounded-full bg-black/35 text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-black/55 sm:grid"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="รูปถัดไป"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      nextPhoto();
+                    }}
+                    className="absolute right-2.5 top-1/2 z-20 hidden size-8 -translate-y-1/2 place-items-center rounded-full bg-black/35 text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-black/55 sm:grid"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                </>
+              )}
+
+              {/* Collapsed Hero Copy + PhotoInfoSwitcher + Expand Button + Preview Action Bar */}
+              {!detailsExpanded && (
+                <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end bg-gradient-to-t from-black/92 via-black/55 to-transparent px-4 pb-3.5 pt-24 text-white">
+                  <div className="flex items-end justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-[26px] font-extrabold leading-tight tracking-tight drop-shadow-xs">
+                          {name}
+                        </h2>
+                        {age ? <span className="text-[24px] font-normal text-white/95">{age}</span> : null}
+                        {verified && <BadgeCheck size={22} className="shrink-0 fill-[#38BDF8] text-white" />}
+                      </div>
+
+                      {/* Per-Photo Dynamic Info Switcher (matches mobile PhotoInfoSwitcher) */}
+                      <div key={safeIndex} className="mt-2 min-h-[38px] space-y-1.5">
+                        {visibleSlots.length === 0 ? (
+                          <p className="text-xs text-white/80">แตะเพื่อดูรายละเอียดโปรไฟล์ทั้งหมด</p>
+                        ) : (
+                          visibleSlots.map((slot) => {
+                            if (slot.kind === 'about') {
+                              return (
+                                <p key={slot.key} className="line-clamp-2 text-xs leading-relaxed text-white/90">
+                                  {slot.text}
+                                </p>
+                              );
+                            }
+                            if (slot.kind === 'music' && slot.track) {
+                              return (
+                                <div
+                                  key={slot.key}
+                                  className="inline-flex max-w-full items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-3 text-xs font-semibold text-white backdrop-blur-md"
+                                >
+                                  <TrackPlayButton track={slot.track} size={24} tone="glass" />
+                                  <Music size={12} className="shrink-0" />
+                                  <span className="truncate">{slot.text}</span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div key={slot.key}>
+                                {slot.title && (
+                                  <p className="mb-1 text-[10px] font-bold tracking-wider text-white/70 uppercase">
+                                    {slot.title}
+                                  </p>
+                                )}
+                                <div className="flex flex-wrap gap-1.5">
+                                  {slot.chips?.map((chip) => (
+                                    <span
+                                      key={chip.text}
+                                      style={chip.color ? { backgroundColor: chip.color } : undefined}
+                                      className={`max-w-full truncate rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white ${
+                                        chip.color ? 'shadow-2xs' : 'border border-white/15 bg-white/15 backdrop-blur-md'
+                                      }`}
+                                    >
+                                      {chip.text}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* White Circle ArrowUp Button to Expand Full Details (matches mobile DiscoverProfileScreen) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailsExpanded(true);
+                      }}
+                      aria-label="ดูรายละเอียดทั้งหมด"
+                      className="grid size-11 shrink-0 place-items-center rounded-full bg-white text-slate-900 shadow-lg transition hover:scale-105 active:scale-95"
+                    >
+                      <ArrowUp size={20} strokeWidth={2.6} />
+                    </button>
+                  </div>
+
+                  {/* Mobile App's Preview Action Bar (✕ | ส่งข้อความ... | ★ | ♥) */}
+                  <div className="pointer-events-none mt-3.5 flex items-center gap-2 pt-1">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-rose-50/90 text-rose-500 shadow-xs">
+                      <X size={18} strokeWidth={2.6} />
+                    </span>
+                    <span className="flex h-10 flex-1 items-center rounded-full bg-black/40 px-4 text-xs font-medium text-white/85 ring-1 ring-white/15 backdrop-blur-xs">
+                      ส่งข้อความ...
+                    </span>
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-50/90 text-blue-500 shadow-xs">
+                      <Star size={17} className="fill-current" />
+                    </span>
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-rose-50/90 text-rose-500 shadow-xs">
+                      <Heart size={18} className="fill-current" />
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Floating Collapse Arrow when Expanded */}
+              {detailsExpanded && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDetailsExpanded(false);
+                  }}
+                  aria-label="ย่อรายละเอียด"
+                  className="absolute bottom-3 right-3 z-20 grid size-10 place-items-center rounded-full bg-black/65 text-white shadow-lg backdrop-blur-xs transition hover:scale-105"
+                >
+                  <ArrowDown size={19} strokeWidth={2.5} />
+                </button>
+              )}
+            </div>
+
+            {/* Expanded Full Profile Details Sheet (matches ProfileDetailsSections.js on mobile) */}
+            {detailsExpanded && (
+              <div className="space-y-4 bg-card px-4 pb-5 pt-3 text-foreground">
+                {/* Sheet Grabber Handle */}
+                <div className="mx-auto h-1 w-10 rounded-full bg-muted-foreground/25" />
+
+                {/* 1. Identity Header + Collapse Pill */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-xl font-black text-foreground">
+                        {name}
+                        {age ? <span className="ml-1.5 font-normal text-muted-foreground">{age}</span> : null}
+                      </h3>
+                      {verified && <BadgeCheck size={18} className="shrink-0 fill-[#38BDF8] text-white" />}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsExpanded(false)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-3 py-1.5 text-xs font-extrabold text-foreground transition hover:bg-muted/80"
+                  >
+                    <ChevronUp size={14} />
+                    ย่อรายละเอียด
+                  </button>
+                </div>
+
+                {/* 2. Candidate Profile Chips */}
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs font-semibold text-foreground">
+                    <GraduationCap size={13} className="text-muted-foreground" />
+                    มหาวิทยาลัยสงขลานครินทร์
+                  </span>
+                  {faculty && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs font-semibold text-foreground">
+                      <GraduationCap size={13} style={{ color: facultyColor(faculty) }} />
+                      {faculty.startsWith('คณะ') ? faculty : `คณะ${faculty}`}
+                    </span>
+                  )}
+                  {year && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs font-semibold text-foreground">
+                      {year}
+                    </span>
+                  )}
+                  {age && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs font-semibold text-foreground">
+                      <User size={13} className="text-muted-foreground" />
+                      {age} ปี
+                    </span>
+                  )}
+                </div>
+
+                {/* 3. Bio Section (แนะนำตัว) */}
+                {bio?.trim() && (
+                  <div className="rounded-2xl border border-border/70 bg-muted/35 p-3.5">
+                    <div className="mb-1.5 flex items-center gap-1.5 text-xs font-extrabold text-foreground">
+                      <Quote size={14} className="text-primary" />
+                      แนะนำตัว
+                    </div>
+                    <p
+                      className={`whitespace-pre-line text-xs leading-relaxed text-foreground/90 ${
+                        bioExpanded ? '' : 'line-clamp-3'
+                      }`}
+                    >
+                      {bio.trim()}
+                    </p>
+                    {bio.trim().length > 110 && (
+                      <button
+                        type="button"
+                        onClick={() => setBioExpanded((v) => !v)}
+                        className="mt-1.5 text-xs font-extrabold text-primary"
+                      >
+                        {bioExpanded ? 'ย่อคำแนะนำตัว' : 'อ่านคำแนะนำตัวทั้งหมด'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* 4. Interest Cards Section (Interests ของฉัน) */}
+                {filledInterestCards.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-extrabold text-foreground">ความสนใจ (Interests)</p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {filledInterestCards.map((cfg) => {
+                        const IconComp = cfg.icon;
+                        return (
+                          <div
+                            key={cfg.key}
+                            className="rounded-2xl border border-border/70 bg-muted/30 p-3"
+                          >
+                            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-foreground">
+                              <IconComp size={14} className="text-primary" />
+                              {getInterestCard(cfg.key)?.title || cfg.title}
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {cfg.items.map((item, idx) => (
+                                <span
+                                  key={`${item.title}-${idx}`}
+                                  className="rounded-full bg-card px-2.5 py-0.5 text-[11px] font-semibold text-foreground ring-1 ring-border/60"
+                                >
+                                  {item.title}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 5. Favorite Tracks Section (เพลงโปรด) */}
+                {favoriteTracks.length > 0 && (
+                  <div className="space-y-2 rounded-2xl border border-border/70 bg-muted/30 p-3.5">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-foreground">
+                      <Music size={14} className="text-emerald-600" />
+                      เพลงโปรด ({favoriteTracks.length})
+                    </div>
+                    <ul className="divide-y divide-border/50">
+                      {favoriteTracks.map((track) => (
+                        <li key={track.id} className="flex items-center gap-2.5 py-2 first:pt-0 last:pb-0">
+                          <TrackArt track={track} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-bold text-foreground">
+                              {track.name}
+                            </span>
+                            {track.artists && (
+                              <span className="block truncate text-[11px] text-muted-foreground">
+                                {track.artists}
+                              </span>
+                            )}
+                          </span>
+                          <TrackPlayButton track={track} size={30} />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
-      <button type="button" onClick={onClose} className="rounded-full bg-white px-6 py-2.5 text-sm font-bold text-gray-900 shadow-lg">
-        ปิดตัวอย่าง
-      </button>
     </div>,
     document.body,
   );

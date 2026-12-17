@@ -39,8 +39,8 @@ test('iOS tab headers: native bar for search tabs, in-page title for the others'
   assert.match(read('src/screens/HomeScreen.ios.js'), /<HomeTitleBar \/>/);
 });
 
-test('iOS tab bar minimizes on scroll only in the Activities tab', () => {
-  const layout = read('app/(tabs)/_layout.ios.js');
-  assert.match(layout, /segments\[1\] === 'meetup' \? 'onScrollDown' : 'never'/);
-  assert.match(layout, /minimizeBehavior=\{minimizeBehavior\}/);
+test('iOS tab bar never minimizes on scroll', () => {
+  const layout = read('src/components/NativeTabsLayout.ios.js');
+  assert.match(layout, /minimizeBehavior="never"/);
+
 });

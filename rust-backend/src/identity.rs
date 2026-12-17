@@ -396,8 +396,25 @@ async fn fetch_public_photo(origin: &str, key: &str) -> Result<Vec<u8>, Provider
                 .unwrap_or_default()
         })
         .clone();
+    let raw_url = format!("{origin}/{key}");
+    let request_url = crate::media_sign::MediaSigner::from_env()
+        .and_then(|signer| {
+            signer
+                .sign_url(
+                    &raw_url,
+                    Some(&crate::media_sign::TransformSpec {
+                        preset: Some("orig".into()),
+                        ..Default::default()
+                    }),
+                    Some(300),
+                    chrono::Utc::now().timestamp(),
+                )
+                .ok()
+                .flatten()
+        })
+        .unwrap_or(raw_url);
     let response = client
-        .get(format!("{origin}/{key}"))
+        .get(request_url)
         .send()
         .await
         .map_err(|_| ProviderError::Transient)?;
@@ -421,7 +438,8 @@ async fn fetch_public_photo(origin: &str, key: &str) -> Result<Vec<u8>, Provider
 }
 
 pub fn profile_photo_key(avatar_uri: &str, media_origin: &str, uid: &str) -> Option<String> {
-    let rest = avatar_uri.strip_prefix(media_origin)?.strip_prefix('/')?;
+    let stripped = crate::media_sign::strip_signed_cdn_url(avatar_uri);
+    let rest = stripped.strip_prefix(media_origin)?.strip_prefix('/')?;
     let path = rest.split_once('?').map_or(rest, |(path, _)| path);
     if let Some(file) = path.strip_prefix(&format!("profile_gallery/{uid}/")) {
         return (file.len() == 40
@@ -927,8 +945,11 @@ pub struct CreateRequest {
 }
 
 fn client_ip(headers: &HeaderMap) -> Option<String> {
+    // Public traffic enters exclusively via Cloudflare Tunnel (cf-connecting-ip);
+    // keep fly-client-ip as fallback for staging/direct environments.
     headers
-        .get("fly-client-ip")
+        .get("cf-connecting-ip")
+        .or_else(|| headers.get("fly-client-ip"))
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty() && value.len() <= 64)
@@ -1026,7 +1047,7 @@ pub async fn create(
         .unwrap_or_default();
     let raw: Value = profile.get("raw");
     let options: Vec<String> = match input.candidate_avatar_uri.clone() {
-        Some(candidate) => vec![candidate],
+        Some(candidate) => vec![crate::media_sign::strip_signed_cdn_url(&candidate)],
         None => std::iter::once(previous_avatar.clone())
             .chain(
                 raw["gallery"]

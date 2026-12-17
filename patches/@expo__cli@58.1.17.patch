@@ -1,0 +1,16 @@
+diff --git a/build/src/utils/open.js b/build/src/utils/open.js
+index 702981602dc34bf9a165c4c21371fd93081de574..5fe2b50ab4a7f6ef393a662f4ad28a7d279088a8 100644
+--- a/build/src/utils/open.js
++++ b/build/src/utils/open.js
+@@ -249,7 +249,10 @@ async function spawnWindowsStartAsync(target, browserApp, browserArgs) {
+         '""'
+     ];
+     if (browserApp) startArgs.push(browserApp);
+-    startArgs.push(target, ...browserArgs);
++    // cmd.exe splits an unquoted URL at `&` (the Expo login link has several)
++    // and exits 1, which crashed `expo start`. Caret-escape cmd metacharacters
++    // so the whole URL reaches `start`.
++    startArgs.push(String(target).replace(/[&|<>^()]/g, '^$&'), ...browserArgs);
+     await (0, _spawnasync().default)(cmd, startArgs, {
+         stdio: 'ignore'
+     });

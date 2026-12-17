@@ -30,7 +30,7 @@ export default function ExpoGoLaunchBootstrap() {
   const reduceMotionRef = useRef(false);
   const [hint, setHint] = useState(false);
   const [exiting, setExiting] = useState(false);
-  const backgroundColor = isDark ? '#0B1020' : '#F5FAFF';
+  const backgroundColor = isDark ? '#0C0F14' : '#F7F7F8';
 
   const safeFinish = React.useCallback(() => {
     if (finishedRef.current) return;
@@ -95,11 +95,11 @@ export default function ExpoGoLaunchBootstrap() {
     >
       <View style={styles.center}>
         <Image accessibilityIgnoresInvertColors source={LOGO} style={styles.logo} />
-        <Text style={[styles.title, { color: colors.ink || (isDark ? '#F5FAFF' : '#0B1020') }]}>
+        <Text style={[styles.title, { color: colors.ink || (isDark ? '#F5F7FA' : '#111318') }]}>
           CampusMate
         </Text>
         {hint && !exiting ? (
-          <Text style={[styles.hint, { color: colors.inkSoft || (isDark ? '#A8B3C7' : '#5B6B82') }]}>
+          <Text style={[styles.hint, { color: colors.inkSoft || (isDark ? '#97A2B4' : '#586070') }]}>
             กำลังเตรียมพื้นที่ของคุณ
           </Text>
         ) : null}

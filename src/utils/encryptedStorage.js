@@ -93,16 +93,27 @@ async function writeKey(key) {
   return SecureStore.setItemAsync(ENCRYPTION_KEY_ALIAS, key, SECURE_STORE_STORAGE_OPTIONS);
 }
 
+let pendingKeyPromise = null;
+
 async function getOrCreateEncryptionKey() {
   if (cachedKey) return cachedKey;
-  const existing = await readKey();
-  if (/^[0-9a-f]{64}$/i.test(existing || '')) {
-    cachedKey = existing;
-    return cachedKey;
+  if (!pendingKeyPromise) {
+    pendingKeyPromise = (async () => {
+      if (cachedKey) return cachedKey;
+      const existing = await readKey();
+      if (/^[0-9a-f]{64}$/i.test(existing || '')) {
+        cachedKey = existing;
+        return cachedKey;
+      }
+      const nextKey = makeKey();
+      await writeKey(nextKey);
+      cachedKey = nextKey;
+      return nextKey;
+    })().finally(() => {
+      pendingKeyPromise = null;
+    });
   }
-  cachedKey = makeKey();
-  await writeKey(cachedKey);
-  return cachedKey;
+  return pendingKeyPromise;
 }
 
 async function encryptAesGcm(value, keyHex) {

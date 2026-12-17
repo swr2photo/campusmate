@@ -60,6 +60,7 @@ import { getMessageReactionSummary, recordReactionUsage } from '../utils/message
 import { createReplySnapshot } from '../utils/messageReply';
 import { getPublicProfilesByIds } from '../services/firestoreService';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint, withAlpha } from '../components/LiquidGlassSurface';
+import { GlassIconButton as AndroidGlassIconButton } from '../components/GlassStackHeader';
 import { SkeletonBox } from '../components/LikesSkeleton';
 import { SkeletonRows } from '../components/SkeletonRows';
 
@@ -699,11 +700,15 @@ export default function GroupChatRoomScreen() {
           </View>
         </View>
       ) : (
-        <View style={[styles.header, { borderBottomColor: glass ? withAlpha(colors.line, 0.4) : colors.line, backgroundColor: glass ? 'transparent' : colors.card }]}>
+        <View style={[styles.header, { borderBottomColor: glass ? withAlpha(colors.line, 0.4) : colors.line, backgroundColor: glass ? 'transparent' : (Platform.OS === 'android' ? colors.canvas : colors.card) }]}>
           {glass ? <GlassBackground tintColor={glassTint} /> : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
-            <FeatureIcon name="chevron.left" size={22} color={colors.ink} />
-          </Pressable>
+          {Platform.OS === 'android' ? (
+            <AndroidGlassIconButton accessibilityLabel="กลับ" color={colors.ink} icon="chevron.left" onPress={() => router.back()} size={22} />
+          ) : (
+            <Pressable accessibilityRole="button" accessibilityLabel="กลับ" onPress={() => router.back()} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
+              <FeatureIcon name="chevron.left" size={22} color={colors.ink} />
+            </Pressable>
+          )}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={isHost ? 'แก้ไขชื่อและรูปกลุ่ม' : 'ดูรายชื่อสมาชิก'}
@@ -722,9 +727,13 @@ export default function GroupChatRoomScreen() {
               <Text numberOfLines={1} style={[styles.headerSub, { color: colors.inkMuted }]}>{chat?.memberCount || 0} คน · เข้ารหัส</Text>
             </View>
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
-            <FeatureIcon name="ellipsis" size={18} color={colors.ink} />
-          </Pressable>
+          {Platform.OS === 'android' ? (
+            <AndroidGlassIconButton accessibilityLabel="สมาชิกในตี้" color={colors.ink} icon="ellipsis" onPress={() => setMembersOpen(true)} size={18} />
+          ) : (
+            <Pressable accessibilityRole="button" accessibilityLabel="สมาชิกในตี้" onPress={() => setMembersOpen(true)} style={[styles.headerButton, { backgroundColor: glass ? withAlpha(colors.card, 0.6) : colors.card }]}>
+              <FeatureIcon name="ellipsis" size={18} color={colors.ink} />
+            </Pressable>
+          )}
         </View>
       )}
       {!isPreview && chat?.rekeyRequired ? <View style={[styles.banner, { backgroundColor: colors.amberSoft }]}>
@@ -734,8 +743,8 @@ export default function GroupChatRoomScreen() {
       {!isPreview && error ? <View style={styles.banner}><Text style={[styles.error, { color: colors.danger, flex: 1 }]}>{error}</Text>
         <Pressable accessibilityRole="button" onPress={() => setRetry((old) => old + 1)}><Text style={{ color: colors.primary }}>ลองใหม่</Text></Pressable></View> : null}
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+        behavior="padding"
+        keyboardVerticalOffset={0}
         style={styles.chatArea}
       >
         <FlatList

@@ -14,13 +14,15 @@ import { TourTarget, useAppTour } from '../context/AppTourContext';
 import { useMembership } from '../context/MembershipContext';
 import { activateProfileBoost } from '../services/secureDiscoveryService';
 import { getActivityCategory } from '../data/activityCategories';
-import { FEATURE_UNLIMITED_REWIND } from '../data/plans';
+import { FEATURE_PROFILE_BOOST, FEATURE_UNLIMITED_REWIND, FEATURE_VIP_BADGE } from '../data/plans';
 import { MAX_PROFILE_PHOTOS } from '../data/profilePhotos';
 import { isSpotifyFeatureAllowed } from '../utils/featureFlags';
 import { formatStudyYearLabel } from '../utils/studentId';
+import { formatRemainingPlusWindow } from '../utils/qrCode';
 import { useTheme } from '../theme';
 import { StatusBarScrim } from '../components/TabPageHeader';
 import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
+import { GlassCapsule } from '../components/GlassStackHeader';
 import { GlassBackground, useLiquidGlass } from '../components/LiquidGlassSurface';
 import ProfilePhotoThumbnail from '../components/ProfilePhotoThumbnail';
 import ProfileCompletionCard from '../components/ProfileCompletionCard';
@@ -99,11 +101,11 @@ function InterestTile({ badge, color, icon, items, onPress, palette, title, wide
       style={({ pressed }) => [styles.interestTile, wide && styles.interestTileWide, { backgroundColor: palette.card }, pressed && styles.pressed]}
     >
       <View style={styles.interestTileTop}>
-        <View style={[styles.interestIcon, { backgroundColor: `${color}26` }]}>
-          <FeatureIcon color={color} name={icon} size={18} />
+        <View style={styles.interestIcon}>
+          <FeatureIcon color={palette.text} name={icon} size={20} />
         </View>
-        <View style={[styles.interestAction, { backgroundColor: filled ? palette.raised : palette.text }]}>
-          <FeatureIcon color={filled ? palette.text : palette.canvas} name={filled ? 'pencil' : 'plus'} size={14} />
+        <View style={styles.interestAction}>
+          <FeatureIcon color={palette.text} name={filled ? 'pencil' : 'plus'} size={16} />
         </View>
       </View>
       <View style={styles.interestTitleRow}>
@@ -154,6 +156,7 @@ export default function ProfileHubScreen({ onToast }) {
   const scrollRef = useRef(null);
   const [showFaceModal, setShowFaceModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [boostState, setBoostState] = useState(null);
   const palette = {
     canvas: isDark ? '#15120F' : colors.canvas,
     card: isDark ? '#26221E' : colors.card,
@@ -209,11 +212,36 @@ export default function ProfileHubScreen({ onToast }) {
     user?.role === 'admin' ||
     user?.isAdmin === true
   );
-  const isPlus = Boolean(membership.plus || isAdmin);
+  const isPlus = Boolean(
+    membership.can(FEATURE_VIP_BADGE) ||
+    (isAdmin && membership.plusConfig?.[FEATURE_VIP_BADGE] !== false)
+  );
+  const canUseProfileBoost = membership.can(FEATURE_PROFILE_BOOST);
+  const boostUntil = Math.max(Number(boostState?.boostUntil || 0), Number(profile?.boostUntil || 0));
+  const lastBoostAt = Math.max(Number(boostState?.lastBoostAt || 0), Number(profile?.lastBoostAt || 0));
+  const nowMs = Date.now();
+  const isBoostActive = boostUntil > nowMs;
+  const BOOST_WEEK_MS = 7 * 86_400_000;
+  const boostNextAt = lastBoostAt > 0 ? lastBoostAt + BOOST_WEEK_MS : 0;
+  const isBoostCooldown = !isBoostActive && boostNextAt > nowMs;
+  const boostHoursLeft = isBoostActive ? Math.max(1, Math.ceil((boostUntil - nowMs) / 3_600_000)) : 0;
+  const boostCooldownDays = isBoostCooldown ? Math.max(1, Math.ceil((boostNextAt - nowMs) / 86_400_000)) : 0;
   const handleBoostProfile = async () => {
+    if (isBoostActive) {
+      onToast?.(`โปรไฟล์กำลัง Boost อยู่ (ใช้งานได้อีก ${boostHoursLeft} ชม.)`, 'info');
+      return;
+    }
+    if (isBoostCooldown) {
+      onToast?.(`ใช้สิทธิ์ Boost สัปดาห์นี้ไปแล้ว (1 วัน/สัปดาห์) ใช้ได้อีกใน ${boostCooldownDays} วัน`, 'info');
+      return;
+    }
     try {
-      await activateProfileBoost();
-      onToast?.('บูสต์โปรไฟล์สำเร็จ! คนจะเห็นคุณเป็นอันดับแรกในหน้าค้นหา 24 ชม.', 'success');
+      const res = await activateProfileBoost();
+      setBoostState({
+        boostUntil: res?.boostUntil || Date.now() + 24 * 3_600_000,
+        lastBoostAt: res?.lastBoostAt || Date.now(),
+      });
+      onToast?.('บูสต์โปรไฟล์สำเร็จ! แสดงอันดับแรกในฟีด 24 ชม. (1 วัน/สัปดาห์)', 'success');
     } catch (err) {
       onToast?.(err.message || 'ไม่สามารถบูสต์โปรไฟล์ได้ กรุณาลองใหม่', 'error');
     }
@@ -315,8 +343,33 @@ export default function ProfileHubScreen({ onToast }) {
                   ) : null}
                 </View>
                 <View style={styles.headerActions}>
-                  <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 38 : 42} />
-                  <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 38 : 42} />
+                  {Platform.OS === 'android' ? (
+                    <GlassCapsule>
+                      <Pressable
+                        accessibilityLabel="ดูคนที่ถูกใจและเพื่อนที่จับคู่"
+                        accessibilityRole="button"
+                        hitSlop={4}
+                        onPress={() => router.push('/likes')}
+                        style={({ pressed }) => [styles.androidHeaderSlot, pressed && styles.pressed]}
+                      >
+                        <FeatureIcon color={palette.text} name="person.2.fill" size={21} />
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel="เมนูการตั้งค่า"
+                        accessibilityRole="button"
+                        hitSlop={4}
+                        onPress={() => router.push('/profile-settings')}
+                        style={({ pressed }) => [styles.androidHeaderSlot, pressed && styles.pressed]}
+                      >
+                        <FeatureIcon color={palette.text} name="gearshape.fill" size={21} />
+                      </Pressable>
+                    </GlassCapsule>
+                  ) : (
+                    <>
+                      <RoundButton label="ดูคนที่ถูกใจและเพื่อนที่จับคู่" icon="person.2.fill" onPress={() => router.push('/likes')} palette={palette} size={width < 360 ? 38 : 42} />
+                      <RoundButton label="เมนูการตั้งค่า" icon="gearshape.fill" onPress={() => router.push('/profile-settings')} palette={palette} size={width < 360 ? 38 : 42} />
+                    </>
+                  )}
                 </View>
               </View>
               <Text numberOfLines={1} style={[styles.profileSubtitle, { color: palette.muted }]}>
@@ -328,18 +381,6 @@ export default function ProfileHubScreen({ onToast }) {
 
           {/* Profile Action Buttons - Full-width below header */}
           <View style={styles.editRow}>
-            {isPlus ? (
-              <Pressable
-                accessibilityLabel="บูสต์โปรไฟล์ขึ้นอันดับหนึ่ง"
-                accessibilityRole="button"
-                hitSlop={4}
-                onPress={handleBoostProfile}
-                style={({ pressed }) => [styles.boostProfileButton, { backgroundColor: '#F59E0B' }, pressed && styles.pressed]}
-              >
-                <FeatureIcon color="#FFFFFF" name="bolt.fill" size={13} />
-                <Text numberOfLines={1} style={[styles.editProfileText, { color: '#FFFFFF' }]}>Boost</Text>
-              </Pressable>
-            ) : null}
             <Pressable
               accessibilityLabel="แก้ไขโปรไฟล์"
               accessibilityRole="button"
@@ -372,6 +413,40 @@ export default function ProfileHubScreen({ onToast }) {
             </Pressable>
           </View>
 
+          {canUseProfileBoost ? (
+            <Pressable
+              accessibilityLabel="บูสต์โปรไฟล์ขึ้นอันดับหนึ่ง"
+              accessibilityRole="button"
+              hitSlop={4}
+              onPress={handleBoostProfile}
+              style={({ pressed }) => [
+                styles.boostProfileButton,
+                isBoostActive
+                  ? { backgroundColor: '#059669' }
+                  : isBoostCooldown
+                  ? { backgroundColor: palette.card, borderWidth: 1, borderColor: palette.line }
+                  : { backgroundColor: '#F59E0B' },
+                pressed && styles.pressed,
+              ]}
+            >
+              <FeatureIcon
+                color={isBoostCooldown ? palette.muted : '#FFFFFF'}
+                name="bolt.fill"
+                size={15}
+              />
+              <Text
+                numberOfLines={1}
+                style={[styles.editProfileText, { color: isBoostCooldown ? palette.muted : '#FFFFFF' }]}
+              >
+                {isBoostActive
+                  ? `Boosted โปรไฟล์อยู่ · เหลือ ${boostHoursLeft} ชม.`
+                  : isBoostCooldown
+                  ? `ใช้ Boost สัปดาห์นี้แล้ว · อีก ${boostCooldownDays} วัน`
+                  : 'Boost โปรไฟล์ · ฟรี 1 วัน / สัปดาห์'}
+              </Text>
+            </Pressable>
+          ) : null}
+
           {isAdmin ? (
             <Pressable
               accessibilityRole="button"
@@ -383,9 +458,7 @@ export default function ProfileHubScreen({ onToast }) {
                 pressed && styles.pressed,
               ]}
             >
-              <View style={styles.adminVerificationIcon}>
-                <FeatureIcon color="#FFFFFF" name="checkmark.shield.fill" size={21} />
-              </View>
+              <FeatureIcon color="#FFFFFF" name="checkmark.shield.fill" size={22} />
               <View style={styles.adminVerificationCopy}>
                 <Text style={styles.adminVerificationTitle}>ยืนยันระดับ ADMIN</Text>
                 <Text style={styles.adminVerificationSubtitle}>แตะเพื่อเปิดเครื่องมือแอดมิน · ตรวจสอบข้อมูล</Text>
@@ -514,26 +587,49 @@ export default function ProfileHubScreen({ onToast }) {
                   </View>
                   <Text style={styles.membershipSubtitle}>{membership.loading ? 'กำลังตรวจสอบสถานะสมาชิก…' : membership.plus ? 'สิทธิ์ Plus ของคุณพร้อมใช้งาน' : 'ดูว่าใครถูกใจ แล้วเริ่มรู้จักกันเร็วขึ้น'}</Text>
                 </View>
-                <View style={styles.membershipArrowBadge}>
-                  <FeatureIcon color="#FFFFFF" name="chevron.right" size={16} />
+                <FeatureIcon color="#FFFFFF" name="chevron.right" size={16} />
+              </LinearGradient>
+            </Pressable>
+
+            <Pressable accessibilityLabel="โปรโมชั่นพิเศษ และสแกน QR รับ CampusMate Plus" accessibilityRole="button" onPress={() => router.push('/promotions')} style={({ pressed }) => pressed && styles.pressed}>
+              <LinearGradient
+                colors={isDark ? ['#312E81', '#881337'] : ['#4F46E5', '#E11D48']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.promoBanner}
+              >
+                <FeatureIcon color="#FFFFFF" name="qrcode.viewfinder" size={19} />
+                <View style={styles.promoCopy}>
+                  <Text maxFontSizeMultiplier={1.1} style={styles.promoTitle} numberOfLines={1}>
+                    โปรโมชั่นพิเศษ
+                  </Text>
+                  <Text maxFontSizeMultiplier={1.1} style={styles.promoSubtitle} numberOfLines={1}>
+                    {membership.recordSource === 'promo_grant' && membership.activeUntil > nowMs
+                      ? formatRemainingPlusWindow(membership.activeUntil)
+                      : 'สแกนรับสิทธิ์ Plus'}
+                  </Text>
+                </View>
+                <View style={styles.promoActionPill}>
+                  <Text maxFontSizeMultiplier={1.08} style={styles.promoActionPillText}>สแกน QR</Text>
                 </View>
               </LinearGradient>
             </Pressable>
+
             <NativeCard style={[styles.statsCard, { backgroundColor: palette.card, borderColor: palette.line }]}>
               <Pressable accessibilityRole="button" accessibilityLabel={`มีคนถูกใจคุณ ${pendingLikeCount} คน`} onPress={() => router.push('/likes')} style={({ pressed }) => [styles.stat, pressed && styles.pressed]}>
-                <FeatureIcon color="#8BB2E9" name="heart.fill" size={22} />
+                <FeatureIcon color={palette.text} name="heart.fill" size={22} />
                 <Text style={[styles.statValue, { color: palette.text }]}>{pendingLikeCount}</Text>
                 <Text style={[styles.statLabel, { color: palette.muted }]}>ถูกใจคุณ</Text>
               </Pressable>
               <View style={[styles.statDivider, { backgroundColor: palette.line }]} />
               <Pressable accessibilityRole="button" accessibilityLabel={`จับคู่แล้ว ${matchedCount} คน`} onPress={() => router.push('/chat')} style={({ pressed }) => [styles.stat, pressed && styles.pressed]}>
-                <FeatureIcon color="#D995CD" name="person.2.fill" size={22} />
+                <FeatureIcon color={palette.text} name="person.2.fill" size={22} />
                 <Text style={[styles.statValue, { color: palette.text }]}>{matchedCount}</Text>
                 <Text style={[styles.statLabel, { color: palette.muted }]}>จับคู่แล้ว</Text>
               </Pressable>
               <View style={[styles.statDivider, { backgroundColor: palette.line }]} />
               <Pressable accessibilityRole="button" accessibilityLabel="ดูสิทธิ์ย้อนกลับรายการ" onPress={() => router.push('/membership')} style={({ pressed }) => [styles.stat, pressed && styles.pressed]}>
-                <FeatureIcon color="#EDBC53" name="arrow.uturn.backward" size={22} />
+                <FeatureIcon color={palette.text} name="arrow.uturn.backward" size={22} />
                 <Text style={[styles.statValue, { color: palette.text }]}>{membership.loading ? '…' : membership.can(FEATURE_UNLIMITED_REWIND) ? 'ไม่จำกัด' : 'Plus'}</Text>
                 <Text style={[styles.statLabel, { color: palette.muted }]}>ย้อนกลับ</Text>
               </Pressable>
@@ -568,6 +664,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: 16, width: '100%', maxWidth: 640, alignSelf: 'center', gap: 24 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  androidHeaderSlot: { alignItems: 'center', height: 48, justifyContent: 'center', width: 44 },
   emptyAction: { padding: 14 },
   pressed: { opacity: 0.72 },
   profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 82 },
@@ -616,7 +713,7 @@ const styles = StyleSheet.create({
   interestTile: { flexGrow: 1, flexBasis: '40%', minWidth: 140, minHeight: 132, borderRadius: 22, borderCurve: 'continuous', padding: 14, gap: 6 },
   interestTileWide: { flexBasis: '100%' },
   interestTileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
-  interestIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  interestIcon: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   interestAction: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   interestTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   interestTitle: { flexShrink: 1, fontSize: 16, fontWeight: '600' },
@@ -640,6 +737,46 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.2)',
   },
+  promoBanner: {
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  promoIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  promoCopy: { flex: 1, minWidth: 0, gap: 2 },
+  promoTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  promoTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', flexShrink: 1 },
+  promoRemainingPill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderRadius: 99,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  promoRemainingText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' },
+  promoSubtitle: { color: 'rgba(255, 255, 255, 0.9)', fontSize: 12, lineHeight: 17 },
+  promoActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderRadius: 99,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  promoActionPillText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
   membershipCopy: { flex: 1, gap: 4 },
   membershipBrand: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
   membershipName: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', letterSpacing: -0.5 },
@@ -663,5 +800,5 @@ const styles = StyleSheet.create({
   plusCrownBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(245, 158, 11, 0.15)', borderWidth: 1, borderColor: '#F59E0B', borderRadius: 99, paddingHorizontal: 7, paddingVertical: 2 },
   plusCrownText: { color: '#F59E0B', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
   avatarPlusBorder: { borderWidth: 2.5, borderColor: '#F59E0B' },
-  boostProfileButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 40, borderRadius: 99, paddingHorizontal: 13, paddingVertical: 8, flexShrink: 0 },
+  boostProfileButton: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 99, paddingHorizontal: 14, paddingVertical: 8, marginTop: 10 },
 });

@@ -22,7 +22,11 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { errorMessage, rpc } from './api';
+import { currentUser, errorMessage, rpc } from './api';
+import { MeetupComposerModal } from './MeetupComposerModal';
+import { PartyFinderBanner } from './PartyFinderBanner';
+import { fetchHostedPartyRequests, PartyFinderModal, type PartyModalTab } from './PartyFinderModal';
+import type { PartySpotOption } from './partyHelpers';
 import {
   MEETUP_DURATION_OPTIONS,
   MEETUP_PEOPLE_MAX,
@@ -51,6 +55,7 @@ type Spot = {
   rating?: string;
   busyTime?: string;
   usageCount30d?: number;
+  campusId?: string;
   campusName?: string;
   distance?: string;
   placePhoto?: PlacePhoto | null;
@@ -58,7 +63,14 @@ type Spot = {
   longitude?: number | string;
 };
 
-type Campus = { id?: string; name?: string; latitude?: number; longitude?: number };
+type Campus = {
+  id?: string;
+  name?: string;
+  latitude?: number;
+  longitude?: number;
+  radiusMeters?: number;
+  offCampusRadiusMeters?: number;
+};
 
 type SpotsResult = { spots?: Spot[]; campus?: Campus | null };
 
@@ -165,6 +177,34 @@ export function PlacesTab({
   onEnableLocation?: () => void;
 } = {}) {
   const [spots, setSpots] = useState<Spot[]>([]);
+  const [partyModalTab, setPartyModalTab] = useState<PartyModalTab | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerSpot, setComposerSpot] = useState<PartySpotOption | null>(null);
+  const [partyRefreshKey, setPartyRefreshKey] = useState(0);
+  const [partyCounts, setPartyCounts] = useState<{ openCount: number | null; pendingHostedCount: number }>({
+    openCount: null,
+    pendingHostedCount: 0,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const uid = currentUser()?.uid ?? '';
+    Promise.all([
+      rpc<{ parties?: { id: string; hostId?: string; status?: string }[] }>('listParties', { scope: 'open', limit: 30 }),
+      rpc<{ parties?: { id: string; hostId?: string; status?: string }[] }>('listParties', { scope: 'mine', limit: 30 }),
+    ])
+      .then(async ([openRes, mineRes]) => {
+        if (!active) return;
+        const openCount = (openRes.parties || []).filter((p) => p.status === 'open').length;
+        const pendingHosted = await fetchHostedPartyRequests(mineRes.parties || [], uid, 30);
+        if (!active) return;
+        setPartyCounts({ openCount, pendingHostedCount: pendingHosted.length });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [partyRefreshKey]);
   const [campus, setCampus] = useState<Campus | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
@@ -196,7 +236,7 @@ export function PlacesTab({
   const counts = useMemo(() => countByCategory(spots) as Record<string, number>, [spots]);
   const visibleSpots: Spot[] = useMemo(() => {
     const filtered = filterActivitySpots(spots, { query, category });
-    return filtered.map((spot) => ({ ...spot, distance: distanceLabel(userPosition, spot) ?? spot.distance }));
+    return filtered.map((spot: Spot) => ({ ...spot, distance: distanceLabel(userPosition, spot) ?? spot.distance }));
   }, [spots, query, category, userPosition]);
   const searching = Boolean(query.trim());
   const featured =
@@ -294,6 +334,40 @@ export function PlacesTab({
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_380px] 2xl:grid-cols-[minmax(0,1fr)_440px]">
         {/* Left: chips, carousel, list */}
         <div className="min-w-0 space-y-6">
+          <PartyFinderBanner
+            campusName={campus.name || undefined}
+            openCount={partyCounts.openCount}
+            pendingHostedCount={partyCounts.pendingHostedCount}
+            onBrowse={() => setPartyModalTab('open')}
+            onCreate={() => {
+              setComposerSpot(null);
+              setComposerOpen(true);
+            }}
+          />
+          <PartyFinderModal
+            open={partyModalTab !== null}
+            initialTab={partyModalTab ?? 'open'}
+            spots={spots}
+            campus={campus}
+            defaultSpotId={selectedId ?? undefined}
+            refreshKey={partyRefreshKey}
+            onClose={() => setPartyModalTab(null)}
+            onOpenComposer={(spot) => {
+              setComposerSpot(spot ?? null);
+              setComposerOpen(true);
+            }}
+            onCountsChange={setPartyCounts}
+          />
+          <MeetupComposerModal
+            open={composerOpen}
+            spots={spots}
+            campus={campus}
+            initialSpot={composerSpot}
+            onClose={() => setComposerOpen(false)}
+            onCreated={() => {
+              setPartyRefreshKey((k) => k + 1);
+            }}
+          />
           <section className="space-y-3">
             <SectionTitle
               title={searching ? `ผลการค้นหา "${query.trim()}"` : 'สถานที่'}

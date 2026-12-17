@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   Gauge,
+  Gift,
   GraduationCap,
   Heart,
   ImagePlus,
@@ -15,12 +16,25 @@ import {
   Music,
   Plus,
   ScanFace,
+  ScanLine,
+  Search,
   ShieldAlert,
   Smile,
   Sparkles,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
-import { errorMessage, getEducationCatalog, rpc, uploadProfileGalleryPhoto, type Principal } from './api';
+import { errorMessage, getEducationCatalog, notifyPlusChanged, rpc, uploadProfileGalleryPhoto, type Principal } from './api';
+import { CampusQrScannerModal } from './CampusQrScannerModal';
+import {
+  claimReferrer,
+  clearPendingPromo,
+  formatThaiDateTime,
+  readPendingPromo,
+  searchReferrers,
+  type QrRedeemResult,
+  type ReferrerSummary,
+} from './promoApi';
 import { compressImage } from './gallery';
 import { profileImageUrl } from './shared';
 import { Mascot } from '../components/mascot';
@@ -57,6 +71,7 @@ const STEP_ICONS: Record<SetupStepId, typeof Smile> = {
   lifestyle: Sparkles,
   interests: Heart,
   music: Music,
+  referral: Gift,
 };
 
 type InterestCards = Record<string, (string | { title?: string })[]>;
@@ -139,6 +154,15 @@ export function ProfileSetupWizard({
   const [candidate, setCandidate] = useState<string | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [trackSearchOpen, setTrackSearchOpen] = useState(false);
+  const [refQuery, setRefQuery] = useState('');
+  const [refResults, setRefResults] = useState<ReferrerSummary[]>([]);
+  const [refSearching, setRefSearching] = useState(false);
+  const [refClaimingUid, setRefClaimingUid] = useState<string | null>(null);
+  const [refError, setRefError] = useState('');
+  const [claimedReferral, setClaimedReferral] = useState<QrRedeemResult | null>(null);
+  const [pendingUrlToken, setPendingUrlToken] = useState<string | null>(() => readPendingPromo());
+  const [refScannerInitialToken, setRefScannerInitialToken] = useState<string | null>(null);
+  const [refScannerOpen, setRefScannerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
@@ -169,6 +193,68 @@ export function ProfileSetupWizard({
     window.scrollTo({ top: 0 });
     headingRef.current?.focus({ preventScroll: true });
   }, [stepIndex]);
+
+  useEffect(() => {
+    if (step.id !== 'referral' || claimedReferral) return;
+    const trimmed = refQuery.trim();
+    if (trimmed.length < 2) {
+      setRefResults([]);
+      setRefSearching(false);
+      return;
+    }
+    let active = true;
+    setRefSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchReferrers(trimmed, 8)
+        .then((rows) => {
+          if (active) setRefResults(rows);
+        })
+        .catch(() => {
+          if (active) setRefResults([]);
+        })
+        .finally(() => {
+          if (active) setRefSearching(false);
+        });
+    }, 240);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [step.id, refQuery, claimedReferral]);
+
+  async function handleClaimReferrerByUid(uid: string) {
+    if (refClaimingUid || claimedReferral) return;
+    setRefClaimingUid(uid);
+    setRefError('');
+    try {
+      const res = await claimReferrer({ referrerUid: uid });
+      clearPendingPromo();
+      setPendingUrlToken(null);
+      setClaimedReferral(res);
+      notifyPlusChanged();
+    } catch (err) {
+      setRefError(errorMessage(err) || 'ไม่สามารถยืนยันเพื่อนที่แนะนำได้');
+    } finally {
+      setRefClaimingUid(null);
+    }
+  }
+
+  async function handleClaimReferrerByCode(code: string) {
+    if (refClaimingUid || claimedReferral) return;
+    setRefClaimingUid('code');
+    setRefError('');
+    try {
+      const res = await claimReferrer({ code: code.trim().toUpperCase() });
+      clearPendingPromo();
+      setPendingUrlToken(null);
+      setClaimedReferral(res);
+      notifyPlusChanged();
+    } catch (err) {
+      setRefError(errorMessage(err) || 'ไม่พบรหัสแนะนำเพื่อนนี้หรือรหัสไม่ถูกต้อง');
+    } finally {
+      setRefClaimingUid(null);
+    }
+  }
 
   const moveTo = useCallback(
     (next: number) => {
@@ -292,6 +378,8 @@ export function ProfileSetupWizard({
       if (academic.studentId) patch.studentId = academic.studentId;
       // Saving name and age is what marks the account as set up on the server.
       await rpc('saveMyProfile', { patch, isDiscoverable: true });
+      clearPendingPromo();
+      setPendingUrlToken(null);
       const fresh = await rpc<{ profile?: MyProfile | null }>('getMyProfile', {}).catch(() => null);
       onComplete(fresh?.profile ?? { ...seed, ...(patch as MyProfile), avatarUri, isFaceVerified: faceVerified, isNewUser: false });
     } catch (failure) {
@@ -310,10 +398,11 @@ export function ProfileSetupWizard({
 
   const avatarSrc = profileImageUrl(avatarUri);
   const primaryLabel = !isLastStep
-    ? step.id === 'interests' && !Object.values(interestCards).some((list) => list?.length)
-        ? 'ข้ามขั้นนี้'
-        : 'ถัดไป'
-    : favoriteTracks.length
+    ? (step.id === 'interests' && !Object.values(interestCards).some((list) => list?.length)) ||
+        (step.id === 'music' && !favoriteTracks.length)
+      ? 'ข้ามขั้นนี้'
+      : 'ถัดไป'
+    : claimedReferral
       ? 'สร้างโปรไฟล์'
       : 'ข้ามและสร้างโปรไฟล์';
   const StepIcon = STEP_ICONS[step.id];
@@ -720,6 +809,214 @@ export function ProfileSetupWizard({
     </div>
   );
 
+  const renderReferral = () => {
+    const trimmedQuery = refQuery.trim();
+    const looksLikeRefCode = /^CM[-_]?[A-Z0-9]{4,}$/i.test(trimmedQuery);
+
+    if (claimedReferral) {
+      const friend = claimedReferral.referrer;
+      const avatar = friend?.photoUrl ? profileImageUrl(friend.photoUrl) : '';
+      return (
+        <div className="space-y-4">
+          <div className="rounded-3xl border border-emerald-500/35 bg-emerald-500/10 p-5">
+            <div className="flex items-start gap-3.5">
+              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-emerald-500 text-white">
+                <UserCheck size={20} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-base font-black text-emerald-700 dark:text-emerald-300">
+                  รับสิทธิ์ทดลอง CampusMate Plus ฟรี {claimedReferral.grantedDays} วันแล้ว!
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  ใช้งานได้ถึง {formatThaiDateTime(claimedReferral.newUntilMs)}
+                </p>
+              </div>
+            </div>
+
+            {friend && (
+              <div className="mt-4 flex items-center gap-3 rounded-2xl border border-border/70 bg-card p-3.5">
+                {avatar ? (
+                  <img src={avatar} alt={friend.displayName} className="size-11 shrink-0 rounded-full object-cover" />
+                ) : (
+                  <span className="grid size-11 shrink-0 place-items-center rounded-full bg-primary/15 text-sm font-black text-primary">
+                    {friend.displayName.slice(0, 1).toUpperCase() || 'C'}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <p className="truncate text-sm font-bold">{friend.displayName}</p>
+                    {friend.isFaceVerified && <BadgeCheck size={15} className="shrink-0 text-sky-500" />}
+                  </div>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {friend.username ? `@${friend.username} · ` : ''}
+                    {friend.faculty || friend.university || 'เพื่อนใน CampusMate'}
+                  </p>
+                </div>
+                <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  ผู้แนะนำ
+                </span>
+              </div>
+            )}
+          </div>
+          <p className="text-center text-xs text-muted-foreground">
+            กด &ldquo;สร้างโปรไฟล์&rdquo; ด้านล่างเพื่อเริ่มใช้งาน CampusMate Plus ได้ทันที
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4">
+        {pendingUrlToken && (
+          <div className="rounded-3xl border border-amber-500/35 bg-amber-500/10 p-4">
+            <div className="flex items-start gap-2.5">
+              <Sparkles size={19} className="mt-0.5 shrink-0 text-amber-500" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-black">มีลิงก์โปรโมชั่น / เพื่อนแนะนำรอรับสิทธิ์อยู่</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  กดปุ่มด้านล่างเพื่อตรวจสอบและรับสิทธิ์ CampusMate Plus จากลิงก์ที่คุณเปิดได้ทันที
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setRefError('');
+                setRefScannerInitialToken(pendingUrlToken);
+                setRefScannerOpen(true);
+              }}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:brightness-105 active:scale-[0.99]"
+            >
+              <Gift size={17} />
+              กดรับสิทธิ์จากลิงก์นี้เลย
+            </button>
+          </div>
+        )}
+
+        <div className="rounded-3xl border border-primary/25 bg-[linear-gradient(135deg,color-mix(in_oklab,var(--primary)_12%,transparent),color-mix(in_oklab,#F59E0B_10%,transparent))] p-4">
+          <div className="flex items-start gap-2.5">
+            <Gift size={20} className="mt-0.5 shrink-0 text-primary" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-black">เพื่อนชวนมาเล่นใช่ไหม? รับ Plus ฟรี 1 วัน</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                สแกน QR เพื่อน, โค้ดโปรโมชั่น หรือค้นหาชื่อ / @username (ข้ามขั้นนี้ได้)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setRefError('');
+              setRefScannerInitialToken(null);
+              setRefScannerOpen(true);
+            }}
+            className="mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-3 text-sm font-bold text-primary-foreground shadow-sm transition hover:brightness-105 active:scale-[0.99]"
+          >
+            <ScanLine size={18} />
+            สแกน QR เพื่อน / โปรโมชั่น Plus
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          <label htmlFor="setup-referrer-search" className="block text-xs font-bold text-muted-foreground">
+            หรือค้นหาเพื่อนที่แนะนำ (ชื่อ / @username / รหัสแนะนำ)
+          </label>
+          <div className="flex items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 focus-within:border-primary">
+            <Search size={17} className="shrink-0 text-muted-foreground" />
+            <input
+              id="setup-referrer-search"
+              value={refQuery}
+              onChange={(event) => {
+                setRefQuery(event.target.value);
+                setRefError('');
+              }}
+              placeholder="พิมพ์อย่างน้อย 2 ตัวอักษร เช่น @mild หรือ CM-XXXX"
+              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/70"
+            />
+          </div>
+        </div>
+
+        {refError && (
+          <p className="rounded-2xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-semibold text-destructive">
+            {refError}
+          </p>
+        )}
+
+        {refSearching && refResults.length === 0 && (
+          <div role="status" aria-busy="true" className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border bg-card">
+            <span className="sr-only">กำลังค้นหาเพื่อนที่แนะนำ…</span>
+            {[0, 1].map((idx) => (
+              <div key={idx} className="flex items-center gap-3 p-3">
+                <Skeleton className="size-11 shrink-0 rounded-full" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Skeleton className="h-3.5 w-32" />
+                  <Skeleton className="h-3 w-44" />
+                </div>
+                <Skeleton className="h-7 w-24 rounded-full" />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {refResults.length > 0 && (
+          <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border bg-card">
+            {refResults.map((person) => {
+              const avatar = person.photoUrl ? profileImageUrl(person.photoUrl) : '';
+              const busy = refClaimingUid === person.uid;
+              return (
+                <div key={person.uid} className="flex items-center gap-3 p-3">
+                  {avatar ? (
+                    <img src={avatar} alt={person.displayName} className="size-11 shrink-0 rounded-full object-cover" />
+                  ) : (
+                    <span className="grid size-11 shrink-0 place-items-center rounded-full bg-primary/15 text-sm font-black text-primary">
+                      {person.displayName.slice(0, 1).toUpperCase() || 'C'}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-sm font-bold">{person.displayName}</p>
+                      {person.isFaceVerified && <BadgeCheck size={14} className="shrink-0 text-sky-500" />}
+                    </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {person.username ? `@${person.username} · ` : ''}
+                      {person.faculty || person.university || 'CampusMate'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(refClaimingUid)}
+                    onClick={() => void handleClaimReferrerByUid(person.uid)}
+                    className="shrink-0 rounded-full bg-primary/12 px-3 py-1.5 text-xs font-bold text-primary transition hover:bg-primary/20 disabled:opacity-50"
+                  >
+                    {busy ? 'กำลังบันทึก...' : 'เลือก & รับ Plus 1 วัน'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!refSearching && trimmedQuery.length >= 2 && refResults.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-border bg-muted/30 p-4 text-center">
+            <p className="text-xs text-muted-foreground">ไม่พบผู้ใช้ที่ตรงกับ &ldquo;{trimmedQuery}&rdquo;</p>
+            {looksLikeRefCode && (
+              <button
+                type="button"
+                disabled={Boolean(refClaimingUid)}
+                onClick={() => void handleClaimReferrerByCode(trimmedQuery)}
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground"
+              >
+                <Sparkles size={14} />
+                ใช้รหัสแนะนำ {trimmedQuery.toUpperCase()} รับ Plus 1 วัน
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const content = {
     intro: renderIntro,
     photos: renderPhotos,
@@ -727,6 +1024,7 @@ export function ProfileSetupWizard({
     lifestyle: renderLifestyle,
     interests: renderInterests,
     music: renderMusic,
+    referral: renderReferral,
   }[step.id]();
 
   const progress = ((stepIndex + 1) / steps.length) * 100;
@@ -775,6 +1073,25 @@ export function ProfileSetupWizard({
           </header>
 
           <main className="flex-1 px-4 pb-8 pt-3 md:px-8 md:pt-4">
+            {pendingUrlToken && !claimedReferral && step.id !== 'referral' && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Sparkles size={15} className="shrink-0 text-amber-500" />
+                  <p className="truncate font-semibold text-foreground">มีลิงก์แนะนำ / โปรโมชั่น Plus รอรับสิทธิ์</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRefError('');
+                    setRefScannerInitialToken(pendingUrlToken);
+                    setRefScannerOpen(true);
+                  }}
+                  className="shrink-0 rounded-full bg-amber-500 px-3 py-1 text-[11px] font-bold text-white transition hover:brightness-105"
+                >
+                  รับสิทธิ์เลย
+                </button>
+              </div>
+            )}
             <div key={step.id} className={direction > 0 ? 'setup-step-in-right' : 'setup-step-in-left'}>
               {step.id === 'intro' ? (
                 <div className="mb-7 flex flex-col items-center text-center">
@@ -841,6 +1158,23 @@ export function ProfileSetupWizard({
           onVerified={handleVerified}
         />
       )}
+      <CampusQrScannerModal
+        open={refScannerOpen}
+        initialToken={refScannerInitialToken}
+        title="สแกน QR เพื่อน / โปรโมชั่น Plus"
+        onClose={() => {
+          setRefScannerOpen(false);
+          setRefScannerInitialToken(null);
+        }}
+        onSuccess={(res) => {
+          clearPendingPromo();
+          setPendingUrlToken(null);
+          setRefScannerInitialToken(null);
+          setClaimedReferral(res);
+          setRefError('');
+          notifyPlusChanged();
+        }}
+      />
       {trackSearchOpen && (
         <TrackSearchModal
           excludeIds={favoriteTracks.map((track) => track.id)}

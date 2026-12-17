@@ -19,12 +19,17 @@ test('Unified Analytics & Experimentation Stack (GA4 + Clarity + Statsig)', asyn
   } = await import('./analyticsManager.js');
 
   await t.test('1. Configuration & Initial IDs', () => {
-    assert.equal(AnalyticsManager.config.ga4MeasurementId, 'G-CAMPUSMATE01');
+    assert.equal(AnalyticsManager.config.ga4MeasurementId, 'G-L9V90P7FW1');
     assert.equal(AnalyticsManager.config.clarityProjectId, 'cm_psu_clarity_prod');
     assert.equal(AnalyticsManager.config.statsigClientKey, 'client-campusmate-psu-prod');
     assert.equal(AnalyticsManager.config.ga4Enabled, true);
     assert.equal(AnalyticsManager.config.clarityEnabled, true);
     assert.equal(AnalyticsManager.config.statsigEnabled, true);
+    assert.equal(AnalyticsManager.pdpaConsentGranted, false);
+
+    // Placeholder IDs from legacy remote config must not overwrite the real property ID
+    AnalyticsManager.applyRemoteConfig({ ga4_measurement_id: 'G-CAMPUSMATE01' });
+    assert.equal(AnalyticsManager.config.ga4MeasurementId, 'G-L9V90P7FW1');
   });
 
   await t.test('2. Statsig Feature Gates & Winning A/B Experiment Variants', () => {
@@ -65,8 +70,14 @@ test('Unified Analytics & Experimentation Stack (GA4 + Clarity + Statsig)', asyn
     assert.equal(AnalyticsManager.clarityPaused, false);
   });
 
-  await t.test('5. Central AnalyticsManager.track Fanout & PII Masking', () => {
-    // Track an event with sensitive key
+  await t.test('5. Central AnalyticsManager.track Fanout, PDPA Consent Gate & PII Masking', () => {
+    // Before PDPA consent is granted, GA4 dispatch must be blocked
+    AnalyticsManager.setPdpaConsent(false);
+    AnalyticsManager.track('pre_consent_event', { campus: 'psu_hatyai' });
+    assert.equal(AnalyticsManager.recentEvents[0].dispatchedTo.ga4, false);
+
+    // After PDPA consent is granted, GA4 dispatch is enabled while PII remains scrubbed
+    AnalyticsManager.setPdpaConsent(true);
     AnalyticsManager.track('chat_message_sent', {
       encryption: 'E2EE_nacl',
       recipient: '6710210317@psu.ac.th',

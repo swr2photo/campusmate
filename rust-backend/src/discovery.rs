@@ -60,7 +60,7 @@ async fn begin(state: &AppState) -> Result<Transaction<'_, Postgres>, ApiError> 
 // All privacy decisions use authoritative SQL rows in one snapshot, never a listener cache.
 const CANDIDATES: &str = r#"SELECT * FROM (SELECT p.user_id,p.raw,p.revision,p.face_verified,p.discoverable,p.is_new,p.visibility,a.email AS institution_email,
  (extract(epoch FROM p.updated_at)*1000)::bigint AS updated_ms,
- (p.raw->>'boostUntil' IS NOT NULL AND (p.raw->>'boostUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) AS is_boosted,
+ (p.raw->>'boostUntil' IS NOT NULL AND p.raw->>'boostUntil' ~ '^[0-9]{1,18}$' AND (p.raw->>'boostUntil')::bigint > (extract(epoch FROM now())*1000)::bigint) AS is_boosted,
  e.record AS entitlement,
  EXISTS(SELECT 1 FROM blocks b WHERE (b.actor_id=$1 AND b.target_id=p.user_id) OR (b.actor_id=p.user_id AND b.target_id=$1)) AS blocked,
  EXISTS(SELECT 1 FROM decisions d WHERE d.actor_id=p.user_id AND d.target_id=$1 AND d.kind='like' AND d.status IN ('pending','accepted')) AS liked,
@@ -79,6 +79,60 @@ fn raw_with_timestamp(row: &sqlx::postgres::PgRow) -> Value {
     raw["updatedAt"] = json!(row.get::<i64, _>("updated_ms"));
     raw["isBoosted"] = json!(row.get::<bool, _>("is_boosted"));
     raw
+}
+
+fn enrich_discovery_profile(
+    row: &sqlx::postgres::PgRow,
+    raw: &Value,
+    viewer: Option<&crate::model::UserRecord>,
+    date: &str,
+    now: i64,
+    actor_uid: &str,
+    rotate_smart_photo: bool,
+) -> Value {
+    let target_id: String = row.get("user_id");
+    let institution_email = row.get::<String, _>("institution_email");
+    let uni_id = crate::education::id(&institution_email);
+    let mut profile = projection::discovery_profile(&target_id, raw);
+    profile["isFaceVerified"] = json!(row.get::<bool, _>("face_verified"));
+    if !uni_id.is_empty() {
+        profile["universityId"] = json!(uni_id);
+    }
+    if let Some(c) = crate::campus::resolve(
+        &institution_email,
+        raw.get("campusId").and_then(Value::as_str),
+    ) {
+        profile["campusId"] = json!(c.id);
+        profile["campusName"] = json!(c.name);
+    }
+    if let Some(viewer_record) = viewer {
+        let mut candidate = projection::visible_match_record(raw);
+        if !uni_id.is_empty() {
+            candidate.raw.insert("universityId".into(), json!(uni_id));
+        }
+        let distance = crate::distance::visible_distance_km(viewer_record, &candidate);
+        // "ซ่อนระยะห่างของฉัน" hides only the displayed value.
+        if projection::privacy_flag(raw, "showDistance") != Some(false) {
+            profile["distance"] = json!(distance);
+        }
+        if target_id != actor_uid {
+            let result = score::score(
+                &score::Context {
+                    today: date,
+                    now_ms: now,
+                },
+                viewer_record,
+                &candidate,
+                distance,
+            );
+            profile["compatibility"] = json!(result.score);
+            profile["matchReasons"] = json!(result.reasons);
+        }
+    }
+    if rotate_smart_photo && projection::privacy_flag(raw, "smartPhotos") == Some(true) {
+        projection::rotate_lead_photo(&mut profile, &format!("{actor_uid}:{target_id}"));
+    }
+    profile
 }
 
 fn authorized(row: &sqlx::postgres::PgRow, viewer: &str, now: i64) -> bool {
@@ -107,30 +161,43 @@ pub async fn discover(
 ) -> Result<Json<Value>, ApiError> {
     let actor = authenticate(&state, &headers).await?;
     crate::throttle(&state.db, "discovery", &actor.uid, 60).await?;
-    let ranking_capacity = state
-        .discovery_jobs
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::unavailable("ระบบค้นหากำลังทำงาน กรุณาลองอีกครั้ง"))?;
+    let ranking_capacity = tokio::time::timeout(
+        std::time::Duration::from_millis(600),
+        state.discovery_jobs.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError::unavailable("ระบบค้นหากำลังทำงาน กรุณาลองอีกครั้ง"))?
+    .map_err(|_| ApiError::unavailable("ระบบค้นหากำลังทำงาน กรุณาลองอีกครั้ง"))?;
     let now = Utc::now().timestamp_millis();
     let date = today(now);
     let mut tx = begin(&state).await?;
     let viewer_row=sqlx::query("SELECT p.raw,p.revision FROM profiles p JOIN accounts a ON a.id=p.user_id WHERE p.user_id=$1 AND a.email_verified AND NOT a.suspended AND a.deleted_at IS NULL")
         .bind(&actor.uid).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
     let viewer = projection::visible_match_record(&viewer_row.get::<Value, _>("raw"));
+    let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
     let entitlement =
         sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1")
             .bind(&actor.uid)
             .fetch_optional(&mut *tx)
             .await?;
-    let mut validated = filters::validate(&request.filters, entitlement.as_ref(), now)?;
+    let mut validated =
+        filters::validate_with_config(&request.filters, entitlement.as_ref(), Some(&plus_config), now)?;
     let staff =
         actor.role == "admin" || crate::admin::is_super_admin(&actor.email, actor.email_verified);
     crate::education::constrain(
         &mut validated,
         &actor.email,
-        policy::has_plan_feature(entitlement.as_ref(), "campusPassport", now)
-            || policy::has_plan_feature(entitlement.as_ref(), "advancedFilters", now),
+        policy::has_configured_plan_feature(
+            entitlement.as_ref(),
+            Some(&plus_config),
+            "campusPassport",
+            now,
+        ) || policy::has_configured_plan_feature(
+            entitlement.as_ref(),
+            Some(&plus_config),
+            "advancedFilters",
+            now,
+        ),
         staff,
     )?;
     let scope = scope(&validated, &date, viewer_row.get("revision"));
@@ -153,42 +220,38 @@ pub async fn discover(
             return Err(ApiError::invalid("หน้ารายการไม่ถูกต้อง"));
         }
         (id, ranked, offset)
-    } else if let Some((id, ranked)) = {
-        if let Some(row) = sqlx::query(
-            "SELECT id, ranked FROM discovery_snapshots WHERE user_id=$1 AND scope=$2 AND expires_at>now() ORDER BY expires_at DESC LIMIT 1",
-        )
-        .bind(&actor.uid)
-        .bind(&scope)
-        .fetch_optional(&mut *tx)
-        .await?
-        {
-            let id: Uuid = row.get("id");
-            let ranked: Vec<Ranked> = serde_json::from_value(row.get("ranked"))
-                .map_err(|_| ApiError::internal())?;
-            if ranked.is_empty() {
-                None
-            } else {
-                Some((id, ranked))
-            }
-        } else {
+    } else if let Some((id, ranked)) = if let Some(row) = sqlx::query(
+        "SELECT id, ranked FROM discovery_snapshots WHERE user_id=$1 AND scope=$2 AND expires_at>now() ORDER BY expires_at DESC LIMIT 1",
+    )
+    .bind(&actor.uid)
+    .bind(&scope)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        let id: Uuid = row.get("id");
+        let ranked: Vec<Ranked> = serde_json::from_value(row.get("ranked"))
+            .map_err(|_| ApiError::internal())?;
+        if ranked.is_empty() {
             None
+        } else {
+            Some((id, ranked))
         }
+    } else {
+        None
     } {
         // Reuse the non-empty ranking for this filter set.
         drop(ranking_capacity);
         (id, ranked, 0)
     } else {
-        let rows = sqlx::query(CANDIDATES)
+        let mut rows = sqlx::query(CANDIDATES)
             .bind(&actor.uid)
             .bind(Option::<Vec<String>>::None)
             .bind(true)
             .fetch_all(&mut *tx)
             .await?;
         if rows.len() > 5000 {
-            return Err(ApiError::new(
-                "resource-exhausted",
-                "จำนวนโปรไฟล์เกินขอบเขตของดัชนี กรุณาติดต่อผู้ดูแล",
-            ));
+            tracing::warn!(count = rows.len(), "discovery candidate limit reached; truncating to 5000");
+            rows.truncate(5000);
         }
         let rank_viewer = viewer.clone();
         let rank_filters = validated.clone();
@@ -277,6 +340,11 @@ pub async fn discover(
                 continue;
             }
             if row.get::<i64, _>("revision") != ranked.revision {
+                let _ = sqlx::query("DELETE FROM discovery_snapshots WHERE id=$1")
+                    .bind(snapshot_id)
+                    .execute(&mut *tx)
+                    .await;
+                tx.commit().await?;
                 return Err(ApiError::new("aborted", "ข้อมูลโปรไฟล์เปลี่ยน กรุณาค้นหาใหม่"));
             }
             let raw = raw_with_timestamp(row);
@@ -291,38 +359,15 @@ pub async fn discover(
             if !filters::matches_at(&candidate, &validated, distance, &date, now) {
                 continue;
             }
-            let result = score::score(
-                &score::Context {
-                    today: &date,
-                    now_ms: now,
-                },
-                &viewer,
-                &candidate,
-                distance,
+            let profile = enrich_discovery_profile(
+                row,
+                &raw,
+                Some(&viewer),
+                &date,
+                now,
+                &actor.uid,
+                true,
             );
-            let mut profile = projection::discovery_profile(&ranked.id, &raw);
-            profile["isFaceVerified"] = json!(row.get::<bool, _>("face_verified"));
-            profile["compatibility"] = json!(result.score);
-            profile["matchReasons"] = json!(result.reasons);
-            let institution_email = row.get::<String, _>("institution_email");
-            let uni_id = crate::education::id(&institution_email);
-            if !uni_id.is_empty() {
-                profile["universityId"] = json!(uni_id);
-            }
-            if let Some(c) = crate::campus::resolve(&institution_email, raw.get("campusId").and_then(Value::as_str)) {
-                profile["campusId"] = json!(c.id);
-                profile["campusName"] = json!(c.name);
-            }
-            // "ซ่อนระยะห่างของฉัน" hides only the displayed value.
-            if projection::privacy_flag(&raw, "showDistance") != Some(false) {
-                profile["distance"] = json!(distance);
-            }
-            if projection::privacy_flag(&raw, "smartPhotos") == Some(true) {
-                projection::rotate_lead_photo(
-                    &mut profile,
-                    &format!("{}:{}", actor.uid, ranked.id),
-                );
-            }
             profiles.push(profile);
             if profiles.len() == PAGE_SIZE {
                 break;
@@ -366,23 +411,44 @@ pub async fn resolve_visible_profiles(
     if user_ids.len() > 50 || user_ids.iter().any(|s| s.is_empty() || s.len() > 128) {
         return Err(ApiError::invalid("รายการผู้ใช้ไม่ถูกต้อง"));
     }
+    if user_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut tx = begin(state).await?;
     let now = Utc::now().timestamp_millis();
+    let date = today(now);
+    let viewer = sqlx::query_scalar::<_, Value>("SELECT raw FROM profiles WHERE user_id=$1")
+        .bind(actor_uid)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|raw| projection::visible_match_record(&raw));
     let rows = sqlx::query(CANDIDATES)
         .bind(actor_uid)
-        .bind(user_ids)
+        .bind(user_ids.as_slice())
         .bind(false)
         .fetch_all(&mut *tx)
         .await?;
-    let profiles: Vec<Value> = rows
+    let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for row in &rows {
+        if !authorized(row, actor_uid, now) {
+            continue;
+        }
+        let id: String = row.get("user_id");
+        let raw = raw_with_timestamp(row);
+        let value = enrich_discovery_profile(
+            row,
+            &raw,
+            viewer.as_ref(),
+            &date,
+            now,
+            actor_uid,
+            false,
+        );
+        by_id.insert(id, value);
+    }
+    let profiles: Vec<Value> = user_ids
         .iter()
-        .filter(|row| authorized(row, actor_uid, now))
-        .map(|row| {
-            let mut value =
-                projection::discovery_profile(row.get("user_id"), &raw_with_timestamp(row));
-            value["isFaceVerified"] = json!(row.get::<bool, _>("face_verified"));
-            value
-        })
+        .filter_map(|id| by_id.remove(id))
         .collect();
     tx.commit().await?;
     Ok(profiles)

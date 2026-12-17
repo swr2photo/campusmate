@@ -273,7 +273,7 @@ export function AdminSpots({ api, busy, onNotice, onError }: AdminSpotsProps) {
     return result;
   }
 
-  async function syncSpotsOverlayToRemoteConfig(customMap: Record<string, Row>, deletedIds: string[]) {
+  async function syncSpotsOverlayToRemoteConfig(_customMap: Record<string, Row>, deletedIds: string[]) {
     try {
       const settingsRes = await api('settings');
       const etag = settingsRes?.etag || 'missing';

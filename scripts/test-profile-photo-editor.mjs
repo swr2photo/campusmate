@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
+import { canBypassPhotoVerification, galleryAfterPromotion, sameProfilePhoto } from '../src/utils/profilePhoto.js';
 const require = createRequire(import.meta.url), babel = require('@babel/core');
 const file = 'src/screens/ProfilePhotosScreen.js';
+let isAdminProfile;
 function action(path, name, mocks) {
+  isAdminProfile ??= path === file && name !== 'isAdminProfile' ? action(file, 'isAdminProfile', {}) : undefined;
   const source = readFileSync(path, 'utf8');
   const ast = babel.parseSync(source, { configFile: false, babelrc: false, parserOpts: { plugins: ['jsx'] } });
   let found;
@@ -15,16 +18,19 @@ function action(path, name, mocks) {
     for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(walk); else if (value && typeof value === 'object') walk(value);
   }
   walk(ast); assert.ok(found, name);
-  const context = vm.createContext({ setProcessingIndex() {}, prefetchGalleryImage: () => null, ...mocks });
+  const context = vm.createContext({ setProcessingIndex() {}, prefetchGalleryImage: () => null,
+    galleryAfterPromotion, sameProfilePhoto, isAdminProfile, ...mocks });
   vm.runInContext(`globalThis.action = ${source.slice(found.start, found.end)};`, context);
   return context.action;
 }
+const bypassFor = profile => uri => canBypassPhotoVerification(profile, undefined, uri);
 function profileFixture(index = 1, extra = {}) {
   const events = [];
+  const profile = extra.profile ?? { id: 'owner', avatarUri: 'main' };
   let draft = { avatarUri: 'main', gallery: ['old', 'other'] };
-  const session = { index, uri: 'file:///input.jpg', ownerId: 'owner', gallery: [...draft.gallery], replacement: false };
+  const session = { index, uri: 'file:///input.jpg', ownerId: 'owner', gallery: [...draft.gallery], replacement: false, ...extra.session };
   const dependencies = { editingPhotoRef: { current: session }, processingRef: { current: false },
-    profileIdRef: { current: 'owner' }, mountedRef: { current: true }, MAX_PROFILE_PHOTOS: 9,
+    profileIdRef: { current: 'owner' }, mountedRef: { current: true }, MAX_PROFILE_PHOTOS: 9, profile, canBypassVerification: bypassFor(profile),
     compressProfileImage: async () => 'file:///compressed.jpg',
     setProcessing: value => events.push(['processing', value]), setEditingPhoto: value => events.push(['editor', value]),
     setDraft: update => { draft = update(draft); }, closePhotoEditor: () => events.push(['cancel-unchanged']),
@@ -47,11 +53,62 @@ test('main edits dismiss the editor before verifying; the published photo stays 
   assert.equal(f.dependencies.processingRef.current, false);
   assert.equal(f.draft().avatarUri, 'main');
 });
+test('replacing main photo preserves old main photo by prepending it to gallery', async () => {
+  const f = profileFixture(0, {
+    session: { index: 0, uri: 'file:///input.jpg', ownerId: 'owner', gallery: ['old', 'other'], replacement: true, previousAvatarUri: 'main' },
+  });
+  await f.run('file:///new-avatar.jpg');
+  const verify = f.events.findIndex(event => event[0] === 'verify-main');
+  assert.ok(verify >= 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.events[verify])), ['verify-main', 'file:///compressed.jpg', ['main', 'old', 'other']]);
+});
+test('admin replacing main photo bypasses verification and saves with old main photo in gallery', async () => {
+  const f = profileFixture(0, {
+    profile: { id: 'owner', avatarUri: 'main', isAdmin: true },
+    savePhotos: async (...args) => f.events.push(['save-photos', ...args]),
+    session: { index: 0, uri: 'file:///input.jpg', ownerId: 'owner', gallery: ['old', 'other'], replacement: true, previousAvatarUri: 'main' },
+  });
+  await f.run('file:///new-avatar.jpg');
+  const save = f.events.findIndex(event => event[0] === 'save-photos');
+  assert.ok(save >= 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.events[save])), [
+    'save-photos',
+    { avatarUri: 'file:///compressed.jpg', gallery: ['main', 'old', 'other'], isFaceVerified: true },
+    { close: true },
+  ]);
+  assert.equal(f.events.some(event => event[0] === 'verify-main'), false);
+});
 test('a changed main-photo draft retries the save-and-verify path rather than closing as a gallery save', async () => {
   const events = [];
-  const confirm = action(file, 'confirmPhotos', { dirty: true, draft: { avatarUri: 'edited', gallery: [] }, profile: { avatarUri: 'old' },
+  const confirm = action(file, 'confirmPhotos', { dirty: true, draft: { avatarUri: 'edited', gallery: [] }, profile: { avatarUri: 'old' }, canBypassVerification: bypassFor({ avatarUri: 'old' }),
     setMayLeave: assert.fail, savePhotos: assert.fail, verifyMainPhoto: (...args) => events.push(args) });
   await confirm(); assert.deepEqual(events, [['edited', []]]);
+});
+test('an unverified account also swaps its main photo through verification, never a refused direct save', async () => {
+  const events = [];
+  const confirm = action(file, 'confirmPhotos', { dirty: true, draft: { avatarUri: 'b', gallery: ['a'] },
+    profile: { avatarUri: 'a', isFaceVerified: false }, canBypassVerification: bypassFor({ avatarUri: 'a', isFaceVerified: false }), setMayLeave: assert.fail, savePhotos: assert.fail,
+    verifyMainPhoto: (...args) => events.push(args) });
+  await confirm(); assert.deepEqual(JSON.parse(JSON.stringify(events)), [['b', ['a']]]);
+});
+test('making a gallery photo the main photo swaps the two and keeps every photo', () => {
+  let draft = { avatarUri: 'https://m.test/a.jpg', gallery: ['https://m.test/b.jpg', 'https://m.test/c.jpg', 'https://m.test/d.jpg'] };
+  const make = action(file, 'makeMainPhoto', { setSheet() {}, draft, MAX_PROFILE_PHOTOS: 9, showToast() {},
+    setDraft: (next) => { draft = next; } });
+  make(2);
+  assert.deepEqual(JSON.parse(JSON.stringify(draft)), {
+    avatarUri: 'https://m.test/c.jpg',
+    gallery: ['https://m.test/b.jpg', 'https://m.test/a.jpg', 'https://m.test/d.jpg'],
+  });
+});
+test('replacing the main photo of a full gallery never pushes out a gallery photo', async () => {
+  const full = Array.from({ length: 8 }, (_, index) => `https://m.test/${index}.jpg`);
+  const f = profileFixture(0, {
+    session: { index: 0, uri: 'file:///input.jpg', ownerId: 'owner', gallery: full, replacement: true, previousAvatarUri: 'https://m.test/main.jpg' },
+  });
+  await f.run('file:///new-avatar.jpg');
+  const verify = f.events.find(event => event[0] === 'verify-main');
+  assert.deepEqual(JSON.parse(JSON.stringify(verify[2])), full);
 });
 test('remote editing input is downloaded with the current avatar revision and remains local until accepted', async () => {
   const events = [], processingRef = { current: false }, editingPhotoRef = { current: null };
@@ -136,14 +193,25 @@ test('the rendered photo screen has exactly three equal-flex slots per row', () 
   const profile = { id: 'owner', avatarUri: 'main', gallery: ['one', 'two'] };
   const React = { createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useRef: value => ({ current: value }), useEffect() {}, useCallback: value => value };
+    useRef: value => ({ current: value }), useEffect() {}, useCallback: value => value, useMemo: fn => fn() };
   const dependencies = { react: React, 'react-native': { ActivityIndicator: 'ActivityIndicator', Linking: {}, Platform: { OS: 'android' },
     Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', StyleSheet: { create: value => value, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 360 }) },
     'expo-image': { Image: 'Image' }, 'expo-image-picker': {}, 'expo-file-system/legacy': {}, '@expo/ui': { Host: 'Host', RNHostView: 'RNHostView', BottomSheet: 'BottomSheet' },
     'expo-router': { useNavigation: () => ({}) }, 'expo-router/react-navigation': { usePreventRemove() {} },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
-    '../context/AppContext': { useAppProfile: () => ({ profile }), useAppActions: () => ({}) },
+    '../context/AppContext': { useApp: () => ({ user: {} }), useAppProfile: () => ({ profile }), useAppActions: () => ({}) },
+    'react-native-reanimated': {
+      useSharedValue: v => ({ value: v, set: () => {} }),
+      useAnimatedStyle: fn => ({}),
+      withSpring: v => v,
+      default: { View: 'Animated.View' },
+    },
+    'react-native-gesture-handler': (() => {
+      const panProxy = new Proxy({}, { get: () => () => panProxy });
+      return { Gesture: { Pan: () => panProxy }, GestureDetector: 'GestureDetector' };
+    })(),
     '../context/ToastContext': { useToast: () => ({}) }, '../data/profilePhotos': { MAX_PROFILE_PHOTOS: 9 },
+    '../utils/profilePhoto': { sameProfilePhoto: (a, b) => a === b, galleryAfterPromotion, isPrivilegedProfile: () => false, canBypassPhotoVerification: () => false },
     '../theme': { useTheme: () => ({ colors: {}, isDark: false }) },
     '../utils/useRemoteImage': { getImageRequestUri: uri => uri },
   };
@@ -157,8 +225,12 @@ test('the rendered photo screen has exactly three equal-flex slots per row', () 
   }
   walk(tree); assert.equal(rows.length, 3);
   for (const row of rows) { assert.equal(row.props.children.length, 3);
-    for (const child of row.props.children) { const styles = child.props.style({ pressed: false });
-      assert.equal(styles[0].flex, 1); assert.equal(styles[0].aspectRatio, 2 / 3);
+    for (const child of row.props.children) {
+      const rendered = typeof child.type === 'function' ? child.type(child.props) : child;
+      const slot = rendered.type === 'GestureDetector' ? rendered.props.children[0] : rendered;
+      const styles = slot.props?.style;
+      const flat = Array.isArray(styles) ? styles[0] : styles;
+      assert.equal(flat.flex, 1); assert.equal(flat.aspectRatio, 2 / 3);
     }
   }
 });

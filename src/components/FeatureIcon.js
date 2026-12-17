@@ -3,6 +3,7 @@ import React from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SymbolView } from 'expo-symbols';
+import { useTheme } from '../theme';
 
 const ANDROID_ICON_MAP = {
   // Meetup composer and place picker.
@@ -154,7 +155,16 @@ const ANDROID_ICON_MAP = {
   folder: 'folder',
   'folder.fill': 'folder',
   'gearshape.fill': 'settings',
+  'gift.fill': 'gift',
+  gift: 'gift-outline',
+  bolt: 'flash-outline',
+  'bolt.fill': 'flash',
   'graduationcap.fill': 'school',
+  'flashlight.on.fill': 'flashlight',
+  'flashlight.off.fill': 'flashlight-outline',
+  keyboard: 'keypad',
+  qrcode: 'qr-code',
+  'qrcode.viewfinder': 'qr-code-outline',
   'hand.wave.fill': 'hand-left',
   'hand.raised': 'hand-left-outline',
   'hand.raised.fill': 'hand-left',
@@ -385,7 +395,44 @@ export function getAndroidIconName(name) {
   return 'help-circle-outline';
 }
 
+const DARK_SURFACE_WHITE_TINTS = new Set(['#38bdf8', '#60a5fa', '#34d399', '#6ee7b7', '#ffeaa7']);
+
+function parseIconRgb(input) {
+  if (typeof input !== 'string') return null;
+  const s = input.trim();
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      return { r: parseInt(h[0] + h[0], 16), g: parseInt(h[1] + h[1], 16), b: parseInt(h[2] + h[2], 16) };
+    }
+    return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
+  }
+  const rgb = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (rgb) return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) };
+  return null;
+}
+
+// Enforce monochrome black/white/neutral-gray icon tones on Android across all screens.
+function resolveAndroidMonochromeColor(color, colors) {
+  if (!color || typeof color !== 'string') return colors.ink;
+  const normalized = color.trim().toLowerCase();
+  if (DARK_SURFACE_WHITE_TINTS.has(normalized)) return '#FFFFFF';
+  const rgb = parseIconRgb(normalized);
+  if (!rgb) return colors.ink;
+  const max = Math.max(rgb.r, rgb.g, rgb.b);
+  const min = Math.min(rgb.r, rgb.g, rgb.b);
+  const delta = max - min;
+  if (delta <= 20) return color;
+  if (delta <= 34) return colors.inkMuted;
+  const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  if (luminance >= 0.78) return '#FFFFFF';
+  return colors.ink;
+}
+
 export default function FeatureIcon({ color, name, size = 22, style }) {
+  const { colors } = useTheme();
+  const effectiveColor = Platform.OS === 'android' ? resolveAndroidMonochromeColor(color, colors) : color;
   const resolvedName = typeof name === 'object'
     ? (name[Platform.OS] || name.ios || name.android || name.web)
     : name;
@@ -404,7 +451,7 @@ export default function FeatureIcon({ color, name, size = 22, style }) {
         tintColor={color}
         fallback={
           <Ionicons
-            color={color}
+            color={effectiveColor}
             name={getAndroidIconName(resolvedName)}
             size={size}
             style={[{ height: size, width: size }, style]}
@@ -416,7 +463,7 @@ export default function FeatureIcon({ color, name, size = 22, style }) {
 
   return (
     <Ionicons
-      color={color}
+      color={effectiveColor}
       name={getAndroidIconName(resolvedName)}
       size={size}
       style={[{ height: size, width: size }, style]}

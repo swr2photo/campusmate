@@ -40,8 +40,8 @@ export default function UpcomingAppointmentCard() {
           <Text numberOfLines={1} style={[styles.title, { color: colors.ink }]}>{next.meetup?.name || 'จุดนัดพบ'}</Text>
           <Text numberOfLines={1} style={[styles.meta, { color: colors.inkMuted }]}>{details}</Text>
         </View>
-        <View style={[styles.icon, { backgroundColor: colors.primarySoft }]}>
-          <FeatureIcon color={colors.primary} name="calendar.badge.clock" size={18} />
+        <View style={styles.icon}>
+          <FeatureIcon color={colors.ink} name="calendar.badge.clock" size={20} />
         </View>
       </Pressable>
     </PressScale>

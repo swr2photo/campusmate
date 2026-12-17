@@ -33,7 +33,7 @@ test('a hidden public profile does not remove an existing conversation or its hi
   const conversation = { id: 'c-owner-legacy', profileId: 'legacy', participants: ['owner', 'legacy'], lastMessage: 'kept' };
   const unexpected = () => { throw new Error('Public visibility must not modify conversations'); };
   const context = vm.createContext({ RUST_BACKEND: false, Map, Set, Array, console,
-    user: { id: 'owner' }, sharedProfiles: [], decisionProfilesById: new Map(), decisionSnapshots: null,
+    user: { id: 'owner' }, isReady: true, sharedProfiles: [], decisionProfilesById: new Map(), decisionSnapshots: null,
     conversations: [conversation], removedUserIds: new Set(), discoveryProfileFetchesRef: { current: new Set() },
     useEffect: (effect) => effect(), getPublicProfilesByIds: async () => [],
     setConversations: unexpected, setHiddenConversationIds: unexpected, cleanupDeletedUserInteractions: unexpected,

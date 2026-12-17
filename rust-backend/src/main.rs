@@ -26,6 +26,9 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    // redis builds its TLS config from the process-wide rustls provider, and
+    // both ring and aws-lc-rs are compiled in; without a choice it panics.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL required")?;
     let secret = std::env::var("CURSOR_SECRET").context("CURSOR_SECRET required")?;
     let mode = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
@@ -38,6 +41,22 @@ async fn main() -> anyhow::Result<()> {
         sqlx::migrate!().run(&pool).await?;
     }
     let mut state = campusmate_backend::new_state(pool.clone(), secret.into_bytes()).await?;
+    // Optional read replica for lag-tolerant reads. A replica that cannot be
+    // reached at startup is skipped rather than blocking the deploy.
+    if let Some(read_url) = std::env::var("DATABASE_READ_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    {
+        match campusmate_backend::database::runtime_pool(read_url.trim(), false).await {
+            Ok(read_pool) => state.db_read = read_pool,
+            Err(_) => tracing::warn!("read replica unavailable; reads use the primary"),
+        }
+    }
+    if campusmate_backend::kv::init_from_env()? {
+        tracing::info!("rate limits use Redis");
+    }
+    // Audit rows are written in batches off the request path.
+    campusmate_backend::activity::start_audit_writer(pool.clone());
     state.firebase_identity = campusmate_backend::firebase_identity::FirebaseIdentity::from_env()?
         .map(std::sync::Arc::new);
     state.google_identity =
@@ -57,6 +76,8 @@ async fn main() -> anyhow::Result<()> {
     }
     state.media = campusmate_backend::media::MediaServices::from_env()
         .await?
+        .map(std::sync::Arc::new);
+    state.media_signer = campusmate_backend::media_sign::MediaSigner::from_env()
         .map(std::sync::Arc::new);
     // Push delivery runs in the API process; PUSH_WORKER=off moves it elsewhere.
     if std::env::var("PUSH_WORKER").as_deref() != Ok("off") {

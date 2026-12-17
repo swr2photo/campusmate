@@ -1,6 +1,7 @@
 import { useChatImageOutbox } from '../context/ChatImageOutboxContext';
 import { mergeMessageEdit } from '../utils/messageEditState';
 import { isRoomClosed } from '../utils/matchState';
+import { truncateChatName } from '../utils/inboxPresentation';
 import ChatImageUploadBubble from '../components/ChatImageUploadBubble';
 import { Pressable } from '../components/NativePressable';
 import { useChatPresence } from '../context/ChatPresenceContext';
@@ -117,167 +118,28 @@ import {
 import { prefetchBrowseMusicTracks } from '../services/spotifyService';
 import { getFlatListPerformanceConfig } from '../utils/deviceTier';
 import { showAlert } from '../utils/appAlert';
+import { GlassCapsule, GlassIconButton } from '../components/GlassStackHeader';
+import {
+  Avatar,
+  format24Time,
+  formatRelativeTime,
+  formatStatusTime,
+  ImageLinkPreview,
+  messageTimestamp,
+  preferCachedDecryption,
+  ReactionBadge,
+  ResolvedAvatar,
+  sameReply,
+  sameShallowRecord,
+  sameStringArray,
+  toDate,
+} from '../components/chat/chatRoomPrimitives';
+import { createChatRoomExtraStyles } from '../components/chat/chatRoomStyles';
 
 const DOUBLE_TAP_WINDOW_MS = 320;
 const MESSAGE_TIME_REVEAL_THRESHOLD = 28;
 const MESSAGE_TIME_REVEAL_DURATION_MS = 1800;
 const POPULAR_CHAT_EMOJIS = ['😊', '😂', '🥰', '👍', '❤️', '🔥', '🎉', '🥺', '✨', '🙏', '😍', '🤣', '😎', '🙌', '💯', '🥳', '😉', '👋', '😭', '💖'];
-
-function toDate(timestamp) {
-  if (!timestamp) return null;
-  if (timestamp instanceof Date) return isNaN(timestamp.getTime()) ? null : timestamp;
-  if (typeof timestamp === 'number') {
-    const ms = timestamp < 1e11 ? timestamp * 1000 : timestamp;
-    const d = new Date(ms);
-    return isNaN(d.getTime()) ? null : d;
-  }
-  if (typeof timestamp.toDate === 'function') {
-    try {
-      const d = timestamp.toDate();
-      return isNaN(d.getTime()) ? null : d;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof timestamp.seconds === 'number') {
-    const d = new Date(timestamp.seconds * 1000 + (timestamp.nanoseconds ? timestamp.nanoseconds / 1e6 : 0));
-    return isNaN(d.getTime()) ? null : d;
-  }
-  if (typeof timestamp._seconds === 'number') {
-    const d = new Date(timestamp._seconds * 1000 + (timestamp._nanoseconds ? timestamp._nanoseconds / 1e6 : 0));
-    return isNaN(d.getTime()) ? null : d;
-  }
-  if (typeof timestamp === 'string') {
-    const parsed = Date.parse(timestamp);
-    if (!isNaN(parsed)) {
-      return new Date(parsed);
-    }
-    const timeMatch = timestamp.match(/^(\d{1,2}):(\d{2})$/);
-    if (timeMatch) {
-      const d = new Date();
-      d.setHours(parseInt(timeMatch[1], 10), parseInt(timeMatch[2], 10), 0, 0);
-      return d;
-    }
-  }
-  return null;
-}
-
-function messageTimestamp(message) {
-  return message.createdAt || message.time;
-}
-
-function preferCachedDecryption(messages, cachedMessages) {
-  if (!Array.isArray(cachedMessages) || cachedMessages.length === 0) return messages;
-  const cachedById = new Map();
-  cachedMessages.forEach((message) => {
-    if (message?.id) cachedById.set(message.id, message);
-  });
-  return messages.map((message) => {
-    const editing = cachedById.get(message?.id);
-    if (editing?.localEdit) return mergeMessageEdit(editing, message);
-    if (!message?.id || !message.decryptionFailed) return message;
-    const cached = cachedById.get(message.id);
-    if (!cached || cached.decryptionFailed || !cached.text) return message;
-    return {
-      ...message,
-      text: cached.text,
-      mediaUrl: cached.mediaUrl || message.mediaUrl,
-      mediaUrls: cached.mediaUrls || message.mediaUrls,
-      mediaType: cached.mediaType || message.mediaType,
-      audioDuration: cached.audioDuration ?? message.audioDuration,
-      decryptionFailed: false,
-    };
-  });
-}
-
-function format24Time(timestamp) {
-  const date = toDate(timestamp);
-  if (!date || isNaN(date.getTime())) return '';
-  // Thailand is UTC+7 with no daylight saving time
-  const thaiMillis = date.getTime() + 7 * 60 * 60 * 1000;
-  const thaiDate = new Date(thaiMillis);
-  const hours = String(thaiDate.getUTCHours()).padStart(2, '0');
-  const minutes = String(thaiDate.getUTCMinutes()).padStart(2, '0');
-  return `${hours}:${minutes}`;
-}
-
-function formatRelativeTime(timestamp) {
-  const date = toDate(timestamp);
-  if (!date) return '';
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  if (isNaN(diffMs)) return '';
-
-  const diffSec = Math.max(0, Math.floor(diffMs / 1000));
-  const diffMin = Math.floor(diffSec / 60);
-  const diffHour = Math.floor(diffMin / 60);
-  const diffDay = Math.floor(diffHour / 24);
-
-  if (diffSec < 60) {
-    return 'สักครู่';
-  }
-  if (diffMin < 60) {
-    return `${diffMin} นาทีที่แล้ว`;
-  }
-  if (diffHour < 24) {
-    return `${diffHour} ชั่วโมงที่แล้ว`;
-  }
-  if (diffDay === 1) {
-    return '1 วันที่แล้ว';
-  }
-  if (diffDay < 7) {
-    return `${diffDay} วันที่แล้ว`;
-  }
-  if (diffDay < 30) {
-    const weeks = Math.floor(diffDay / 7);
-    return `${weeks} สัปดาห์ที่แล้ว`;
-  }
-  const months = Math.floor(diffDay / 30);
-  if (months < 12) {
-    return `${months || 1} เดือนที่แล้ว`;
-  }
-  return `${Math.floor(months / 12) || 1} ปีที่แล้ว`;
-}
-
-function formatStatusTime(item, mine, isLatest, otherReadAt, otherUnread, mediaViewedAt, hasReadReceipts = false) {
-  const sentDate = toDate(messageTimestamp(item));
-  if (!sentDate) return '';
-  const sentTime = format24Time(sentDate);
-  const editedSuffix = (item.isEdited || item.editedAt) ? ' · แก้ไขแล้ว' : '';
-
-  if (mine && item.sendStatus === 'failed') return 'ส่งไม่สำเร็จ · แตะเพื่อลองใหม่';
-  if (mine && (isLatest || hasReadReceipts)) {
-    if (item.sendStatus === 'queued') return 'รอเชื่อมต่อเพื่อส่ง';
-    if (item.pendingSync) {
-      return 'กำลังส่ง...';
-    }
-    if (isProtectedMedia(item)) {
-      const viewedDate = toDate(mediaViewedAt);
-      if (viewedDate) return `เปิดดูแล้วเมื่อ ${format24Time(viewedDate)}${editedSuffix}`;
-      return `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
-    }
-    const readDate = toDate(otherReadAt);
-    const isReadByOther = Boolean(
-      (readDate && sentDate && readDate.getTime() >= sentDate.getTime())
-      || (typeof otherUnread === 'number' && otherUnread === 0 && otherReadAt)
-    );
-
-    if (isReadByOther) {
-      const readTime = readDate ? format24Time(readDate) : sentTime;
-      return hasReadReceipts ? `✓✓ อ่านแล้วเมื่อ ${readTime}${editedSuffix}` : `อ่านแล้วเมื่อ ${readTime}${editedSuffix}`;
-    }
-
-    if (isLatest) {
-      return hasReadReceipts ? `✓ ส่งแล้วเมื่อ ${sentTime}${editedSuffix}` : `ส่งแล้วเมื่อ ${sentTime}${editedSuffix}`;
-    }
-  }
-
-  if (item.isEdited || item.editedAt) {
-    return 'แก้ไขแล้ว';
-  }
-
-  return '';
-}
 
 export default function ChatRoomScreen() {
   useEffect(() => { void prefetchBrowseMusicTracks().catch(() => {}); }, []);
@@ -1992,9 +1854,13 @@ export default function ChatRoomScreen() {
     return (
       <SafeAreaView style={styles.roomContainer}>
         <View style={styles.roomHeader}>
-          <Pressable accessibilityLabel="ย้อนกลับ" hitSlop={5} onPress={onBack} style={styles.backButton}>
-            <FeatureIcon color={colors.ink} name="chevron.left" size={23} />
-          </Pressable>
+          {Platform.OS === 'android' ? (
+            <GlassIconButton accessibilityLabel="ย้อนกลับ" color={colors.ink} icon="chevron.left" onPress={onBack} size={22} />
+          ) : (
+            <Pressable accessibilityLabel="ย้อนกลับ" hitSlop={5} onPress={onBack} style={styles.backButton}>
+              <FeatureIcon color={colors.ink} name="chevron.left" size={23} />
+            </Pressable>
+          )}
           <Text style={styles.roomName}>ไม่พบห้องสนทนา</Text>
         </View>
         <View style={styles.emptyRoom}>
@@ -2007,14 +1873,18 @@ export default function ChatRoomScreen() {
   return (
     <SafeAreaView style={styles.roomContainer}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         keyboardVerticalOffset={0}
         style={{ flex: 1 }}
       >
         <View style={styles.roomHeader}>
-          <Pressable accessibilityLabel="ย้อนกลับ" hitSlop={5} onPress={onBack} style={styles.backButton}>
-            <FeatureIcon color={colors.ink} name="chevron.left" size={23} />
-          </Pressable>
+          {Platform.OS === 'android' ? (
+            <GlassIconButton accessibilityLabel="ย้อนกลับ" color={colors.ink} icon="chevron.left" onPress={onBack} size={22} />
+          ) : (
+            <Pressable accessibilityLabel="ย้อนกลับ" hitSlop={5} onPress={onBack} style={styles.backButton}>
+              <FeatureIcon color={colors.ink} name="chevron.left" size={23} />
+            </Pressable>
+          )}
           <Pressable
             accessibilityLabel={`ดูโปรไฟล์ของ ${chat.name}`}
             accessibilityRole="button"
@@ -2024,7 +1894,7 @@ export default function ChatRoomScreen() {
             <Avatar avatarColor={chat.avatarColor} cacheScope={chat.profileId} cacheVersion={chat.participantProfiles?.[chat.profileId]?.avatarRevision} colors={colors} emoji={chat.avatar} size={44} uri={chat.avatarUri} />
             <View style={styles.roomIdentity}>
               <View style={styles.headerNameRow}>
-                <Text numberOfLines={1} style={styles.roomName}>{chat.name}</Text>
+                <Text numberOfLines={1} style={styles.roomName}>{truncateChatName(chat.name)}</Text>
                 <ChatStreakBadge animated compact onPress={() => setPetSheetOpen(true)} streak={chat?.streak} />
               </View>
               <Text numberOfLines={1} style={styles.roomSubtitle}>{presence.label || chat.subtitle || 'เพื่อนใน CampusMate'}</Text>
@@ -2042,23 +1912,55 @@ export default function ChatRoomScreen() {
                 <Text style={styles.headerJoinCallText}>เข้าร่วม</Text>
               </Pressable>
             ) : null}
-            {canCall ? (
-              <ChatCallMenuButton
-                colors={colors}
-                onVideoCall={() => startVideoCall(chat, chat?.id)}
-                onVoiceCall={() => startVoiceCall(chat, chat?.id)}
-                style={styles.headerCallBtn}
-              />
-            ) : null}
-            <Pressable
-              accessibilityLabel="ตั้งค่าแชต"
-              accessibilityRole="button"
-              hitSlop={5}
-              onPress={() => setIsSettingsOpen(true)}
-              style={({ pressed }) => [styles.headerMoreBtn, pressed && styles.pressed]}
-            >
-              <FeatureIcon color={colors.ink} name="ellipsis" size={18} />
-            </Pressable>
+            {Platform.OS === 'android' ? (
+              canCall ? (
+                <GlassCapsule>
+                  <ChatCallMenuButton
+                    colors={colors}
+                    onVideoCall={() => startVideoCall(chat, chat?.id)}
+                    onVoiceCall={() => startVoiceCall(chat, chat?.id)}
+                    style={styles.headerGlassActionSlot}
+                  />
+                  <Pressable
+                    accessibilityLabel="ตั้งค่าแชต"
+                    accessibilityRole="button"
+                    hitSlop={4}
+                    onPress={() => setIsSettingsOpen(true)}
+                    style={({ pressed }) => [styles.headerGlassActionSlot, pressed && styles.pressed]}
+                  >
+                    <FeatureIcon color={colors.ink} name="ellipsis" size={18} />
+                  </Pressable>
+                </GlassCapsule>
+              ) : (
+                <GlassIconButton
+                  accessibilityLabel="ตั้งค่าแชต"
+                  color={colors.ink}
+                  icon="ellipsis"
+                  onPress={() => setIsSettingsOpen(true)}
+                  size={18}
+                />
+              )
+            ) : (
+              <>
+                {canCall ? (
+                  <ChatCallMenuButton
+                    colors={colors}
+                    onVideoCall={() => startVideoCall(chat, chat?.id)}
+                    onVoiceCall={() => startVoiceCall(chat, chat?.id)}
+                    style={styles.headerCallBtn}
+                  />
+                ) : null}
+                <Pressable
+                  accessibilityLabel="ตั้งค่าแชต"
+                  accessibilityRole="button"
+                  hitSlop={5}
+                  onPress={() => setIsSettingsOpen(true)}
+                  style={({ pressed }) => [styles.headerMoreBtn, pressed && styles.pressed]}
+                >
+                  <FeatureIcon color={colors.ink} name="ellipsis" size={18} />
+                </Pressable>
+              </>
+            )}
           </View>
         </View>
 
@@ -2664,13 +2566,7 @@ export default function ChatRoomScreen() {
       </KeyboardAvoidingView>
       {isMediaPickerOpen ? (
         <ChatMediaPickerSheet
-          onSelectGif={() => setIsGiphyPickerOpen(true)}
-          onSelectMusic={canUseSpotify ? () => {
-            stopActiveTrackPlayback();
-            setIsSpotifyPickerOpen(true);
-          } : undefined}
           overlay
-          onSelectVideo={handlePickVideo}
           colors={{ ...colors, bg: colors.canvas }}
           isOpen={isMediaPickerOpen}
           onClose={() => setIsMediaPickerOpen(false)}
@@ -2821,73 +2717,6 @@ export default function ChatRoomScreen() {
   );
 }
 
-
-function ImageLinkPreview({ imageUrl, onPreviewImage, mine, colors }) {
-  const { width: screenWidth } = useWindowDimensions();
-  const [loadError, setLoadError] = useState(false);
-  const [aspectRatio, setAspectRatio] = useState(1.33);
-
-  useEffect(() => {
-    if (!imageUrl) return;
-    Image.getSize(
-      imageUrl,
-      (w, h) => {
-        if (w > 0 && h > 0) {
-          setAspectRatio(Math.min(Math.max(w / h, 0.65), 1.85));
-        }
-      },
-      () => setLoadError(true)
-    );
-  }, [imageUrl]);
-
-  if (loadError) return null;
-
-  const { width: cardWidth, height: cardHeight } = chatImageSize(screenWidth, aspectRatio);
-
-  return (
-    <Pressable
-      accessibilityLabel="ดูรูปภาพจากลิงก์"
-      onPress={() => onPreviewImage?.(imageUrl)}
-      style={({ pressed }) => [
-        {
-          borderRadius: 14,
-          overflow: 'hidden',
-          marginBottom: 6,
-          backgroundColor: mine ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.05)',
-          width: cardWidth,
-          height: cardHeight,
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: mine ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.08)',
-        },
-        pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] },
-      ]}
-    >
-      <Image
-        source={{ uri: imageUrl }}
-        style={{ width: '100%', height: '100%' }}
-        resizeMode="cover"
-        onError={() => setLoadError(true)}
-      />
-      <View
-        style={{
-          position: 'absolute',
-          bottom: 5,
-          right: 6,
-          backgroundColor: 'rgba(0, 0, 0, 0.65)',
-          borderRadius: 10,
-          paddingHorizontal: 7,
-          paddingVertical: 2.5,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 3.5,
-        }}
-      >
-        <FeatureIcon color="#FFFFFF" name="photo" size={10} />
-        <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '600' }}>รูปภาพจากลิงก์</Text>
-      </View>
-    </Pressable>
-  );
-}
 
 const ChatMessageItem = React.memo(function ChatMessageItem({
   chat,
@@ -3372,7 +3201,7 @@ function areChatMessageItemPropsEqual(previous, next) {
     && previousItem?.editedAt === nextItem?.editedAt
     && previousItem?.isEdited === nextItem?.isEdited
     && previousItem?.mediaUrl === nextItem?.mediaUrl
-    && JSON.stringify(previousItem?.mediaUrls || []) === JSON.stringify(nextItem?.mediaUrls || [])
+    && sameStringArray(previousItem?.mediaUrls, nextItem?.mediaUrls)
     && previousItem?.mediaType === nextItem?.mediaType
     && previousItem?.viewMode === nextItem?.viewMode
     && previousItem?.videoMode === nextItem?.videoMode
@@ -3385,134 +3214,14 @@ function areChatMessageItemPropsEqual(previous, next) {
     && previousItem?.audioUrl === nextItem?.audioUrl
     && previousItem?.audioDuration === nextItem?.audioDuration
     && previousItem?.forwarded === nextItem?.forwarded
-    && JSON.stringify(previousItem?.reactions || {}) === JSON.stringify(nextItem?.reactions || {})
-    && JSON.stringify(previousItem?.reactionTimes || {}) === JSON.stringify(nextItem?.reactionTimes || {})
-    && JSON.stringify(previousItem?.replyTo || null) === JSON.stringify(nextItem?.replyTo || null)
+    && sameShallowRecord(previousItem?.reactions, nextItem?.reactions)
+    && sameShallowRecord(previousItem?.reactionTimes, nextItem?.reactionTimes)
+    && sameReply(previousItem?.replyTo, nextItem?.replyTo)
     && (toDate(messageTimestamp(previousItem))?.getTime() || 0) === (toDate(messageTimestamp(nextItem))?.getTime() || 0);
 }
 
-const ReactionBadge = React.memo(function ReactionBadge({ count, colors, emojis, styles }) {
-  const popAnim = useRef(new Animated.Value(1)).current;
-  const isFirstMount = useRef(true);
-  const emojiKey = Array.isArray(emojis) ? emojis.join(',') : '';
-  const prevKeyRef = useRef(`${count}:${emojiKey}`);
-
-  useEffect(() => {
-    const currentKey = `${count}:${emojiKey}`;
-    if (isFirstMount.current) {
-      isFirstMount.current = false;
-      prevKeyRef.current = currentKey;
-      return;
-    }
-    if (prevKeyRef.current === currentKey) {
-      return;
-    }
-    prevKeyRef.current = currentKey;
-    popAnim.setValue(0.7);
-    Animated.spring(popAnim, {
-      toValue: 1,
-      friction: 7,
-      tension: 140,
-      useNativeDriver: true,
-    }).start();
-  }, [count, emojiKey, popAnim]);
-
-  const visibleEmojis = (Array.isArray(emojis) ? emojis : []).filter(Boolean).slice(0, 2);
-  const badgeWidth = Math.max(
-    count > 1 ? 34 : 28,
-    18 + (visibleEmojis.length * 13) + (count > 1 ? String(count).length * 6 : 0)
-  );
-  return (
-    <Animated.View style={[styles.reactionBadge, { backgroundColor: colors.card, borderColor: colors.line, minWidth: badgeWidth, transform: [{ scale: popAnim }] }]}>
-      <View style={styles.reactionBadgeEmojiGroup}>
-        {visibleEmojis.map((emoji, index) => (
-          <View key={`${emoji}-${index}`} style={[styles.reactionEmojiPill, { backgroundColor: colors.surfaceRaised }]}>
-            <Text style={styles.reactionBadgeEmoji}>{emoji}</Text>
-          </View>
-        ))}
-      </View>
-      {count > 1 ? (
-        <View style={[styles.reactionBadgeCountPill, { backgroundColor: colors.surfaceRaised }]}>
-          <Text style={[styles.reactionBadgeCount, { color: colors.inkMuted }]}>{count}</Text>
-        </View>
-      ) : null}
-    </Animated.View>
-  );
-});
-
-function Avatar({ avatarColor, cacheScope, cacheVersion, colors, emoji, size, uri }) {
-  const isUrl = typeof uri === 'string' && (uri.startsWith('http') || uri.startsWith('file://') || uri.startsWith('data:'));
-  const remoteUri = useRemoteImage(isUrl ? uri : null, cacheVersion, cacheScope);
-  const displayUri = remoteUri || (isUrl ? uri : null);
-  const resolvedEmoji = emoji || (!isUrl && typeof uri === 'string' && uri.length <= 6 ? uri : null);
-  return <ResolvedAvatar avatarColor={avatarColor} colors={colors} emoji={resolvedEmoji} size={size} uri={displayUri} />;
-}
-
-function ResolvedAvatar({ avatarColor, colors, emoji, size, uri }) {
-  if (uri) {
-    return (
-      <ExpoImage
-        source={{ uri }}
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          overflow: 'hidden',
-        }}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-        transition={0}
-      />
-    );
-  }
-  return (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        backgroundColor: avatarColor || colors.primarySoft || colors.line,
-        alignItems: 'center',
-        justifyContent: 'center',
-        overflow: 'hidden',
-      }}
-    >
-      {emoji ? (
-        <Text style={{ fontSize: size * 0.52 }}>{emoji}</Text>
-      ) : (
-        <FeatureIcon color={colors.inkSoft} name="person.fill" size={size * 0.48} />
-      )}
-    </View>
-  );
-}
-
 const createStyles = (colors, isDark = false) => StyleSheet.create({
-  headerRightActions: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  headerJoinCallPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#00BA51',
-    borderRadius: 20,
-    paddingVertical: 5,
-    paddingHorizontal: 12,
-    marginRight: 6,
-    gap: 4,
-    shadowColor: '#00BA51',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.35,
-    shadowRadius: 5,
-    elevation: 3,
-  },
-  headerJoinCallText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.2,
-  },
+  ...createChatRoomExtraStyles(colors, isDark),
   headerCallBtn: {
     alignItems: 'center',
     backgroundColor: colors.card,
@@ -3521,163 +3230,10 @@ const createStyles = (colors, isDark = false) => StyleSheet.create({
     justifyContent: 'center',
     width: 38,
   },
-  headerMoreBtn: {
-    alignItems: 'center',
-    backgroundColor: colors.card,
-    borderRadius: 19,
-    height: 38,
-    justifyContent: 'center',
-    width: 38,
-  },
-  backButton: {
-    alignItems: 'center',
-    backgroundColor: colors.card,
-    borderRadius: 19,
-    height: 38,
-    justifyContent: 'center',
-    width: 38,
-  },
-  bubble: {
-    borderRadius: 18,
-    maxWidth: '100%',
-    minWidth: 0,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  callBubbleWrapper: {
-    backgroundColor: 'transparent',
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    borderWidth: 0,
-    maxWidth: 280,
-  },
-  trackBubbleWrapper: { backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, overflow: 'visible' },
-  trackBubbleWrapperMine: { alignSelf: 'flex-end' },
-  bubbleText: {
-    color: colors.ink,
-    fontSize: 14.5,
-    includeFontPadding: false,
-    maxWidth: '100%',
-    flexShrink: 1,
-    lineHeight: 20,
-  },
-  composerWrapper: {
-    backgroundColor: 'transparent',
-    borderTopWidth: 0,
-    width: '100%',
-  },
-  composer: {
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    width: '100%',
-    backgroundColor: 'transparent',
-  },
-  dayDivider: { ...type.caption2, color: colors.inkSoft, marginVertical: spacing.md, textAlign: 'center' },
-  emptyRoom: { alignItems: 'center', flex: 1, justifyContent: 'center', paddingVertical: spacing.xxxl },
-  emptyText: { ...type.bodySmall, color: colors.inkSoft, textAlign: 'center' },
-  emptyTitle: { ...type.headline, color: colors.ink, marginBottom: spacing.xs, marginTop: spacing.md },
-  messageContentRow: { alignItems: 'flex-end', flexDirection: 'row', flexShrink: 1, gap: 4, maxWidth: '100%' },
-  messageContentRowMine: { justifyContent: 'flex-end' },
-  messageStack: { flexShrink: 1, maxWidth: '100%', minWidth: 0 },
-  messageStackMine: { alignItems: 'flex-end' },
-  messageStackOther: { alignItems: 'flex-start' },
-  messageBubbleWithReaction: { flexShrink: 1, maxWidth: '100%', minWidth: 0, position: 'relative' },
-  reactionLayer: { minHeight: 22, position: 'relative', zIndex: 2 },
-  reactionLayerMine: { alignSelf: 'flex-start', marginLeft: 8, marginTop: 1 },
-  reactionLayerOther: { alignSelf: 'flex-end', marginRight: 8, marginTop: 1 },
-  messageGroup: { flexGrow: 0, flexShrink: 1, gap: 2, maxWidth: '78%', minWidth: 0 },
-  messageGroupMine: { alignItems: 'flex-end' },
-  messageListWrapper: {
-    flex: 1,
-    position: 'relative',
-    width: '100%',
-  },
-  scrollToBottomBtnContainer: {
-    elevation: 6,
-    position: 'absolute',
-    right: 18,
-    bottom: 16,
-    zIndex: 99,
-  },
-  scrollToBottomBtn: {
-    alignItems: 'center',
-    borderRadius: 22,
-    borderWidth: 1,
-    elevation: 4,
-    height: 44,
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 5,
-    width: 44,
-  },
-  scrollBadge: {
-    alignItems: 'center',
-    borderRadius: 9,
-    height: 18,
-    justifyContent: 'center',
-    minWidth: 18,
-    paddingHorizontal: 4,
-    position: 'absolute',
-    right: -4,
-    top: -4,
-  },
-  scrollBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  messageList: { alignSelf: 'center', maxWidth: 760, paddingBottom: 16, paddingHorizontal: 16, paddingTop: 16, width: '100%' },
-  messageRow: { alignItems: 'flex-end', flexDirection: 'row', gap: 7, marginBottom: 8, position: 'relative', width: '100%' },
-  messageRowMine: { justifyContent: 'flex-end' },
-  dragTimeGutter: {
-    alignItems: 'flex-end',
-    bottom: 0,
-    justifyContent: 'center',
-    position: 'absolute',
-    right: -48,
-    top: 0,
-    width: 46,
-  },
-  dragTimeText: {
-    fontSize: 11,
-    fontWeight: '500',
-    includeFontPadding: false,
-    textAlign: 'right',
-  },
-  messageTime: { ...type.caption2, color: colors.inkSoft, fontSize: 10.5, paddingHorizontal: spacing.xs },
-  messageTimeMine: { textAlign: 'right' },
-  myBubble: { backgroundColor: colors.primary, borderBottomRightRadius: 4 },
-  myBubbleText: { color: '#FFFFFF' },
-  pressed: { opacity: 0.7 },
-  forwardedBubbleLabel: { color: colors.inkSoft, fontSize: 10, fontWeight: '700', marginBottom: 3 },
-  forwardedBubbleLabelMine: { color: 'rgba(255,255,255,0.72)' },
-  replyBubble: { backgroundColor: colors.canvas, borderRadius: 10, marginBottom: 6, paddingHorizontal: 9, paddingVertical: 6 },
-  replyBubbleMine: { backgroundColor: 'rgba(255,255,255,0.16)' },
-  replyBubbleText: { color: colors.inkSoft, fontSize: 11.5, maxWidth: 280 },
-  replyBubbleTextMine: { color: 'rgba(255,255,255,0.76)' },
-  replyComposer: { alignItems: 'center', backgroundColor: colors.canvas, borderTopColor: colors.line, borderTopWidth: 1, flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
-  replyComposerClose: { alignItems: 'center', backgroundColor: colors.card, borderRadius: 15, height: 30, justifyContent: 'center', width: 30 },
-  replyComposerCopy: { backgroundColor: colors.card, borderRadius: radius.sm, flex: 1, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  replyComposerText: { ...type.caption, color: colors.inkSoft, marginTop: 1 },
-  replyComposerTitle: { ...type.caption, color: colors.primary, fontWeight: '800' },
   e2eeBanner: {
     alignItems: 'center',
     alignSelf: 'center',
     backgroundColor: 'rgba(156, 163, 175, 0.12)',
-    borderRadius: 14,
-    flexDirection: 'row',
-    gap: 6,
-    marginBottom: spacing.sm,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  e2eePendingBanner: {
-    alignItems: 'center',
-    alignSelf: 'center',
-    backgroundColor: 'rgba(255, 149, 0, 0.12)',
     borderRadius: 14,
     flexDirection: 'row',
     gap: 6,
@@ -3690,18 +3246,6 @@ const createStyles = (colors, isDark = false) => StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
   },
-  e2eePendingText: {
-    color: '#A15C00',
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  roomContainer: { backgroundColor: colors.canvas, flex: 1 },
-  roomHeader: { alignItems: 'center', borderBottomColor: colors.line, borderBottomWidth: 1, flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  headerPartnerPressable: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: spacing.sm },
-  roomIdentity: { flex: 1 },
-  headerNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  roomName: { ...type.headline, color: colors.ink },
-  roomSubtitle: { fontSize: 11, lineHeight: 14, marginTop: -1, color: colors.inkSoft },
   inputCapsule: {
     minHeight: 46,
     maxHeight: 110,
@@ -3716,52 +3260,6 @@ const createStyles = (colors, isDark = false) => StyleSheet.create({
     borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : colors.line,
     backgroundColor: isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.92)',
     overflow: 'hidden',
-  },
-  capsuleTrailingContainer: {
-    alignItems: 'center',
-    alignSelf: 'flex-end',
-    flexDirection: 'row',
-    flexShrink: 0,
-    height: 36,
-    justifyContent: 'center',
-    marginBottom: 0,
-    minHeight: 36,
-  },
-  capsulePlusLayer: {
-    alignItems: 'center',
-    alignSelf: 'flex-end',
-    borderRadius: 18,
-    flexShrink: 0,
-    height: 36,
-    justifyContent: 'center',
-    marginBottom: 0,
-    marginRight: 4,
-    position: 'relative',
-    width: 36,
-  },
-  capsuleSmileyBtn: {
-    alignItems: 'center',
-    borderRadius: 18,
-    flexShrink: 0,
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  capsuleTextInput: {
-    minWidth: 0,
-    ...type.body,
-    backgroundColor: 'transparent',
-    borderWidth: 0,
-    color: colors.ink,
-    flex: 1,
-    fontSize: 16,
-    ...(Platform.OS === 'ios' ? { lineHeight: 22 } : {}),
-    marginHorizontal: 0,
-    maxHeight: 100,
-    minHeight: 36,
-    paddingHorizontal: 10,
-    paddingVertical: Platform.OS === 'android' ? 2 : 4,
-    textAlignVertical: 'center',
   },
   capsuleSendButton: {
     alignItems: 'center',
@@ -3779,476 +3277,5 @@ const createStyles = (colors, isDark = false) => StyleSheet.create({
     minWidth: 36,
     width: 36,
     paddingHorizontal: 0,
-  },
-  capsuleActionIconBtn: {
-    alignItems: 'center',
-    borderRadius: 18,
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  sendDisabled: { opacity: 0.4 },
-  quickEmojiBar: {
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    paddingVertical: 6,
-    width: '100%',
-  },
-  quickEmojiContent: {
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-  },
-  quickEmojiButton: {
-    alignItems: 'center',
-    borderRadius: 18,
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  quickEmojiChar: {
-    fontSize: 22,
-    includeFontPadding: false,
-    textAlign: 'center',
-  },
-  reactionBadge: {
-    alignItems: 'center',
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    flexShrink: 0,
-    height: 22,
-    justifyContent: 'center',
-    paddingHorizontal: 3,
-    gap: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.16,
-    shadowRadius: 3,
-    elevation: 2,
-  },
-  reactionBadgePressed: { opacity: 0.72, transform: [{ scale: 0.94 }] },
-  reactionBadgeEmojiGroup: { alignItems: 'center', flexDirection: 'row', gap: 2 },
-  reactionEmojiPill: { alignItems: 'center', borderRadius: 9, height: 18, justifyContent: 'center', minWidth: 18, paddingHorizontal: 1 },
-  reactionBadgeEmoji: {
-    fontSize: 12,
-    includeFontPadding: false,
-    lineHeight: 15,
-    textAlign: 'center',
-  },
-  reactionBadgeCount: {
-    fontSize: 9,
-    fontWeight: '700',
-    includeFontPadding: false,
-    minWidth: 8,
-    textAlign: 'center',
-  },
-  reactionBadgeCountPill: { alignItems: 'center', borderRadius: 9, height: 18, justifyContent: 'center', minWidth: 18, paddingHorizontal: 3 },
-  theirBubble: { backgroundColor: colors.card, borderBottomLeftRadius: 4, borderWidth: 1, borderColor: colors.line },
-  pinnedMeetupContainer: {
-    backgroundColor: colors.canvas,
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    zIndex: 10,
-  },
-  chatMeetupCard: {
-    backgroundColor: colors.card,
-    borderColor: colors.line,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    padding: spacing.sm,
-  },
-  chatMeetupCardCompact: {
-    paddingVertical: 6,
-    paddingHorizontal: spacing.sm,
-  },
-  chatMeetupHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.xs,
-  },
-  chatMeetupIcon: {
-    alignItems: 'center',
-    backgroundColor: colors.primarySoft,
-    borderRadius: 14,
-    height: 28,
-    justifyContent: 'center',
-    width: 28,
-  },
-  chatMeetupEyebrow: { ...type.caption2, color: colors.primary, fontWeight: '800' },
-  chatMeetupTitle: { ...type.subheadline, color: colors.ink, fontWeight: '800' },
-  chatMeetupCompactTime: { ...type.caption2, color: colors.inkMuted, marginTop: 1 },
-  chatMeetupFullBadge: { backgroundColor: 'rgba(255,100,100,0.15)', borderRadius: radius.full, paddingHorizontal: 6, paddingVertical: 1 },
-  chatMeetupFullText: { ...type.caption2, color: '#FF453A', fontWeight: '800', fontSize: 10 },
-  chatMeetupOpenBadge: { backgroundColor: colors.primarySoft, borderRadius: radius.full, paddingHorizontal: 6, paddingVertical: 1 },
-  chatMeetupOpenText: { ...type.caption2, color: colors.primary, fontWeight: '800', fontSize: 10 },
-  chatMeetupMiniBtn: {
-    alignItems: 'center',
-    backgroundColor: colors.primary,
-    borderRadius: radius.full,
-    flexDirection: 'row',
-    gap: 4,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-  },
-  chatMeetupMiniBtnAccepted: { backgroundColor: '#34C759' },
-  chatMeetupMiniBtnDisabled: { backgroundColor: colors.line, opacity: 0.6 },
-  chatMeetupMiniBtnText: { ...type.caption, color: '#FFFFFF', fontWeight: '700' },
-  expandToggleBtn: {
-    alignItems: 'center',
-    backgroundColor: colors.line,
-    borderRadius: 14,
-    height: 28,
-    justifyContent: 'center',
-    width: 28,
-  },
-  chatMeetupExpandedBody: {
-    borderTopColor: colors.line,
-    borderTopWidth: 1,
-    marginTop: spacing.xs,
-    paddingTop: spacing.xs,
-  },
-  chatMeetupMeta: { flexDirection: 'column', gap: 4, marginVertical: spacing.xs, paddingHorizontal: 2 },
-  chatMeetupInfoRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
-  chatMeetupTime: { ...type.caption, color: colors.inkMuted },
-  chatMeetupCount: { ...type.caption, color: colors.ink, fontWeight: '700' },
-  chatMeetupBtn: { alignItems: 'center', backgroundColor: colors.primary, borderRadius: radius.full, justifyContent: 'center', marginTop: spacing.xs, paddingVertical: spacing.sm },
-  chatMeetupBtnAccepted: { backgroundColor: '#34C759' },
-  chatMeetupBtnDisabled: { backgroundColor: colors.line, opacity: 0.6 },
-  chatMeetupBtnText: { ...type.subheadline, color: '#FFFFFF', fontWeight: '800' },
-  chatMeetupBtnTextAccepted: { color: '#FFFFFF' },
-  capsuleActionsRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexShrink: 0,
-    gap: 4,
-    paddingRight: 4,
-  },
-  capsuleActionIconBtn: {
-    alignItems: 'center',
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  voiceRecordingBarContainer: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 8,
-    width: '100%',
-  },
-  voiceCancelCircleBtn: {
-    alignItems: 'center',
-    backgroundColor: '#3B5AFE',
-    borderRadius: 20,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
-  voiceWaveCapsule: {
-    alignItems: 'center',
-    backgroundColor: '#3B5AFE',
-    borderRadius: 22,
-    flex: 1,
-    flexDirection: 'row',
-    gap: 6,
-    height: 44,
-    paddingHorizontal: 8,
-  },
-  voiceControlWhiteCircle: {
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    height: 32,
-    justifyContent: 'center',
-    width: 32,
-  },
-  voiceControlWhiteCircleDark: {
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-  },
-  voiceDurationBadge: {
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    justifyContent: 'center',
-    minWidth: 44,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-  },
-  voiceDurationBadgeDark: {
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-  },
-  voiceDurationText: {
-    color: '#3B5AFE',
-    fontSize: 12,
-    fontWeight: '700',
-    includeFontPadding: false,
-  },
-  voiceDurationTextDark: {
-    color: '#FFFFFF',
-  },
-  voiceSendCircleBtn: {
-    alignItems: 'center',
-    backgroundColor: '#3B5AFE',
-    borderRadius: 20,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
-  inputCapsuleRecording: {
-    borderColor: '#EF4444',
-    borderWidth: 1.5,
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-  },
-  recordingPulseRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flex: 1,
-    gap: 8,
-  },
-  recordingDot: {
-    backgroundColor: '#EF4444',
-    borderRadius: 5,
-    height: 10,
-    width: 10,
-  },
-  recordingTimerText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  recordingPromptText: {
-    fontSize: 12,
-    marginLeft: 4,
-  },
-  recordingActionRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 12,
-  },
-  capsuleIconBtn: {
-    alignItems: 'center',
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  clipboardBanner: {
-    alignItems: 'center',
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    flexDirection: 'row',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  clipboardBannerLeft: {
-    alignItems: 'center',
-    flex: 1,
-    flexDirection: 'row',
-    gap: 8,
-  },
-  clipboardBannerText: {
-    ...type.bodySmall,
-    flex: 1,
-    fontWeight: '600',
-  },
-  clipboardPasteBtn: {
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  clipboardPasteBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  clipboardCloseBtn: {
-    alignItems: 'center',
-    borderRadius: 14,
-    height: 28,
-    justifyContent: 'center',
-    width: 28,
-  },
-  imagePreviewBar: {
-    alignItems: 'center',
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    flexDirection: 'row',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  imagePreviewThumb: {
-    borderRadius: 8,
-    height: 48,
-    width: 48,
-  },
-  imagePreviewInfo: {
-    flex: 1,
-  },
-  imagePreviewTitle: {
-    ...type.bodySmall,
-    fontWeight: '700',
-  },
-  imagePreviewSubtitle: {
-    ...type.caption,
-    marginTop: 2,
-  },
-  imagePreviewEdit: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceRaised || 'rgba(0,0,0,0.05)',
-    borderRadius: 14,
-    height: 28,
-    justifyContent: 'center',
-    marginRight: 6,
-    width: 28,
-  },
-  imagePreviewClose: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceRaised || 'rgba(0,0,0,0.05)',
-    borderRadius: 14,
-    height: 28,
-    justifyContent: 'center',
-    width: 28,
-  },
-  imageBubble: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    borderRadius: 18,
-    borderWidth: 0,
-    elevation: 0,
-    overflow: 'hidden',
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    shadowOpacity: 0,
-  },
-  stackedImageBubble: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    borderRadius: 18,
-    borderWidth: 0,
-    elevation: 0,
-    overflow: 'visible',
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    shadowOpacity: 0,
-  },
-  bubbleImageContainer: {
-    borderRadius: 18,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  imageExpandBadge: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-    borderRadius: 12,
-    bottom: 8,
-    height: 24,
-    justifyContent: 'center',
-    position: 'absolute',
-    right: 8,
-    width: 24,
-  },
-  bubbleImage: {
-    borderRadius: 18,
-    height: 180,
-    maxWidth: 240,
-    width: 230,
-  },
-  bubbleCaptionText: {
-    marginTop: 6,
-    paddingHorizontal: 6,
-  },
-  fullscreenImageViewer: {
-    backgroundColor: '#000000',
-    flex: 1,
-    justifyContent: 'center',
-  },
-  fullscreenHeader: {
-    left: 0,
-    position: 'absolute',
-    right: 0,
-    top: 0,
-    zIndex: 10,
-  },
-  fullscreenHeaderRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    width: '100%',
-  },
-  fullscreenCloseBtn: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    borderRadius: 20,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
-  fullscreenCounterBadge: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    borderColor: 'rgba(255, 255, 255, 0.25)',
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  fullscreenCounterText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  fullscreenNavBtn: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-    borderColor: 'rgba(255, 255, 255, 0.25)',
-    borderRadius: 22,
-    borderWidth: StyleSheet.hairlineWidth,
-    height: 44,
-    justifyContent: 'center',
-    marginTop: -22,
-    position: 'absolute',
-    top: '50%',
-    width: 44,
-    zIndex: 20,
-  },
-  fullscreenNavLeft: {
-    left: 16,
-  },
-  fullscreenNavRight: {
-    right: 16,
-  },
-  fullscreenImage: {
-    height: '100%',
-    width: '100%',
-  },
-  gifCapsuleBadge: {
-    alignItems: 'center',
-    borderRadius: 6,
-    borderWidth: 1.5,
-    height: 20,
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  trackBubble: { alignItems: 'center', borderRadius: 14, flexDirection: 'row', gap: 10, maxWidth: 260, minWidth: 200, padding: 10 },
-  trackBubbleMine: { backgroundColor: 'rgba(255,255,255,0.14)' },
-  trackBubbleTheirs: { backgroundColor: colors.surfaceRaised },
-  trackBubbleArt: { borderRadius: 8, height: 52, width: 52 },
-  trackBubbleArtFallback: { alignItems: 'center', justifyContent: 'center' },
-  trackBubbleMeta: { flex: 1, minWidth: 0 },
-  trackBubbleName: { color: colors.ink, fontSize: 14, fontWeight: '800' },
-  trackBubbleNameMine: { color: '#FFFFFF' },
-  trackBubbleArtists: { color: colors.inkMuted, fontSize: 12, fontWeight: '600', marginTop: 2 },
-  trackBubbleArtistsMine: { color: 'rgba(255,255,255,0.75)' },
-  trackBubbleCta: { color: colors.accentText, fontSize: 11, fontWeight: '800', marginTop: 4 },
-  trackBubbleCtaMine: { color: 'rgba(255,255,255,0.9)' },
-  gifCapsuleBadgeText: {
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 0.5,
   },
 });

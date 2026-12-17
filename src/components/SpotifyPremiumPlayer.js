@@ -41,7 +41,7 @@ const SpotifyPremiumPlayer = forwardRef(function SpotifyPremiumPlayer(
   window.onSpotifyWebPlaybackSDKReady = () => {
     player = new Spotify.Player({
       name: 'CampusMate Player',
-      getOAuthToken: cb => { cb('${accessToken}'); },
+      getOAuthToken: cb => { cb(${JSON.stringify(accessToken)}); },
       volume: 1.0,
     });
 

@@ -61,7 +61,7 @@ fn note(data: &Value) -> String {
         .collect()
 }
 
-async fn audit(
+pub(crate) async fn audit(
     tx: &mut PgConnection,
     actor: &str,
     action: &str,
@@ -933,6 +933,14 @@ pub async fn console(
             tx.commit().await?;
             Ok(json!({"success":true,"uid":uid,"isAdmin":next}))
         }
+        "listPromoCampaigns" => crate::promo::admin_list(state, &actor.uid, data).await,
+        "createPromoCampaign" => crate::promo::admin_create(state, &actor.uid, data).await,
+        "updatePromoCampaign" => crate::promo::admin_update(state, &actor.uid, data).await,
+        "togglePromoCampaign" => crate::promo::admin_toggle(state, &actor.uid, data).await,
+        "deletePromoCampaign" => crate::promo::admin_delete(state, &actor.uid, data).await,
+        "promoCampaignRedemptions" => {
+            crate::promo::admin_redemptions(state, &actor.uid, data).await
+        }
         "grantPlus" => {
             let uid = id(&data["uid"])?;
             let until = data["activeUntil"].as_i64().filter(|v| *v > Utc::now().timestamp_millis())
@@ -1688,10 +1696,13 @@ pub async fn console(
         }
         "serviceStatus" => {
             let (maintenance, revision) = config(state, service_status::CONFIG_ID).await?;
+            let (web_system, web_system_revision) = config(state, crate::web_system::CONFIG_ID).await?;
             Ok(json!({
                 "status": service_status::snapshot(state).await,
                 "maintenance": maintenance.unwrap_or(json!({})),
                 "revision": revision,
+                "webSystem": web_system.unwrap_or(json!({})),
+                "webSystemRevision": web_system_revision,
                 "feedback": {
                     "new": count(state, "SELECT count(*) FROM app_feedback WHERE status='new'").await?,
                     "bugsLastHour": count(state, "SELECT count(*) FROM app_feedback WHERE kind='bug' AND created_at>now()-interval '1 hour'").await?,
@@ -1711,6 +1722,23 @@ pub async fn console(
             // Takes effect on the next request, not after the cache expires.
             service_status::invalidate();
             Ok(saved)
+        }
+        "saveWebSystem" => {
+            let (current, _) = config(state, crate::web_system::CONFIG_ID).await?;
+            let version = current
+                .as_ref()
+                .and_then(|value| value["clientResetVersion"].as_i64())
+                .unwrap_or(0);
+            let patch = crate::web_system::validate(&data["webSystem"], version)?;
+            save_config(
+                state,
+                &actor.uid,
+                crate::web_system::CONFIG_ID,
+                &data["revision"],
+                patch,
+                true,
+            )
+            .await
         }
         "resetAutoProtect" => {
             let mut tx = state.db.begin().await?;
@@ -1819,12 +1847,34 @@ pub async fn console(
             let (remote, etag) = config(state, "remoteConfig").await?;
             let (ops, ops_revision) = config(state, "adminOperations").await?;
             let (trial, trial_revision) = config(state, "plusTrial").await?;
+            let (plus_features, plus_features_revision) = config(state, "plusFeatures").await?;
             Ok(
                 json!({"version":version.unwrap_or(json!({})),"revision":revision,"features":remote.clone().unwrap_or(json!({})),"etag":etag,
                 "remoteParameters":remote.unwrap_or(json!({})),"remoteConditions":[],"opsConfig":operations(ops.as_ref()),"opsRevision":ops_revision,"plusTrial":trial.unwrap_or(json!({})),"plusTrialRevision":trial_revision,
+                "plusFeatures": crate::policy::normalize_plus_features_map(plus_features.as_ref()),"plusFeaturesRevision":plus_features_revision,
                 "systemInfo":{"projectId":"campusmate-rust","region":"sin","emailSenderConfigured":true,"mediaSigningConfigured":state.media.is_some(),
                     "notificationProvider":"Expo Push","encryption":"E2EE","configRefreshMinutes":60}}),
             )
+        }
+        "savePlusFeatures" => {
+            let obj = data["features"]
+                .as_object()
+                .ok_or_else(|| ApiError::invalid("ค่าสิทธิ์ Plus ไม่ถูกต้อง"))?;
+            for (k, v) in obj {
+                if !crate::policy::PLUS_FEATURES.contains(&k.as_str()) || !v.is_boolean() {
+                    return Err(ApiError::invalid(format!("ฟีเจอร์ Plus ไม่ถูกต้อง: {k}")));
+                }
+            }
+            let normalized = crate::policy::normalize_plus_features_map(Some(&json!({"features": obj})));
+            save_config(
+                state,
+                &actor.uid,
+                "plusFeatures",
+                &data["revision"],
+                json!({ "features": normalized }),
+                false,
+            )
+            .await
         }
         "saveVersion" => {
             save_config(

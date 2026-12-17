@@ -10,8 +10,8 @@ import { SkeletonRows } from './SkeletonRows';
 function SyncNotice({ colors, empty, retry }) {
   return <View accessibilityLiveRegion="polite" style={{ alignItems: 'center', backgroundColor: colors.surfaceContainerLow || colors.card,
     borderRadius: 18, flexDirection: 'row', gap: 12, marginHorizontal: 12, marginVertical: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-    <View style={{ alignItems: 'center', backgroundColor: colors.primarySoft, borderRadius: 18, height: 36, justifyContent: 'center', width: 36 }}>
-      <FeatureIcon color={colors.accentText || colors.primary} name="arrow.triangle.2.circlepath" size={17} />
+    <View style={{ alignItems: 'center', height: 28, justifyContent: 'center', width: 28 }}>
+      <FeatureIcon color={colors.ink} name="arrow.triangle.2.circlepath" size={18} />
     </View>
     <View style={{ flex: 1, gap: 2 }}>
       <Text style={{ color: colors.ink, fontSize: 15, fontWeight: '700' }}>กำลังเชื่อมต่อแชตใหม่</Text>

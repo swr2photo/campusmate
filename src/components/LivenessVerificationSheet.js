@@ -380,8 +380,8 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
               <View accessibilityRole="list" style={styles.stepGrid}>
                 {STEPS.map(([stepIcon, heading, caption]) => (
                   <View key={heading} accessible accessibilityLabel={`${heading} ${caption}`} style={[styles.stepTile, { backgroundColor: card }]}>
-                    <View style={[styles.stepIcon, { backgroundColor: colors.primarySoft }]}>
-                      <FeatureIcon name={stepIcon} size={15} color={colors.accentText} />
+                    <View style={styles.stepIcon}>
+                      <FeatureIcon name={stepIcon} size={18} color={colors.ink} />
                     </View>
                     <View style={styles.body}>
                       <Text numberOfLines={2} style={[styles.stepTitle, { color: ink }]}>{heading}</Text>
@@ -393,8 +393,8 @@ export default function LivenessVerificationSheet({ visible, onClose, onSuccess,
 
               {/* Photosensitivity warning and its opt-out in one row. */}
               <View style={[styles.flashRow, { backgroundColor: card }]}>
-                <View style={[styles.stepIcon, { backgroundColor: colors.amberSoft }]}>
-                  <FeatureIcon name="eye.slash.fill" size={15} color={colors.amber} />
+                <View style={styles.stepIcon}>
+                  <FeatureIcon name="eye.slash.fill" size={18} color={colors.ink} />
                 </View>
                 <View style={styles.body}>
                   <Text style={[styles.stepTitle, { color: ink }]}>ตรวจแบบไม่มีแสงกะพริบ</Text>

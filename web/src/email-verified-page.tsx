@@ -1,7 +1,7 @@
-import { Skeleton } from '@/components/ui/skeleton';
+import { Skeleton, SkeletonLines } from '@/components/ui/skeleton';
 import { useEffect, useMemo, useState } from 'react';
 import { applyActionCode, checkActionCode } from 'firebase/auth';
-import { CircleAlert, MailCheck, ShieldCheck } from 'lucide-react';
+import { CircleAlert, Globe, Home, MailCheck, ShieldCheck, Smartphone } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -133,11 +133,16 @@ export function EmailVerifiedPage() {
           { label: 'ตรวจ Inbox, Junk และ Quarantine ของ Outlook' },
         ];
 
+  const isInvalid = status === 'invalid';
+
   return (
     <HostedShell
       eyebrow="การยืนยันตัวตน"
-      title="ยืนยันอีเมล"
+      title={isInvalid ? 'ลิงก์ยืนยันอีเมลไม่พร้อมใช้งาน' : 'ยืนยันอีเมล'}
       description={description}
+      badgeText={isInvalid ? 'ลิงก์ไม่ถูกต้อง' : 'การเชื่อมต่อปลอดภัย'}
+      badgeTone={isInvalid ? 'destructive' : 'default'}
+      badgeIcon={isInvalid ? <CircleAlert className="size-3.5" aria-hidden /> : undefined}
       footer={
         <>
           ลิงก์ยืนยันใช้ได้ครั้งเดียวและมีระยะเวลาจำกัด
@@ -148,9 +153,11 @@ export function EmailVerifiedPage() {
     >
       <Card className="mt-8">
         <CardHeader>
-          <div className="flex items-center gap-2 text-muted-foreground">
+          <div className={`flex items-center gap-2 ${isInvalid ? 'text-destructive' : 'text-muted-foreground'}`}>
             {status === 'loading' ? (
               <Skeleton className="size-4 rounded-full" />
+            ) : isInvalid ? (
+              <CircleAlert className="size-4" />
             ) : isRecover ? (
               <ShieldCheck className="size-4" />
             ) : (
@@ -163,18 +170,52 @@ export function EmailVerifiedPage() {
         </CardHeader>
         <CardContent className="grid gap-5">
           {status === 'loading' ? (
-            <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังตรวจสอบลิงก์…</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
+            <SkeletonLines lines={3} className="py-2" />
           ) : status === 'invalid' ? (
-            <Alert variant="destructive">
-              <CircleAlert />
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
+            <>
+              <Alert variant="destructive">
+                <CircleAlert className="size-4" />
+                <AlertDescription>{error || 'ลิงก์นี้หมดอายุหรือถูกใช้งานไปแล้ว กรุณาขอลิงก์ใหม่จากในแอป CampusMate'}</AlertDescription>
+              </Alert>
+              <HostedSteps items={steps} />
+              <div className="flex flex-wrap gap-2.5">
+                <Button asChild size="lg" className="flex-1">
+                  <a href={APP_LINK}>
+                    <Smartphone className="size-4" aria-hidden />
+                    เปิดแอป CampusMate
+                  </a>
+                </Button>
+                <Button asChild variant="outline" size="lg" className="flex-1">
+                  <a href="/app">
+                    <Globe className="size-4" aria-hidden />
+                    เข้าสู่ระบบบนเว็บ
+                  </a>
+                </Button>
+                <Button asChild variant="ghost" size="lg" className="w-full sm:w-auto">
+                  <a href="/">
+                    <Home className="size-4" aria-hidden />
+                    หน้าหลัก
+                  </a>
+                </Button>
+              </div>
+            </>
           ) : (
             <>
               <HostedSteps items={steps} />
-              <Button asChild size="lg" className="w-full">
-                <a href={APP_LINK}>เปิดแอป CampusMate</a>
-              </Button>
+              <div className="flex flex-wrap gap-2.5">
+                <Button asChild size="lg" className="flex-1">
+                  <a href={APP_LINK}>
+                    <Smartphone className="size-4" aria-hidden />
+                    เปิดแอป CampusMate
+                  </a>
+                </Button>
+                <Button asChild variant="outline" size="lg" className="flex-1">
+                  <a href="/app">
+                    <Globe className="size-4" aria-hidden />
+                    เปิดเว็บแอป
+                  </a>
+                </Button>
+              </div>
             </>
           )}
         </CardContent>

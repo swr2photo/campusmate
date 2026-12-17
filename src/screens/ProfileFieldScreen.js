@@ -156,8 +156,8 @@ function FieldPage({ children, footer, intro }) {
       >
         {intro ? (
           <View style={[styles.introCard, { backgroundColor: colors.card, borderColor: colors.line, borderWidth: isDark ? 0 : StyleSheet.hairlineWidth }]}>
-            <View style={[styles.introIcon, { backgroundColor: color ? `${color}26` : colors.primarySoft }]}>
-              <FeatureIcon color={tint} name={icon} size={20} />
+            <View style={styles.introIcon}>
+              <FeatureIcon color={colors.ink} name={icon} size={22} />
             </View>
             <Text style={[styles.intro, { color: colors.inkMuted }]}>{intro}</Text>
           </View>

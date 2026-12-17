@@ -49,7 +49,7 @@ export function FaceVerificationGate({ profile, children, onProfileChange, onSig
   if (!status) {
     if (failed) {
       return (
-        <div className="grid min-h-dvh place-items-center bg-background px-6 text-center text-foreground">
+        <div className="grid min-h-(--cm-app-h) place-items-center bg-background px-6 text-center text-foreground">
           <div className="flex max-w-xs flex-col items-center gap-4">
             <p className="text-lg font-black">ตรวจสถานะการยืนยันใบหน้าไม่สำเร็จ</p>
             <button type="button" onClick={() => setAttempt((n) => n + 1)} className="rounded-full bg-primary px-6 py-3 text-sm font-bold text-primary-foreground">
@@ -60,11 +60,11 @@ export function FaceVerificationGate({ profile, children, onProfileChange, onSig
         </div>
       );
     }
-    return <div className="grid min-h-dvh place-items-center bg-background" role="status" aria-label="กำลังตรวจสอบ" />;
+    return <div className="grid min-h-(--cm-app-h) place-items-center bg-background" role="status" aria-label="กำลังตรวจสอบ" />;
   }
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-background px-6 text-center text-foreground">
+    <div className="grid min-h-(--cm-app-h) place-items-center bg-background px-6 text-center text-foreground">
       <div className="flex max-w-sm flex-col items-center gap-4">
         <span className="grid size-14 place-items-center rounded-full bg-primary/10 text-primary">
           <ScanFace size={26} />

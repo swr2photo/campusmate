@@ -15,7 +15,7 @@ import Text from '../components/AppText';
 import FeatureIcon from '../components/FeatureIcon';
 import FaceVerificationModal from '../components/FaceVerificationModal';
 import ChatImageEditorModal from '../components/ChatImageEditorModal';
-import { useApp, useAppActions, useAppProfile } from '../context/AppContext';
+import { useAppActions, useAppProfile } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { MAX_PROFILE_PHOTOS } from '../data/profilePhotos';
 import { useTheme } from '../theme';
@@ -198,8 +198,7 @@ function SortablePhotoSlot({
 
 export default function ProfilePhotosScreen({ onClose }) {
   const { colors, isDark } = useTheme();
-  const { profile } = useAppProfile();
-  const { user } = useApp() || {};
+  const { profile, user } = useAppProfile();
   const { saveProfile, markFaceVerified, refetchProfile } = useAppActions();
   const isPrivileged = isPrivilegedProfile(profile, user);
   const canBypassVerification = useCallback((candidateUri) => canBypassPhotoVerification(profile, user, candidateUri), [profile, user]);
@@ -853,8 +852,8 @@ export default function ProfilePhotosScreen({ onClose }) {
           onPress={() => Platform.OS === 'ios' ? showTips() : setSheet('tips')}
           style={({ pressed }) => [styles.tipsCard, { backgroundColor: colors.card, borderColor: colors.line, borderWidth: isDark ? 0 : StyleSheet.hairlineWidth }, pressed && styles.pressed]}
         >
-          <View style={[styles.tipsIcon, { backgroundColor: colors.amberSoft }]}>
-            <FeatureIcon name="lightbulb.fill" size={18} color={colors.amber} />
+          <View style={styles.tipsIcon}>
+            <FeatureIcon name="lightbulb.fill" size={20} color={colors.ink} />
           </View>
           <View style={styles.tipsCopy}>
             <Text style={[styles.tipsTitle, { color: colors.ink }]}>โดดเด่นด้วยเคล็ดลับเลือกรูป</Text>

@@ -349,8 +349,8 @@ function PlaceCard({ colors, disabled, onPick, reduceMotion, spot }) {
       <PressScale>
         <Pressable accessibilityLabel="เลือกสถานที่บนแผนที่" accessibilityRole="button" disabled={disabled} onPress={onPick}
           style={[styles.placeEmpty, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
-          <View style={[styles.placeEmptyIcon, { backgroundColor: colors.card }]}>
-            <FeatureIcon color={colors.primary} name="map.fill" size={22} />
+          <View style={styles.placeEmptyIcon}>
+            <FeatureIcon color={colors.ink} name="map.fill" size={24} />
           </View>
           <View style={styles.flex}>
             <Text style={[styles.placeName, { color: colors.ink }]}>เลือกบนแผนที่</Text>

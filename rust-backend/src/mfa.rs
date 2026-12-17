@@ -1604,18 +1604,42 @@ pub async fn respond_approval(
         ));
     }
     let challenge_id: Uuid = approval.get("challenge_id");
-    let challenge_live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM mfa_challenges WHERE id=$1 AND user_id=$2 AND used_at IS NULL AND expires_at>now() AND failures<5 FOR UPDATE)",
+    let responder_family: Uuid =
+        sqlx::query_scalar("SELECT family_id FROM sessions WHERE access_hash=$1")
+            .bind(auth::bearer_hash(&headers)?)
+            .fetch_one(&mut *tx)
+            .await?;
+    let challenge = sqlx::query(
+        "SELECT kind, family_id FROM mfa_challenges
+         WHERE id=$1 AND user_id=$2 AND used_at IS NULL AND expires_at>now() AND failures<5
+         FOR UPDATE",
     )
     .bind(challenge_id)
     .bind(&user.uid)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !challenge_live {
-        return Err(ApiError::new(
-            "deadline-exceeded",
-            "คำขอเข้าสู่ระบบนี้หมดอายุแล้ว",
-        ));
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::new("deadline-exceeded", "คำขอเข้าสู่ระบบนี้หมดอายุแล้ว"))?;
+    let challenge_kind: String = challenge.get("kind");
+    let challenge_family: Uuid = challenge.get("family_id");
+    if next_status == "approved" {
+        if responder_family == challenge_family {
+            return Err(ApiError::new(
+                "failed-precondition",
+                "ไม่สามารถอนุมัติคำขอจากอุปกรณ์เดียวกับที่ร้องขอได้",
+            ));
+        }
+        if challenge_kind == "disable" {
+            let trusted_responder: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM mfa_families WHERE family_id=$1 AND user_id=$2)",
+            )
+            .bind(responder_family)
+            .bind(&user.uid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !trusted_responder {
+                return Err(denied());
+            }
+        }
     }
     sqlx::query("UPDATE mfa_login_approvals SET status=$2,decided_at=now() WHERE id=$1")
         .bind(approval_id)

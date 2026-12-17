@@ -10,8 +10,84 @@ type UploadTicket = {
   success?: boolean;
   uploadUrl?: string;
   downloadUrl?: string;
+  signedDownloadUrl?: string;
   uploadHeaders?: Record<string, string>;
 };
+
+const CAMPUSMATE_CDN_HOSTS = new Set([
+  'images.getcampusmate.app',
+  'media.getcampusmate.app',
+  'photos.getcampusmate.app',
+  'pub-73287d4af57d4e788f89d95e71d2ea70.r2.dev',
+  'pub-50c04ae03d1b4222b7402a2b1ff02c62.r2.dev',
+]);
+const VERSIONED_CDN_PATH_RE = /^\/v\/t[0-9]+(?:\.[a-z0-9_-]{1,24})?\/(.+)$/;
+const HEX_EXP_RE = /^[0-9A-Fa-f]{8,12}$/;
+const signedMediaCache = new Map<string, { url: string; expiresAt: number }>();
+
+function isCampusMateMediaUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' && CAMPUSMATE_CDN_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function canonicalizeMediaUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || !CAMPUSMATE_CDN_HOSTS.has(parsed.hostname.toLowerCase())) return raw;
+    const match = VERSIONED_CDN_PATH_RE.exec(parsed.pathname);
+    const v = parsed.searchParams.get('v');
+    parsed.pathname = match ? `/${match[1]}` : parsed.pathname;
+    parsed.search = '';
+    if (v) parsed.searchParams.set('v', v);
+    return parsed.toString();
+  } catch {
+    return raw;
+  }
+}
+
+function parseSignedExpirySeconds(raw: string): number | null {
+  try {
+    const parsed = new URL(raw);
+    const oe = parsed.searchParams.get('oe');
+    const oh = parsed.searchParams.get('oh');
+    if (!oe || !oh || !HEX_EXP_RE.test(oe) || !/^[0-9a-f]{64}$/i.test(oh)) return null;
+    const sec = parseInt(oe, 16);
+    return Number.isSafeInteger(sec) && sec > 0 ? sec : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSignedMediaUrl(mediaUrl: string, forceRefresh = false): Promise<string> {
+  if (!isCampusMateMediaUrl(mediaUrl)) return mediaUrl;
+  const canonical = canonicalizeMediaUrl(mediaUrl);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!forceRefresh) {
+    const cached = signedMediaCache.get(canonical);
+    if (cached && cached.expiresAt > nowSec + 120) return cached.url;
+    const inlineExp = parseSignedExpirySeconds(mediaUrl);
+    if (inlineExp && inlineExp > nowSec + 120) {
+      signedMediaCache.set(canonical, { url: mediaUrl, expiresAt: inlineExp });
+      return mediaUrl;
+    }
+  } else {
+    signedMediaCache.delete(canonical);
+  }
+  const signed = await rpc<{ urls?: Record<string, string | null> }>('signMediaUrls', {
+    urls: [canonical],
+  });
+  const fresh = signed?.urls?.[canonical];
+  if (typeof fresh === 'string' && fresh) {
+    const exp = parseSignedExpirySeconds(fresh) ?? nowSec + 3600;
+    signedMediaCache.set(canonical, { url: fresh, expiresAt: exp });
+    return fresh;
+  }
+  return mediaUrl;
+}
 
 const UNAVAILABLE_IMAGE_CHECK = 'ยังตรวจสอบภาพไม่ได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง';
 
@@ -70,7 +146,12 @@ export async function uploadEncryptedMedia(
     body: new Blob([packed.buffer as ArrayBuffer]),
   });
   if (!response.ok) throw new Error('อัปโหลดไฟล์สื่อไม่สำเร็จ');
-  return ticket.downloadUrl;
+  const canonicalDownload = canonicalizeMediaUrl(ticket.downloadUrl);
+  if (ticket.signedDownloadUrl) {
+    const exp = parseSignedExpirySeconds(ticket.signedDownloadUrl);
+    if (exp) signedMediaCache.set(canonicalDownload, { url: ticket.signedDownloadUrl, expiresAt: exp });
+  }
+  return canonicalDownload;
 }
 
 const decryptedCache = new Map<string, string>();
@@ -82,10 +163,18 @@ export async function loadDecryptedMedia(
   conversationKey: Uint8Array,
   audioMimeType?: string,
 ): Promise<string> {
-  const cacheKey = `${mediaUrl}|${mediaType}|${audioMimeType ?? ""}`;
+  const canonicalUrl = canonicalizeMediaUrl(mediaUrl);
+  const cacheKey = `${canonicalUrl}|${mediaType}|${audioMimeType ?? ""}`;
   const cached = decryptedCache.get(cacheKey);
   if (cached) return cached;
-  const response = await fetch(mediaUrl, { redirect: 'error', cache: 'force-cache' });
+  const fetchUrl = await resolveSignedMediaUrl(mediaUrl, false);
+  let response = await fetch(fetchUrl, { redirect: 'error', cache: 'force-cache' });
+  if (response.status === 403 && isCampusMateMediaUrl(mediaUrl)) {
+    const refreshedUrl = await resolveSignedMediaUrl(mediaUrl, true);
+    if (refreshedUrl && refreshedUrl !== fetchUrl) {
+      response = await fetch(refreshedUrl, { redirect: 'error', cache: 'no-store' });
+    }
+  }
   if (!response.ok) throw new Error('ดาวน์โหลดไฟล์สื่อไม่สำเร็จ');
   const packed = new Uint8Array(await response.arrayBuffer());
   const plain = decryptMediaBytes(packed, conversationKey);

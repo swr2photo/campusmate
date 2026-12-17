@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, CircleAlert, Eye, EyeOff, KeyRound, Loader2, MailCheck, PartyPopper } from 'lucide-react';
+import { Check, CircleAlert, Eye, EyeOff, Globe, Home, KeyRound, Loader2, MailCheck, PartyPopper, Smartphone } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { HostedShell } from '@/components/brand-shell';
+import { HostedShell, HostedSteps } from '@/components/brand-shell';
 import { cn } from '@/lib/utils';
 import {
   MAX_PASSWORD_LENGTH,
@@ -137,15 +137,27 @@ export function AuthActionPage({ action, token }: { action: AuthAction; token: s
     setPhase('done');
   }
 
-  const title = reset ? 'ตั้งรหัสผ่านใหม่' : 'ยืนยันอีเมล';
+  const isInvalid = phase === 'invalid';
+  const title = isInvalid
+    ? (reset ? 'ลิงก์ตั้งรหัสผ่านไม่พร้อมใช้งาน' : 'ลิงก์ยืนยันอีเมลไม่พร้อมใช้งาน')
+    : (reset ? 'ตั้งรหัสผ่านใหม่' : 'ยืนยันอีเมล');
   const description = phase === 'done'
     ? (reset ? 'บันทึกรหัสผ่านใหม่แล้ว กลับไปเข้าสู่ระบบในแอปด้วยรหัสใหม่ได้เลย' : 'ยืนยันอีเมลเรียบร้อย กลับไปเข้าสู่ระบบในแอป CampusMate ได้เลย')
-    : reset
-      ? 'ตั้งรหัสผ่านใหม่สำหรับบัญชี CampusMate ของคุณ ลิงก์นี้ใช้ได้ครั้งเดียว'
-      : 'กดปุ่มด้านล่างเพื่อยืนยันว่าอีเมลนี้เป็นของคุณ ลิงก์นี้ใช้ได้ครั้งเดียว';
+    : isInvalid
+      ? 'ลิงก์นี้อาจไม่ครบถ้วน หมดอายุ หรือถูกใช้งานไปแล้ว กรุณาขอลิงก์ฉบับใหม่จากแอปหรือเว็บแอป CampusMate'
+      : reset
+        ? 'ตั้งรหัสผ่านใหม่สำหรับบัญชี CampusMate ของคุณ ลิงก์นี้ใช้ได้ครั้งเดียว'
+        : 'กดปุ่มด้านล่างเพื่อยืนยันว่าอีเมลนี้เป็นของคุณ ลิงก์นี้ใช้ได้ครั้งเดียว';
 
   return (
-    <HostedShell eyebrow="บัญชี CampusMate" title={title} description={description}>
+    <HostedShell
+      eyebrow="บัญชี CampusMate"
+      title={title}
+      description={description}
+      badgeText={isInvalid ? 'ลิงก์ไม่ถูกต้อง' : 'การเชื่อมต่อปลอดภัย'}
+      badgeTone={isInvalid ? 'destructive' : 'default'}
+      badgeIcon={isInvalid ? <CircleAlert className="size-3.5" aria-hidden /> : undefined}
+    >
       <Card className="mt-8">
         {phase === 'done' ? (
           <CardContent className="grid justify-items-center gap-4 p-8 text-center">
@@ -154,12 +166,81 @@ export function AuthActionPage({ action, token }: { action: AuthAction; token: s
             </span>
             <p className="text-lg font-bold">{reset ? 'ตั้งรหัสผ่านใหม่สำเร็จ' : 'ยืนยันอีเมลสำเร็จ'}</p>
             <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
-              ปิดหน้านี้ได้เลย หรือกดปุ่มเพื่อเปิดแอป CampusMate บนโทรศัพท์เครื่องนี้
+              ปิดหน้านี้ได้เลย หรือกดปุ่มเพื่อเปิดแอปหรือเว็บแอป CampusMate เพื่อเข้าใช้งานต่อ
             </p>
-            <Button asChild size="lg" className="w-full sm:w-auto">
-              <a href={APP_LINK}>เปิดแอป CampusMate</a>
-            </Button>
+            <div className="flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
+              <Button asChild size="lg" className="w-full sm:w-auto">
+                <a href={APP_LINK}>
+                  <Smartphone className="size-4" aria-hidden />
+                  เปิดแอป CampusMate
+                </a>
+              </Button>
+              <Button asChild variant="outline" size="lg" className="w-full sm:w-auto">
+                <a href="/app">
+                  <Globe className="size-4" aria-hidden />
+                  เปิดเว็บแอป
+                </a>
+              </Button>
+            </div>
           </CardContent>
+        ) : isInvalid ? (
+          <>
+            <CardHeader>
+              <div className="flex items-center gap-2 text-destructive">
+                <CircleAlert className="size-4" />
+                <span className="text-xs font-semibold tracking-wider">ลิงก์ไม่ถูกต้องหรือหมดอายุ</span>
+              </div>
+              <CardTitle className="text-lg">
+                {reset ? 'ไม่สามารถตั้งรหัสผ่านจากลิงก์นี้ได้' : 'ไม่สามารถยืนยันอีเมลจากลิงก์นี้ได้'}
+              </CardTitle>
+              <CardDescription>
+                เปิดลิงก์จากอีเมลฉบับล่าสุดโดยตรง หรือขอลิงก์ใหม่จากหน้าเข้าสู่ระบบ
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-5">
+              {error ? (
+                <Alert variant="destructive" role="alert">
+                  <CircleAlert className="size-4" />
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              ) : null}
+              <HostedSteps
+                items={
+                  reset
+                    ? [
+                        { label: 'เปิดหน้าเข้าสู่ระบบในแอปหรือเว็บแอป CampusMate' },
+                        { label: 'กด "ลืมรหัสผ่าน" เพื่อส่งลิงก์ฉบับใหม่' },
+                        { label: 'กดเปิดจากอีเมลล่าสุดโดยไม่ตัดข้อความ URL' },
+                      ]
+                    : [
+                        { label: 'เปิดแอปหรือเว็บแอป CampusMate' },
+                        { label: 'กด "ส่งลิงก์ยืนยันอีกครั้ง" ในหน้ายืนยันอีเมล' },
+                        { label: 'ตรวจสอบ Inbox, Junk หรือ Quarantine ในกล่องจดหมาย' },
+                      ]
+                }
+              />
+              <div className="flex flex-wrap gap-2.5">
+                <Button asChild size="lg" className="flex-1">
+                  <a href="/app">
+                    <Globe className="size-4" aria-hidden />
+                    ไปหน้าเข้าสู่ระบบ
+                  </a>
+                </Button>
+                <Button asChild variant="outline" size="lg" className="flex-1">
+                  <a href={APP_LINK}>
+                    <Smartphone className="size-4" aria-hidden />
+                    เปิดแอป CampusMate
+                  </a>
+                </Button>
+                <Button asChild variant="ghost" size="lg" className="w-full sm:w-auto">
+                  <a href="/">
+                    <Home className="size-4" aria-hidden />
+                    หน้าหลัก
+                  </a>
+                </Button>
+              </div>
+            </CardContent>
+          </>
         ) : (
           <>
             <CardHeader>
@@ -180,7 +261,7 @@ export function AuthActionPage({ action, token }: { action: AuthAction; token: s
                     <AlertDescription>{error}</AlertDescription>
                   </Alert>
                 ) : null}
-                {reset && phase !== 'invalid' ? (
+                {reset ? (
                   <>
                     <PasswordInput id="password" label="รหัสผ่านใหม่" value={password} onChange={setPassword} autoFocus />
                     <ul className="grid gap-1.5 sm:grid-cols-2" aria-label="เงื่อนไขรหัสผ่าน">

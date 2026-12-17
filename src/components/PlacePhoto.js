@@ -24,6 +24,7 @@ export default function PlacePhoto({
   style,
   contentFit = 'cover',
   showCredit = true,
+  fullSize = false,
   recyclingKey,
   transition,
 }) {
@@ -31,7 +32,8 @@ export default function PlacePhoto({
   const { campusSpots = [] } = useAppFeed();
   const current = campusSpots.find((entry) => entry.id === spot?.id) || spot;
   const photo = current?.placePhoto;
-  const uri = photo?.thumbnailUrl || photo?.url;
+  const uri = fullSize ? (photo?.url || photo?.thumbnailUrl) : (photo?.thumbnailUrl || photo?.url);
+  const mediaTransform = fullSize ? { preset: 'place_full' } : { preset: 'place_thumb' };
 
   const [failedUri, setFailedUri] = useState(null);
   const [retry, setRetry] = useState(0);
@@ -50,6 +52,7 @@ export default function PlacePhoto({
           key={`${uri}:${retry}`}
           imageIdentity={`place:${current?.id || 'spot'}`}
           source={{ uri }}
+          mediaTransform={mediaTransform}
           contentFit={contentFit}
           style={StyleSheet.absoluteFill}
           onLoad={() => setFailedUri(null)}

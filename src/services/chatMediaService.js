@@ -2,7 +2,13 @@ import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { compressUploadImage } from '../utils/compressImage';
-import { getMediaCacheKey, isEncryptedMediaUrl } from '../utils/imagePolicy';
+import {
+  canonicalizeMediaUrl,
+  getMediaCacheKey,
+  isCampusMateCdnUrl,
+  isEncryptedMediaUrl,
+} from '../utils/imagePolicy';
+import { ensureSignedMediaUrl, refreshSignedMediaUrl } from './mediaSigningService';
 import { validateChatVideo } from '../utils/chatVideoPolicy';
 import { Platform } from 'react-native';
 import { getFunctions, httpsCallable } from 'firebase/functions';
@@ -502,8 +508,11 @@ async function loadDecryptedMediaUri(mediaUrl, { conversationKey, mediaType = 'i
     }
   }
 
+  const canonicalUrl = typeof canonicalizeMediaUrl === 'function' && typeof isCampusMateCdnUrl === 'function' && isCampusMateCdnUrl(mediaUrl)
+    ? canonicalizeMediaUrl(mediaUrl)
+    : mediaUrl;
   const [urlHash, keyHash] = await Promise.all([
-    Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, mediaUrl),
+    Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, canonicalUrl),
     Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, cacheKey),
   ]);
   const targetExt = mediaType === 'video' ? 'mp4' : (mediaType === 'audio' ? 'm4a' : 'jpg');
@@ -523,12 +532,28 @@ async function loadDecryptedMediaUri(mediaUrl, { conversationKey, mediaType = 'i
     return cachedFileUri;
   }
 
+  // Resolve a valid signed URL (Instagram-style oe/oh) for CampusMate CDN downloads
+  // and refresh once if the Worker rejects an expired token with HTTP 403.
+  const downloadWithSignedRefresh = async (targetUrl, destPath) => {
+    const resolvedUrl = typeof ensureSignedMediaUrl === 'function'
+      ? await ensureSignedMediaUrl(targetUrl)
+      : targetUrl;
+    let res = await FileSystem.downloadAsync(resolvedUrl, destPath);
+    if (res.status === 403 && typeof refreshSignedMediaUrl === 'function') {
+      const refreshedUrl = await refreshSignedMediaUrl(targetUrl);
+      if (refreshedUrl && refreshedUrl !== resolvedUrl) {
+        res = await FileSystem.downloadAsync(refreshedUrl, destPath);
+      }
+    }
+    return res;
+  };
+
   // If not encrypted (.enc), download to local cache so that native components (e.g. iOS SwiftUI Image) can display it directly
   const isEncrypted = isEncryptedMediaUrl(mediaUrl);
   if (!isEncrypted) {
     const temp = `${cachedFileUri}.${Date.now()}_${Math.random().toString(36).slice(2)}.tmp`;
     try {
-      const downloadRes = await FileSystem.downloadAsync(mediaUrl, temp);
+      const downloadRes = await downloadWithSignedRefresh(mediaUrl, temp);
       if (downloadRes.status >= 200 && downloadRes.status < 300) {
         await FileSystem.moveAsync({ from: temp, to: cachedFileUri });
         writeMemoryMediaCache(cacheKey, cachedFileUri);
@@ -555,7 +580,7 @@ async function loadDecryptedMediaUri(mediaUrl, { conversationKey, mediaType = 'i
   const tempEncPath = `${cacheDir}tmp_${urlHash}_${suffix}.enc`;
   const tempPlainPath = `${cacheDir}tmp_${urlHash}_${suffix}.${targetExt}`;
   try {
-    const downloadRes = await FileSystem.downloadAsync(mediaUrl, tempEncPath);
+    const downloadRes = await downloadWithSignedRefresh(mediaUrl, tempEncPath);
     if (downloadRes.status < 200 || downloadRes.status >= 300) {
       throw new Error(`Failed to download encrypted media (HTTP ${downloadRes.status})`);
     }

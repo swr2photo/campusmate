@@ -4,14 +4,21 @@ import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { currentUser, errorMessage, rpc } from './api';
 import { getOrCreateWebIdentity } from './crypto';
 import { createWebPinBackup, recoverWebIdentityWithPin } from './keyBackup';
-import { AdminTestControls } from './AdminTestControls';
-import { isSuperAdminEmail } from './testAccess.mjs';
+
+
+
 
 type KeyBackupStatus = { hasBackup?: boolean; isLocked?: boolean; remainingAttempts?: number };
 
 const PIN_PATTERN = /^\d{6}$/;
 
-export function AccountSettingsSection({ onSignOut }: { onSignOut: () => void }) {
+export function AccountSettingsSection({
+  onSignOut,
+  showSignOut = true,
+}: {
+  onSignOut: () => void;
+  showSignOut?: boolean;
+}) {
   const userId = currentUser()?.uid ?? '';
   const [backup, setBackup] = useState<KeyBackupStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -227,17 +234,20 @@ export function AccountSettingsSection({ onSignOut }: { onSignOut: () => void })
         )}
       </div>
 
-      {isSuperAdminEmail(currentUser()?.email ?? '') && <AdminTestControls />}
 
-      <div className="border-t border-border pt-4">
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-xs font-bold text-muted-foreground hover:text-foreground"
-        >
-          <LogOut size={14} /> ออกจากระบบ
-        </button>
-      </div>
+
+
+      {showSignOut && (
+        <div className="border-t border-border pt-4">
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-xs font-bold text-muted-foreground hover:text-foreground"
+          >
+            <LogOut size={14} /> ออกจากระบบ
+          </button>
+        </div>
+      )}
     </section>
   );
 }

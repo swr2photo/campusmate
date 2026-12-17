@@ -95,7 +95,13 @@ export function purchasesConfigured() {
 export function subscribeMembership(uid, onData, onError) {
   if (RUST_BACKEND) {
     return liveQuery('membership', () => rpc('getMembershipState'), (state) => {
-      if (rustUid() === uid) onData(state?.record || null, { fromCache: false });
+      if (rustUid() === uid) {
+        onData(state?.record || null, {
+          fromCache: false,
+          plusConfig: state?.plusConfig || null,
+          serverFeatures: state?.features || null,
+        });
+      }
     }, onError);
   }
   const { db } = requireFirebase();

@@ -1,5 +1,35 @@
 import { chatPreviewText } from './chatPreviewText';
 
+const COMBINING_MARK_RE = /^[\u0300-\u036F\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\u200D\uFE0F]$/;
+
+function splitGraphemes(text) {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    try {
+      const seg = new Intl.Segmenter('th', { granularity: 'grapheme' });
+      return Array.from(seg.segment(text), (s) => s.segment);
+    } catch {
+      // Fallback below
+    }
+  }
+  const units = [];
+  for (const ch of Array.from(text)) {
+    if (units.length > 0 && COMBINING_MARK_RE.test(ch)) {
+      units[units.length - 1] += ch;
+    } else {
+      units.push(ch);
+    }
+  }
+  return units;
+}
+
+export function truncateChatName(value, maxChars = 8) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return '';
+  const graphemes = splitGraphemes(raw);
+  if (graphemes.length <= maxChars) return raw;
+  return `${graphemes.slice(0, maxChars).join('')}...`;
+}
+
 export function chatMemberSettings(conversation, uid) {
   return conversation?.participantSettings?.[uid] || conversation?.mySettings || {};
 }

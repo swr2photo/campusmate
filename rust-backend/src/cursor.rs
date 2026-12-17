@@ -98,6 +98,36 @@ impl CursorSigner {
     }
 }
 
+impl CursorSigner {
+    /// Sign an arbitrary domain-separated message using HMAC-SHA256 (URL-safe base64 without padding).
+    pub fn sign_scoped(&self, scope: &str, body: &str) -> String {
+        use base64::Engine as _;
+        use hmac::Mac as _;
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC takes any key size");
+        mac.update(scope.as_bytes());
+        mac.update(b":");
+        mac.update(body.as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    }
+
+    /// Constant-time HMAC-SHA256 verification for a scoped token payload.
+    pub fn verify_scoped(&self, scope: &str, body: &str, signature_b64: &str) -> bool {
+        use base64::Engine as _;
+        use hmac::Mac as _;
+        let Ok(sig) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(signature_b64) else {
+            return false;
+        };
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.secret) else {
+            return false;
+        };
+        mac.update(scope.as_bytes());
+        mac.update(b":");
+        mac.update(body.as_bytes());
+        mac.verify_slice(&sig).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

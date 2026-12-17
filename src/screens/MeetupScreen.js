@@ -488,7 +488,7 @@ function CampusHero({ onOpenMap, selectedMeetup }) {
       <LinearGradient colors={['transparent', 'rgba(8,16,30,0.55)']} style={[styles.heroGradient, { height: Math.min(90, heroHeight * 0.45) }]} />
       <View style={styles.heroCopy}>
         <View style={styles.heroTopRow}>
-          <View style={[styles.heroPin, { backgroundColor: colors.coral }]}><FeatureIcon color="#FFFFFF" name="mappin.and.ellipse" size={18} /></View>
+          <View style={styles.heroPin}><FeatureIcon color="#FFFFFF" name="mappin.and.ellipse" size={20} /></View>
           <Pressable accessibilityRole="button" onPress={onOpenMap} style={({ pressed }) => [styles.heroMapButton, { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: 'rgba(255,255,255,0.24)' }, pressed && styles.pressed]}>
             <FeatureIcon color="#FFFFFF" name="map.fill" size={14} />
             <Text style={styles.heroMapText}>เปิดแผนที่</Text>

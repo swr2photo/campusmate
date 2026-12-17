@@ -40,8 +40,8 @@ export default function ProfileInterestCards({ cards, style, hideTitle = false, 
             ]}
           >
             <View style={styles.cardTitleRow}>
-              <View style={[styles.icon, { backgroundColor: themePalette?.iconBackdrop || (isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.06)") }]}>
-                <FeatureIcon color={themePalette?.accent || colors.ink} name={card.icon} size={15} />
+              <View style={styles.icon}>
+                <FeatureIcon color={colors.ink} name={card.icon} size={16} />
               </View>
               <Text numberOfLines={1} style={[styles.cardTitle, { color: themePalette?.mutedText || colors.inkMuted }]}>{card.title}</Text>
             </View>

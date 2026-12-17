@@ -13,8 +13,8 @@ export default function ActivitySectionTitle({ icon, iconColor, title, subtitle,
       <View style={styles.titles}>
         <View style={styles.titleLine}>
           {icon ? (
-            <View style={[styles.icon, { backgroundColor: `${tint}22` }]}>
-              <FeatureIcon color={tint} name={icon} size={14} />
+            <View style={styles.icon}>
+              <FeatureIcon color={colors.ink} name={icon} size={18} />
             </View>
           ) : null}
           <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{title}</Text>

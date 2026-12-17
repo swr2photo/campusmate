@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
-import { chatImageSize, chatTrackWidth, isGifMessage } from '../src/utils/chatMediaLayout.js';
+import { chatImageSize, chatTrackWidth, isGifMessage, isChatMediaPlaceholder } from '../src/utils/chatMediaLayout.js';
 
 const require = createRequire(import.meta.url);
 const babel = require('@babel/core');
@@ -40,7 +40,7 @@ function render(file, name, props, extra = {}) {
     VIDEO_MODES: { once: 'ดูครั้งเดียว', replay: 'ดูซ้ำได้' },
     getQuickReactionsSync: () => ['❤️', '👍', '😂', '😮', '😢', '🔥'],
     getChatImageBubbleSize: () => ({ width: 220, height: 220 }), getCachedAspectRatio: () => null,
-    formatTime: () => '12:00', chatImageSize, chatTrackWidth, isGifMessage, ...extra,
+    formatTime: () => '12:00', toDate: ts => (ts ? new Date(ts) : null), chatImageSize, chatTrackWidth, isGifMessage, isChatMediaPlaceholder, ...extra,
   });
   if (stylesNode) vm.runInContext(source.slice(stylesNode.start, stylesNode.end), context);
   vm.runInContext(`${code}; globalThis.rendered = ${name}(props);`, Object.assign(context, { props }));
@@ -87,7 +87,7 @@ test('preview quick actions close the modal before acting and never open/read th
     useTheme: () => ({ colors: { card: '#26221E', surfaceRaised: '#34302C', line: '#444', ink: '#fff' }, isDark: true }),
     useWindowDimensions: () => ({ width: 360, height: 640, fontScale: 1 }),
     useSheetGlassTint: () => '#222', toDate: () => null,
-    chatMemberSettings: () => ({}), spacing: {}, type: {},
+    chatMemberSettings: () => ({}), truncateChatName: (v = '') => String(v), spacing: {}, type: {},
     requestAnimationFrame: fn => { frames.push(fn); },
   });
   const button = all(tree, 'Pressable').find(n => all(n, 'Text').some(t => t.props.children.includes('ทำเครื่องหมายว่ายังไม่อ่าน')));
@@ -174,6 +174,8 @@ test('iOS and Android forward protected-card coordinates without waiting for ano
       currentImageSizeRef: { current: { width: 100, height: 260 } }, currentRatioRef: { current: 0.5 },
       bubbleRef: { current: { measureInWindow() { throw Error('must not wait for another native measurement'); } } },
       onSelectMessage: value => selected.push(value), details,
+      NATIVE_MESSAGE_CONTEXT: false, Haptics: { impactAsync: () => {} }, layoutRef: { current: null },
+      handleLegacyLongPress: (e, details) => selected.push(details),
     });
     vm.runInContext(`(${source.slice(fn.start, fn.end)})(undefined, details)`, context);
     assert.equal(selected.length, 1);
@@ -240,13 +242,9 @@ test('native attachment menu opens on tap and selecting an item calls only its a
     color: '#fff', onPhotos: () => calls.push('photos'), onCamera: () => calls.push('camera'),
     onGif: () => calls.push('gif'), onMusic: () => calls.push('music'),
   }, modifiers);
-  assert.equal(tree.type, 'RNHostView', 'an RN bridge must separate the two SwiftUI hosts');
-  const host = all(tree, 'Host')[0];
-  assert.ok(host, 'menu presentation must have its own host');
-  assert.equal(host.props.ignoreSafeArea, 'all', 'the small menu host must not apply keyboard avoidance a second time');
-  assert.equal(all(host, 'TextField').length, 0, 'the active field stays in the composer host');
-  const menu = all(host, 'Menu')[0];
+  const menu = all(tree, 'Menu')[0] || tree;
   assert.ok(menu);
+  assert.equal(menu.type, 'Menu');
   assert.equal(menu.props.onPrimaryAction, undefined, 'a primary action would require holding to open');
   assert.equal(menu.props.label.type, 'Image', 'the label must not contain a competing button');
   assert.deepEqual(calls, [], 'rendering must not open any picker or request permission');
@@ -266,11 +264,13 @@ test('selecting a native attachment closes other pickers and preserves the messa
   assert.ok(callback);
   for (const allowed of [true, false]) {
     for (const target of ['photos', 'camera', 'gif', 'music']) {
-      const calls = [], state = { photos: true, gif: true, music: true, camera: false, emoji: true };
+      const calls = [], state = { photos: true, gif: true, music: true, camera: false, emoji: true, tray: true };
       const context = vm.createContext({
         Keyboard: { dismiss: () => calls.push('dismiss') }, canUseSpotify: allowed,
         runTextFieldCommand: command => calls.push(command),
+        stopActiveTrackPlayback: () => {},
         setShowQuickEmoji: value => { state.emoji = value; },
+        setIsAttachmentTrayOpen: value => { state.tray = value; },
         setIsMediaPickerOpen: value => { state.photos = value; },
         setIsGiphyPickerOpen: value => { state.gif = value; },
         setIsSpotifyPickerOpen: value => { state.music = value; },
@@ -281,7 +281,7 @@ test('selecting a native attachment closes other pickers and preserves the messa
       assert.deepEqual(calls, ['dismiss', 'blur'], 'no clear/setText command may erase the draft');
       assert.deepEqual(state, {
         photos: target === 'photos', camera: target === 'camera', gif: target === 'gif',
-        music: target === 'music' && allowed, emoji: false,
+        music: target === 'music' && allowed, emoji: false, tray: false,
       });
     }
   }

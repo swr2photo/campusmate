@@ -15,7 +15,7 @@ fs.mkdirSync(folder, { recursive: true });
 const logFile = path.join(folder, 'build-release-aab.log');
 const output = fs.createWriteStream(logFile);
 
-const command = 'gradlew.bat :app:bundleRelease --console=plain';
+const command = 'gradlew.bat :app:bundleRelease --console=plain --max-workers=2';
 
 const appConfig = JSON.parse(fs.readFileSync('app.json', 'utf8'));
 const currentVersion = appConfig.expo?.version || 'unknown';

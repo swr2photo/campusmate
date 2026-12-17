@@ -24,13 +24,13 @@ export const getMembershipState = onCall({ region: REGION, maxInstances: 20 }, a
   ]);
   const entitlement = entitlementDoc.data() || {};
   const user = userDoc.data() || {};
-  const userEmail = (user.email || user.campusEmail || request.auth?.token?.email || '').toLowerCase().trim();
-  const isAdmin = userEmail === '6710210317@psu.ac.th'
+  const verifiedEmail = request.auth?.token?.email_verified === true
+    ? String(request.auth?.token?.email || '').toLowerCase().trim()
+    : '';
+  const isAdmin = verifiedEmail === '6710210317@psu.ac.th'
     || request.auth?.token?.admin === true
-    || user.isAdmin === true
-    || user.role === 'admin'
     || entitlement.isAdmin === true;
-  const isPlus = isAdmin || user.isPlus === true || entitlement.isPlus === true;
+  const isPlus = isAdmin || entitlement.isPlus === true;
   return membershipState({
     ...entitlement,
     ...(isAdmin ? { isAdmin: true } : {}),

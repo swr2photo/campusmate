@@ -25,3 +25,15 @@ test('empty or invalid counts never fabricate a popular ranking', () => {
 test('ties use distance then name with deterministic order', () => {
   assert.deepEqual(filterActivitySpots([{id:'far',usageCount30d:2,distanceKm:2},spots[0]], {category:'popular'}).map(s=>s.id), ['near','far']);
 });
+
+test('highlightSegments marks every query word, merges touching runs and round-trips the text', async () => {
+  const { highlightSegments } = await import('../src/utils/spotSearch.mjs');
+  const name = 'สนามกีฬา ม.อ. Sport Hall';
+  const parts = highlightSegments(name, ' กีฬา  sport ');
+  assert.equal(parts.map(p => p.text).join(''), name);
+  assert.deepEqual(parts.filter(p => p.match).map(p => p.text), ['กีฬา', 'Sport']);
+  assert.deepEqual(highlightSegments('abcabc', 'bc ab'), [{ text: 'abcabc', match: true }]);
+  assert.deepEqual(highlightSegments('ห้องสมุด', ''), [{ text: 'ห้องสมุด', match: false }]);
+  assert.deepEqual(highlightSegments('', 'x'), []);
+  assert.deepEqual(highlightSegments(null, 'x'), []);
+});

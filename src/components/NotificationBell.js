@@ -34,8 +34,8 @@ export default function NotificationBell() {
 
 const styles = StyleSheet.create({
   button: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -43,8 +43,8 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: 2,
-    right: 2,
+    top: 5,
+    right: 4,
     minWidth: 18,
     height: 18,
     borderRadius: 9,

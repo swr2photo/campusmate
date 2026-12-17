@@ -22,12 +22,13 @@ function fixture(t, handler, { stored = null, blocked = false } = {}) {
     open(url) { if (blocked) return null; const popup = { url: new URL(url), closed: false, close() { this.closed = true; }, focus() {} }; popups.push(popup); return popup; } };
   const auth = createAdminAuth({ origin: API, browser, crypto: webcrypto, now: () => time,
     storage: { getItem: () => saved, setItem: (_, value) => { saved = value; }, removeItem: () => { saved = null; } },
-    fetch: async (url, opts) => { const req = { path: new URL(url).pathname, body: JSON.parse(opts.body), token: opts.headers.Authorization }; requests.push(req); return handler(req); },
+    fetch: async (url, opts) => { const req = { path: new URL(url).pathname, method: opts.method || 'POST', body: opts.body ? JSON.parse(opts.body) : undefined, token: opts.headers.Authorization }; requests.push(req); return handler(req); },
   });
   let resolveReady; const ready = new Promise(resolve => { resolveReady = resolve; });
   auth.subscribeMfa(state => { states.push(state); if (state) resolveReady(); }); auth.subscribe(user => users.push(user));
+  const actionStates = []; auth.subscribeMfaAction(state => actionStates.push(state));
   t.after(() => auth.dispose());
-  return { auth, ready, requests, popups, states, users, get saved() { return saved ? JSON.parse(saved) : null; }, advance: ms => { time += ms; },
+  return { auth, ready, requests, popups, states, actionStates, users, get saved() { return saved ? JSON.parse(saved) : null; }, advance: ms => { time += ms; },
     emit: event => Promise.all([...handlers].map(handler => handler(event))),
     validMessage() { const popup = popups.at(-1), params = new URLSearchParams(popup.url.hash.slice(1)); return { origin: API, source: popup, data: { type: 'campusmate:mfa-result', state: params.get('state'), code: CODE } }; },
   };
@@ -123,20 +124,114 @@ test('an expired challenge resets login without storing any credentials', async 
   await assert.rejects(f.auth.signIn('a', 'pw'), /หมดอายุ/); assert.equal(f.states.at(-1), null); assert.equal(f.saved, null);
 });
 
-function pageFixture({ origin = SITE, opener = true, kind = 'login' } = {}) {
+function pageFixture({ origin = SITE, opener = true, kind = 'login', mode } = {}) {
   const nodes = new Map(), sent = [], script = readFileSync('rust-backend/web/mfa.html', 'utf8').replace('{{WEB_ORIGINS}}', JSON.stringify([SITE])).match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
-  const $ = id => { if (!nodes.has(id)) nodes.set(id, { addEventListener() {} }); return nodes.get(id); };
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: false, value: '', addEventListener() {} }); return nodes.get(id); };
   const popupParent = opener ? { postMessage: (data, target) => sent.push({ data, target }), focus() {} } : null;
+  const hash = new URLSearchParams({ ticket: TICKET, proof: 'c'.repeat(64), state: 'd'.repeat(64), kind, webOrigin: origin, ...(mode ? { mode } : {}) }).toString();
   const context = vm.createContext({ URLSearchParams, Uint8Array, atob, btoa, document: { getElementById: $ }, history: { replaceState() {} },
-    location: { pathname: '/v1/mfa/page', hash: `#ticket=${TICKET}&proof=${'c'.repeat(64)}&state=${'d'.repeat(64)}&kind=${kind}&webOrigin=${encodeURIComponent(origin)}` }, window: { opener: popupParent } });
+    location: { pathname: '/v1/mfa/page', hash: `#${hash}` }, window: { opener: popupParent } });
   vm.runInContext(script, context);
   return { $, sent, finish: () => vm.runInContext(`complete({code:'${CODE}'})`, context) };
 }
 test('API broker sends only a code to an allowlisted opener; untrusted or missing openers fail closed', () => {
-  const f = pageFixture(); f.finish(); assert.equal(f.sent[0].target, SITE); assert.equal(f.sent[0].data.code, CODE);
-  assert.equal(f.sent[0].data.type, 'campusmate:mfa-result'); assert.equal('accessToken' in f.sent[0].data, false);
-  for (const opts of [{ origin: 'https://evil.test' }, { opener: false }, { kind: 'enroll' }]) {
+  for (const kind of ['login', 'enroll', 'add_passkey', 'disable']) {
+    const f = pageFixture({ kind }); f.finish(); assert.equal(f.sent[0].target, SITE); assert.equal(f.sent[0].data.code, CODE);
+    assert.equal(f.sent[0].data.type, 'campusmate:mfa-result'); assert.equal(f.sent[0].data.kind, kind); assert.equal('accessToken' in f.sent[0].data, false);
+  }
+  for (const opts of [{ origin: 'https://evil.test' }, { opener: false }, { kind: 'invalid' }]) {
     const blocked = pageFixture(opts); assert.equal(blocked.$('verify').disabled, true); assert.throws(blocked.finish); assert.equal(blocked.sent.length, 0);
   }
+});
+
+test('openMfa hybrid passes mode hash; verifyTotp and requestAppApproval complete PKCE exchange', async t => {
+  let totpAttempts = 0;
+  const f = fixture(t, req => {
+    if (req.path.endsWith('/totp')) return ++totpAttempts === 1 ? reply({ error: { message: 'รหัส 6 หลักไม่ถูกต้อง' } }, 403) : reply({ code: CODE });
+    return reply(req.path.endsWith('/exchange') ? tokens() : challenge());
+  });
+  const login = f.auth.signIn('alice@example.test', 'pw'); await f.ready;
+  f.auth.openMfa('hybrid');
+  assert.equal(new URLSearchParams(f.popups[0].url.hash.slice(1)).get('mode'), 'hybrid');
+  // Reopening with same mode reuses popup; closing clears popupOpen.
+  f.popups[0].closed = true;
+  await new Promise(resolve => setTimeout(resolve, 550));
+  await f.auth.verifyTotp('123');
+  assert.ok(f.states.at(-1).error.includes('6 หลัก'));
+  await f.auth.verifyTotp('000000');
+  assert.equal(f.states.at(-1).error, 'รหัส 6 หลักไม่ถูกต้อง');
+  await f.auth.verifyTotp('123 456');
+  await login;
+  assert.equal(f.saved.user.uid, 'alice');
+  const totpReq = f.requests.filter(r => r.path.endsWith('/totp')).at(-1);
+  assert.equal(totpReq.body.totpCode, '123456');
+  const ex = f.requests.find(r => r.path.endsWith('/exchange'));
+  assert.equal(createHash('sha256').update(ex.body.verifier).digest('hex'), totpReq.body.proofHash);
+});
+
+test('requestAppApproval polls app-status until denied or approved and exchanges on approval', async t => {
+  let polls = 0;
+  const f = fixture(t, req => {
+    if (req.path.endsWith('/app-request')) return reply({ status: 'pending' });
+    if (req.path.endsWith('/app-status')) {
+      polls++;
+      return polls === 1 ? reply({ status: 'denied' }) : reply({ status: 'approved', code: CODE });
+    }
+    return reply(req.path.endsWith('/exchange') ? tokens() : challenge());
+  });
+  const login = f.auth.signIn('alice@example.test', 'pw'); await f.ready;
+  await f.auth.requestAppApproval('Chrome Desktop');
+  assert.equal(f.states.at(-1).approvalStatus, 'pending');
+  await new Promise(resolve => setTimeout(resolve, 2350));
+  assert.equal(f.states.at(-1).approvalStatus, 'denied');
+  assert.ok(f.states.at(-1).error.includes('ปฏิเสธ'));
+  await f.auth.requestAppApproval('Chrome Desktop');
+  await login;
+  assert.equal(f.saved.user.uid, 'alice');
+});
+
+test('authenticated admin GET and MFA action ceremonies (enroll, add_passkey, disable)', async t => {
+  const f = fixture(t, req => {
+    if (req.path.endsWith('/login')) return reply(tokens());
+    if (req.path.endsWith('/mfa/status')) return reply({ enabled: true, available: true, usableCredentialCount: 1, totpEnabled: true, recoveryCodesRemaining: 10, needsReenrollment: false, passkeyNeedsReenrollment: false, credentials: [] });
+    if (req.path.endsWith('/mfa/enroll')) return reply({ ticket: TICKET, kind: 'enroll', url: `${API}/v1/mfa/page`, expiresIn: 300 });
+    if (req.path.endsWith('/mfa/passkeys/add')) return reply({ ticket: TICKET, kind: 'add_passkey', url: `${API}/v1/mfa/page`, expiresIn: 300 });
+    if (req.path.endsWith('/mfa/disable')) return reply({ ticket: TICKET, kind: 'disable', url: `${API}/v1/mfa/page`, expiresIn: 300 });
+    if (req.path.endsWith('/totp')) return reply({ code: CODE });
+    if (req.path.endsWith('/exchange')) return reply({ enabled: req.body.kind !== 'disable', added: true, recoveryCodes: Array.from({ length: 10 }, () => 'C'.repeat(32)) });
+    return reply({});
+  });
+  const waitForPopup = count => new Promise(resolve => {
+    const check = () => f.popups.length >= count ? resolve(f.popups[count - 1]) : setImmediate(check);
+    check();
+  });
+  await f.auth.signIn('alice@example.test', 'pw');
+  const status = await f.auth.get('/v1/mfa/status');
+  assert.equal(status.enabled, true);
+  assert.equal(f.requests.find(r => r.path.endsWith('/status')).method, 'GET');
+
+  const enrollPromise = f.auth.startMfaEnroll({ password: 'pw', label: 'MacBook', mode: 'hybrid' });
+  const p1 = await waitForPopup(1);
+  assert.equal(new URLSearchParams(p1.url.hash.slice(1)).get('kind'), 'enroll');
+  assert.equal(new URLSearchParams(p1.url.hash.slice(1)).get('mode'), 'hybrid');
+  await f.emit(f.validMessage());
+  const enrolled = await enrollPromise;
+  assert.equal(enrolled.enabled, true);
+
+  const addPromise = f.auth.addMfaPasskey({ label: 'Phone' });
+  const p2 = await waitForPopup(2);
+  assert.equal(new URLSearchParams(p2.url.hash.slice(1)).get('kind'), 'add_passkey');
+  await f.emit(f.validMessage());
+  const added = await addPromise;
+  assert.equal(added.added, true);
+
+  const disablePromise = f.auth.disableMfa();
+  const p3 = await waitForPopup(3);
+  assert.equal(new URLSearchParams(p3.url.hash.slice(1)).get('kind'), 'disable');
+  p3.closed = true;
+  await new Promise(resolve => setTimeout(resolve, 550));
+  await f.auth.verifyActionTotp('654321');
+  await disablePromise;
+  assert.equal(f.actionStates.at(-1), null);
 });
 

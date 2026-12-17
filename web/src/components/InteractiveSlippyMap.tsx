@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { Plus, Minus, Compass, Layers, MapPin } from 'lucide-react';
+import { Plus, Minus, Compass, MapPin } from 'lucide-react';
 
 export interface SlippyMapMarker {
   id: string;

@@ -666,7 +666,7 @@ export default function ChatKlipyPickerSheet({
 
 const styles = StyleSheet.create({
   sheetWrapper: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 9999,
   },
   sheetContainer: {
@@ -680,7 +680,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   sheetGlass: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   header: {
     alignItems: 'center',

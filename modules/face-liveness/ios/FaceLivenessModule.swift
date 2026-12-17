@@ -65,8 +65,28 @@ private func safeCode(_ error: FaceLivenessDetectionError) -> String {
 
 public class FaceLivenessModule: Module {
   private var presenting = false // Accessed only on the main queue.
+  private var activeSessionId: String?
+  private var activeHost: UIViewController?
+  private var activeCancel: (() -> Void)?
+  private var cancelledSessions: [String] = []
+
   public func definition() -> ModuleDefinition {
     Name("FaceLiveness")
+
+    Function("cancel") { (sessionId: String) in
+      DispatchQueue.main.async {
+        if self.activeSessionId == sessionId, let cancelActive = self.activeCancel {
+          cancelActive()
+          return
+        }
+        if !self.cancelledSessions.contains(sessionId) {
+          self.cancelledSessions.append(sessionId)
+          while self.cancelledSessions.count > 4 {
+            self.cancelledSessions.removeFirst()
+          }
+        }
+      }
+    }
 
     AsyncFunction("present") { (options: PresentOptions, promise: Promise) in
       let formatter = ISO8601DateFormatter()
@@ -93,6 +113,11 @@ public class FaceLivenessModule: Module {
       ))
 
       DispatchQueue.main.async {
+        if let idx = self.cancelledSessions.firstIndex(of: options.sessionId) {
+          self.cancelledSessions.remove(at: idx)
+          promise.reject("CANCELLED", "Liveness check cancelled")
+          return
+        }
         guard !self.presenting else {
           promise.reject("SERVICE_UNAVAILABLE", "A liveness check is already open")
           return
@@ -102,34 +127,64 @@ public class FaceLivenessModule: Module {
           return
         }
         self.presenting = true
-        let presentCamera = {
-        var host: UIViewController?
+        self.activeSessionId = options.sessionId
         var finished = false
-        let screen = LivenessScreen(
-          sessionId: options.sessionId,
-          region: options.region,
-          provider: provider,
-          onFinish: { result in
-            DispatchQueue.main.async {
-            guard !finished else { return }
-            finished = true
-            host?.dismiss(animated: true) {
-              self.presenting = false
-              host = nil // Break the hosting-controller/completion closure cycle.
-              switch result {
-              case .success:
-                promise.resolve(["streamCompleted": true])
-              case .failure(let error):
-                promise.reject(safeCode(error), "Liveness check ended")
-              }
-            }
+        var host: UIViewController?
+
+        let finishWith: (_ resolve: Bool, _ errorCode: String?, _ errorMessage: String?) -> Void = { resolve, errorCode, errorMessage in
+          guard !finished else { return }
+          finished = true
+          let controller = host
+          self.activeSessionId = nil
+          self.activeHost = nil
+          self.activeCancel = nil
+          host = nil // Break the hosting-controller/completion closure cycle.
+          let complete = {
+            self.presenting = false
+            if resolve {
+              promise.resolve(["streamCompleted": true])
+            } else {
+              promise.reject(errorCode ?? "SERVICE_UNAVAILABLE", errorMessage ?? "Liveness check ended")
             }
           }
-        )
-        let controller = UIHostingController(rootView: screen)
-        controller.modalPresentationStyle = .fullScreen
-        host = controller
-        presenter.present(controller, animated: true)
+          if let controller, controller.presentingViewController != nil {
+            controller.dismiss(animated: true, completion: complete)
+          } else {
+            complete()
+          }
+        }
+
+        self.activeCancel = {
+          finishWith(false, "CANCELLED", "Liveness check cancelled")
+        }
+
+        let presentCamera = {
+          if let idx = self.cancelledSessions.firstIndex(of: options.sessionId) {
+            self.cancelledSessions.remove(at: idx)
+            finishWith(false, "CANCELLED", "Liveness check cancelled")
+            return
+          }
+          guard !finished else { return }
+          let screen = LivenessScreen(
+            sessionId: options.sessionId,
+            region: options.region,
+            provider: provider,
+            onFinish: { result in
+              DispatchQueue.main.async {
+                switch result {
+                case .success:
+                  finishWith(true, nil, nil)
+                case .failure(let error):
+                  finishWith(false, safeCode(error), "Liveness check ended")
+                }
+              }
+            }
+          )
+          let controller = UIHostingController(rootView: screen)
+          controller.modalPresentationStyle = .fullScreen
+          host = controller
+          self.activeHost = controller
+          presenter.present(controller, animated: true)
         }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
@@ -138,12 +193,11 @@ public class FaceLivenessModule: Module {
           AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
               if granted { presentCamera() }
-              else { self.presenting = false; promise.reject("CAMERA_UNAVAILABLE", "Camera permission denied") }
+              else { finishWith(false, "CAMERA_UNAVAILABLE", "Camera permission denied") }
             }
           }
         default:
-          self.presenting = false
-          promise.reject("CAMERA_UNAVAILABLE", "Camera permission denied")
+          finishWith(false, "CAMERA_UNAVAILABLE", "Camera permission denied")
         }
       }
     }

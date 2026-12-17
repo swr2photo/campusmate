@@ -277,8 +277,8 @@ export function PlusUpsellSheet({ visible, onClose, onOpenPlans, onSnoozeToday }
             style={styles.scroll}
           >
           <View style={[styles.hero, { backgroundColor: colors.surfaceRaised }]}>
-            <View style={[styles.heroBadge, { backgroundColor: primaryBg }]}>
-              <FeatureIcon color={colors.onPrimary} name="sparkles" size={26} />
+            <View style={styles.heroBadge}>
+              <FeatureIcon color={colors.ink} name="sparkles" size={28} />
             </View>
             <View style={styles.heroCopy}>
               <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>CampusMate Plus</Text>
@@ -286,10 +286,10 @@ export function PlusUpsellSheet({ visible, onClose, onOpenPlans, onSnoozeToday }
             </View>
           </View>
           <View style={styles.benefits}>
-            {PLUS_BENEFITS.map(({ feature, icon, label }) => (
+            {PLUS_BENEFITS.filter(({ feature }) => membership?.plusConfig?.[feature] !== false).map(({ feature, icon, label }) => (
               <View key={feature} style={styles.benefitRow}>
-                <View style={[styles.benefitIcon, { backgroundColor: colors.primarySoft }]}>
-                  <FeatureIcon color={colors.primary} name={icon} size={17} />
+                <View style={styles.benefitIcon}>
+                  <FeatureIcon color={colors.ink} name={icon} size={19} />
                 </View>
                 <Text style={[styles.benefitText, { color: colors.ink }]}>{label}</Text>
               </View>

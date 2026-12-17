@@ -16,7 +16,7 @@ import FilterSegment from '../components/FilterSegment';
 import AvatarStatusRing from '../components/status/AvatarStatusRing';
 import { presenceStatus } from '../utils/userStatus';
 import { compareConversationsByActivity, compareConversationsForInbox } from '../utils/conversationOrder';
-import { chatMemberSettings, chatUnreadState, latestChatSnippet, formatInboxTimestamp, chatReadStatus } from '../utils/inboxPresentation';
+import { chatMemberSettings, chatUnreadState, latestChatSnippet, formatInboxTimestamp, chatReadStatus, truncateChatName } from '../utils/inboxPresentation';
 import { useChatPresence } from '../context/ChatPresenceContext';
 import { showAlert } from '../utils/appAlert';
 import { project, rubberband } from '../utils/motion';
@@ -141,7 +141,7 @@ const ConversationRow = React.memo(function ConversationRow({
   const timeLabel = formatInboxTimestamp(conversation.lastMessageAt || conversation.messages?.at(-1)?.createdAt);
   const snippet = latestChatSnippet(conversation, currentUserId);
   const readStatus = chatReadStatus(conversation, currentUserId);
-  const displayName = isGroup ? (conversation.title || 'แชตกลุ่มของตี้') : conversation.name;
+  const displayName = isGroup ? (conversation.title || 'แชตกลุ่มของตี้') : truncateChatName(conversation.name);
 
   return (
     <SwipeableConversationRow

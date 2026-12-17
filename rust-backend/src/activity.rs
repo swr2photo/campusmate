@@ -46,7 +46,73 @@ pub fn wake_push() {
     push_signal().notify_one();
 }
 
-/// Persist a privacy-safe audit record for an authenticated application action.
+/// One privacy-safe audit row; payloads are never part of it.
+struct AuditRow {
+    user_id: Option<String>,
+    action: String,
+    ok: bool,
+    error_code: Option<String>,
+    duration_ms: i64,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Rows waiting for the background writer. A full queue drops rows (counted
+/// and logged) rather than slowing down the request that produced them.
+const AUDIT_QUEUE: usize = 20_000;
+const AUDIT_BATCH: usize = 500;
+const AUDIT_FLUSH: Duration = Duration::from_secs(1);
+
+static AUDIT: OnceLock<tokio::sync::mpsc::Sender<AuditRow>> = OnceLock::new();
+static AUDIT_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Moves audit writes off the request path: rows are inserted in batches of
+/// up to 500, at most a second after the request. Without this (tests,
+/// one-off tools) each row is written before the response, as before. Rows
+/// still queued when the process stops are lost.
+pub fn start_audit_writer(db: sqlx::PgPool) {
+    let (sender, receiver) = tokio::sync::mpsc::channel(AUDIT_QUEUE);
+    if AUDIT.set(sender).is_ok() {
+        tokio::spawn(write_audit_batches(db, receiver));
+    }
+}
+
+async fn write_audit_batches(
+    db: sqlx::PgPool,
+    mut receiver: tokio::sync::mpsc::Receiver<AuditRow>,
+) {
+    let mut batch = Vec::with_capacity(AUDIT_BATCH);
+    while receiver.recv_many(&mut batch, AUDIT_BATCH).await > 0 {
+        let deadline = tokio::time::Instant::now() + AUDIT_FLUSH;
+        while batch.len() < AUDIT_BATCH {
+            match tokio::time::timeout_at(deadline, receiver.recv()).await {
+                Ok(Some(row)) => batch.push(row),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        insert_audit(&db, &batch).await;
+        batch.clear();
+    }
+}
+
+async fn insert_audit(db: &sqlx::PgPool, rows: &[AuditRow]) {
+    let result = sqlx::query(
+        "INSERT INTO app_action_audit(user_id,action,success,error_code,duration_ms,created_at)
+         SELECT * FROM UNNEST($1::text[],$2::text[],$3::bool[],$4::text[],$5::int8[],$6::timestamptz[])",
+    )
+    .bind(rows.iter().map(|row| row.user_id.clone()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|row| row.action.clone()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|row| row.ok).collect::<Vec<_>>())
+    .bind(rows.iter().map(|row| row.error_code.clone()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|row| row.duration_ms).collect::<Vec<_>>())
+    .bind(rows.iter().map(|row| row.at).collect::<Vec<_>>())
+    .execute(db)
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(rows = rows.len(), error_kind = ?error, "app action audit write failed");
+    }
+}
+
+/// Record a privacy-safe audit row for an authenticated application action.
 /// Payloads are intentionally excluded: chat, tokens, images and profile data
 /// must not become an audit log.
 pub async fn audit_rpc(
@@ -57,23 +123,23 @@ pub async fn audit_rpc(
     error_code: Option<&str>,
     duration_ms: u64,
 ) {
-    let result = sqlx::query(
-        "INSERT INTO app_action_audit(user_id,action,success,error_code,duration_ms)
-         VALUES($1,$2,$3,$4,$5)",
-    )
-    .bind(user_id)
-    .bind(action)
-    .bind(ok)
-    .bind(error_code)
-    .bind(duration_ms.min(i64::MAX as u64) as i64)
-    .execute(db)
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(
-            action = %action,
-            error_kind = ?error,
-            "app action audit write failed"
-        );
+    let row = AuditRow {
+        user_id: user_id.map(str::to_owned),
+        action: action.to_owned(),
+        ok,
+        error_code: error_code.map(str::to_owned),
+        duration_ms: duration_ms.min(i64::MAX as u64) as i64,
+        at: chrono::Utc::now(),
+    };
+    let Some(sender) = AUDIT.get() else {
+        insert_audit(db, std::slice::from_ref(&row)).await;
+        return;
+    };
+    if sender.try_send(row).is_err() {
+        let dropped = AUDIT_DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        if dropped.is_power_of_two() {
+            tracing::warn!(dropped, "app action audit queue full; rows dropped");
+        }
     }
 }
 

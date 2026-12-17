@@ -6,8 +6,32 @@ export const PLUS_ENTITLEMENT = 'campusmate_plus';
 // Server copy of the plan/feature matrix. Must equal PLAN_FEATURES in
 // src/data/plans.js (checked by planFeatures.test.js).
 export const PLAN_FEATURES = Object.freeze({
-  free: Object.freeze({ noAds: false, advancedFilters: false, incomingLikeProfiles: false, unlimitedRewind: false, incognito: false }),
-  plus: Object.freeze({ noAds: true, advancedFilters: true, incomingLikeProfiles: true, unlimitedRewind: true, incognito: true }),
+  free: Object.freeze({
+    noAds: false,
+    advancedFilters: false,
+    incomingLikeProfiles: false,
+    unlimitedRewind: false,
+    incognito: false,
+    campusPassport: false,
+    profileBoost: false,
+    superLike: false,
+    partyVip: false,
+    readReceipts: false,
+    vipBadge: false,
+  }),
+  plus: Object.freeze({
+    noAds: true,
+    advancedFilters: true,
+    incomingLikeProfiles: true,
+    unlimitedRewind: true,
+    incognito: true,
+    campusPassport: true,
+    profileBoost: true,
+    superLike: true,
+    partyVip: true,
+    readReceipts: true,
+    vipBadge: true,
+  }),
 });
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 export function planFor(record, now = Date.now()) { return isPlusActive(record, now) ? 'plus' : 'free'; }
@@ -22,7 +46,7 @@ export function requireFeature(record, feature, now = Date.now()) {
 }
 export function isPlusActive(record, now = Date.now()) {
   if (record?.isAdmin === true || record?.isSuperAdmin === true || record?.role === 'admin' || record?.isPlus === true) return true;
-  return record?.source === 'revenuecat' && record?.entitlementId === PLUS_ENTITLEMENT
+  return (record?.source === 'revenuecat' || record?.source === 'admin_grant' || record?.source === 'promo_grant') && record?.entitlementId === PLUS_ENTITLEMENT
     && Number.isSafeInteger(record.activeUntil) && record.activeUntil > now
     && Number.isSafeInteger(record.verifiedAt) && record.verifiedAt > 0;
 }

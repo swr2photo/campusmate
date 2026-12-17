@@ -21,6 +21,8 @@ import { RUST_BACKEND, rpc } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
 import { secureDiscoveryCall, secureDiscoveryConfigured } from '../services/secureDiscoveryService';
 import { keyBackupAvailable } from '../services/keyBackupFlow';
+import { checkAppUpdate, getCurrentAppBuild, getCurrentAppVersion, openAppStore } from '../services/versionCheckService';
+import Constants from 'expo-constants';
 
 const titles = {
   activity: 'สถานะการใช้งาน',
@@ -38,6 +40,7 @@ const titles = {
   appearance: 'ธีมและการแสดงผล',
   privacy: 'ความเป็นส่วนตัว',
   about: 'ช่วยเหลือและเกี่ยวกับแอป',
+  version: 'เวอร์ชันและการอัปเดต',
 };
 const detail = (section) => router.push({ pathname: '/settings-detail', params: { section } });
 
@@ -213,6 +216,7 @@ export default function SettingsDetailScreen() {
         <SettingsRow label="ล้างแคชรูปภาพ" disabled={!!busy} busy={busy === 'cache'} onPress={clearImages} />
         <SettingsRow label="อ่านนโยบายความเป็นส่วนตัว" onPress={() => router.push('/privacy-policy')} last />
       </SettingsGroup></SettingsSection>;
+      case 'version': return <VersionSettings onToast={showToast} />;
       default: return <SettingsSection title="ไม่พบการตั้งค่า"><SettingsGroup><SettingsRow label="กลับไปหน้าตั้งค่า" onPress={() => router.back()} last /></SettingsGroup></SettingsSection>;
     }
   };
@@ -306,4 +310,61 @@ function DiscoverySettings({ onError }) {
       </SettingsGroup>
     </SettingsSection>
   </>;
+}
+
+function VersionSettings({ onToast }) {
+  const [checking, setChecking] = useState(false);
+  const [status, setStatus] = useState(null);
+  const currentVersion = getCurrentAppVersion() || Constants.expoConfig?.version || '3.2.8';
+  const currentBuild = getCurrentAppBuild();
+
+  const handleCheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const result = await checkAppUpdate({ ignoreSnooze: true, forceRefresh: true });
+      setStatus(result);
+      if (result?.needsUpdate) {
+        onToast?.(`พบเวอร์ชันใหม่ ${result.latestVersion || ''}`.trim(), 'info');
+      } else {
+        onToast?.('คุณใช้ CampusMate เวอร์ชันล่าสุดแล้ว', 'success');
+      }
+    } catch {
+      onToast?.('ตรวจสอบอัปเดตไม่สำเร็จ ลองอีกครั้งในภายหลัง', 'error');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <>
+      <SettingsSection title="ข้อมูลแอป">
+        <SettingsGroup>
+          <SettingsRow icon="sparkles" iconColor="#2869C7" label="เวอร์ชันปัจจุบัน" value={`v${currentVersion}`} />
+          {currentBuild ? <SettingsRow icon="wrench.and.screwdriver.fill" iconColor="#6C63FF" label="หมายเลขบิลด์" value={currentBuild} /> : null}
+          <SettingsRow
+            icon="arrow.triangle.2.circlepath"
+            iconColor="#18A878"
+            label="ตรวจสอบอัปเดต"
+            value={status ? (status.needsUpdate ? `มี v${status.latestVersion || 'ใหม่'}` : 'ล่าสุดแล้ว') : undefined}
+            busy={checking}
+            onPress={handleCheck}
+            last={!status?.needsUpdate}
+          />
+          {status?.needsUpdate ? (
+            <SettingsRow
+              icon="arrow.down.circle.fill"
+              iconColor="#2869C7"
+              label="อัปเดตแอปจากสโตร์"
+              onPress={() => void openAppStore(status.playStoreUrl, status.playStoreWebUrl)}
+              last
+            />
+          ) : null}
+        </SettingsGroup>
+        <SettingsDescription>
+          CampusMate อัปเดตเพื่อปรับปรุงความเสถียร ความปลอดภัย และประสบการณ์ใช้งานบนอุปกรณ์ของคุณอย่างสม่ำเสมอ
+        </SettingsDescription>
+      </SettingsSection>
+    </>
+  );
 }

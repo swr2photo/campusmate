@@ -2,7 +2,18 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 const code = await readFile('src/utils/adPolicy.js', 'utf8');
-const { mayRequestNativeAd, isDiscoveryAdDue, insertActivityAdSlots } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { mayRequestNativeAd, isDiscoveryAdDue, discoveryAdDue, insertActivityAdSlots } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+test('discovery deck ads wait 12 swipes, then 15 swipes and 4 minutes apart', () => {
+  const now = 1_000_000_000;
+  assert.equal(discoveryAdDue({ swipes: 11, now }), false);
+  assert.equal(discoveryAdDue({ swipes: 12, now }), true);
+  // Swipe gap alone is not enough; the time gap must also pass, and vice versa.
+  assert.equal(discoveryAdDue({ swipes: 26, lastAdSwipe: 12, lastAdAt: now - 10 * 60 * 1000, now }), false);
+  assert.equal(discoveryAdDue({ swipes: 27, lastAdSwipe: 12, lastAdAt: now - 60 * 1000, now }), false);
+  assert.equal(discoveryAdDue({ swipes: 27, lastAdSwipe: 12, lastAdAt: now - 4 * 60 * 1000, now }), true);
+  assert.equal(discoveryAdDue({ swipes: Number.NaN, now }), false);
+  assert.equal(discoveryAdDue({ swipes: 40, lastAdSwipe: 12, lastAdAt: now - 5 * 60 * 1000, now: Number.NaN }), false);
+});
 test('no native ad request while Plus, entitlement unknown, unconfigured or offline', () => {
   const permitted = { enabled: true, platformConfigured: true, membershipReady: true, serverConfirmed: true, plus: false };
   assert.equal(mayRequestNativeAd(permitted), true);

@@ -68,8 +68,8 @@ export function ProfileDetailItem({ icon, label, value, themePalette, colors, is
 
   return (
     <View style={[styles.infoRow, isLast && styles.infoRowLast, isMulti && { alignItems: 'flex-start' }, themePalette?.line && { borderBottomColor: themePalette.line }]}>
-      <View style={[styles.infoIcon, { backgroundColor: iconBackdrop, borderRadius: 14 }, isMulti && { marginTop: 0 }]}>
-        <FeatureIcon color={accentColor} name={icon} size={15} />
+      <View style={[styles.infoIcon, isMulti && { marginTop: 0 }]}>
+        <FeatureIcon color={themePalette?.titleText || colors?.ink} name={icon} size={17} />
       </View>
       <View style={styles.infoCopy}>
         <Text style={[styles.infoLabel, { color: themePalette?.mutedText || (isDark ? 'rgba(255,255,255,0.6)' : colors?.inkMuted) }]}>{label}</Text>

@@ -1,7 +1,7 @@
 import { Pressable } from '../components/NativePressable';
 import NativeCard from '../components/NativeCard';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { router, Stack, useIsFocused } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -27,7 +27,9 @@ const descriptions = {
   superLike: 'ส่งความรู้สึกพิเศษ Super Like พร้อมข้อความสั้นก่อนเริ่มแมตช์',
   partyVip: 'สิทธิพิเศษใน Meetup ปักหมุดปาร์ตี้ด้านบนสุดพร้อมเครื่องหมาย VIP',
   readReceipts: 'เช็คสถานะข้อความว่าเพื่อนเปิดอ่านแล้วหรือยังแบบ Real-time',
-  vipBadge: 'เข็มกลัดและกรอบโปรไฟล์ Liquid Glass สีทองสุดพรีเมียม',
+  vipBadge: Platform.OS === 'ios'
+    ? 'เข็มกลัดและกรอบโปรไฟล์ Liquid Glass สีทองสุดพรีเมียม'
+    : 'เข็มกลัดและกรอบโปรไฟล์สีทองสุดพรีเมียม',
 };
 
 function packageCopy(entry) {
@@ -201,7 +203,7 @@ export default function MembershipScreen() {
         <View style={styles.benefitsSection}>
           <View style={styles.benefitsHeading}><Text style={styles.benefitsHeadingText}>รวมอยู่ใน CampusMate Plus</Text></View>
           <View style={styles.benefits}>
-            {PLUS_BENEFITS.map(({ feature, label }) => <View key={feature} style={styles.benefitRow}>
+            {PLUS_BENEFITS.filter(({ feature }) => membership.plusConfig?.[feature] !== false).map(({ feature, label }) => <View key={feature} style={styles.benefitRow}>
               <View style={styles.benefitCheck}><FeatureIcon name="checkmark" size={27} color={palette.text} /></View>
               <View style={styles.benefitCopy}>
                 <Text style={styles.benefitTitle}>{label}</Text>
@@ -212,6 +214,7 @@ export default function MembershipScreen() {
         </View>
 
         <View style={styles.links}>
+          <TextAction label="โปรโมชั่นพิเศษ / สแกน QR รับสิทธิ์ฟรี" onPress={() => router.push('/promotions')} />
           {membership.plus && membership.isAdmin && membership.hasStoreSubscription ? <TextAction label="จัดการการสมัครที่ซื้อไว้" disabled={membership.busy} onPress={() => void manageMembership()} /> : null}
           {membership.configured ? <TextAction label="คืนค่าการซื้อ" disabled={membership.busy} onPress={() => void restore()} /> : null}
           <TextAction label="เงื่อนไขการใช้งาน" onPress={() => router.push('/terms')} />

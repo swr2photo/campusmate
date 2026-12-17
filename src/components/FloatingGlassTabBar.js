@@ -158,10 +158,10 @@ export default function FloatingGlassTabBar({ state, descriptors, emitter, navig
           return (
             <TabItem
               key={route.key}
-              activeTint={options.tabBarActiveTintColor ?? colors.accentText}
+              activeTint={colors.ink}
               badgeColor={isDark ? '#FF453A' : '#FF3B30'}
               focused={focused}
-              inactiveTint={colors.inkSoft}
+              inactiveTint={colors.inkMuted}
               onLongPress={() => emitter.emit({ type: 'tabLongPress', target: route.key })}
               onPress={() => {
                 const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });

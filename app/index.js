@@ -6,7 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Redirect } from 'expo-router';
 import LoginScreen from '../src/screens/LoginScreen';
 import { useAuth } from '../src/context/AuthContext';
-import { useAppProfile } from '../src/context/AppContext';
+import { useAppActions, useAppProfile } from '../src/context/AppContext';
 import AppSplashScreen from '../src/components/AppSplashScreen';
 import OnboardingScreen from '../src/screens/OnboardingScreen';
 import { getLoggedInRoute, isBlockedCampusAccount } from '../src/utils/campusEmail';
@@ -45,6 +45,7 @@ function ProfileLoadError({ onRetry, retryCount, isRetrying }) {
 export default function LoginRoute() {
   const { isLoggedIn, login, logout, isReady, user } = useAuth();
   const { profile, profileLoading, profileError } = useAppProfile();
+  const { syncNow } = useAppActions();
   const [hasSeenOnboarding, setHasSeenOnboarding] = useState(null);
 
   // สถานะ retry
@@ -86,8 +87,22 @@ export default function LoginRoute() {
   useEffect(() => {
     if (!isLoggedIn || profile) return undefined;
 
-    // profileError ขึ้นมาแล้ว → ไม่ต้องรอ timeout แสดง error ทันที
+    // profileError ขึ้นมาแล้ว → ถ้าเซสชันหมดอายุหรือไม่ถูกต้อง ให้ logout ไปหน้า Login ทันที
     if (profileError && !profileLoading) {
+      const code = String(profileError?.code || '');
+      const msg = String(profileError?.message || '');
+      if (
+        code === 'unauthenticated' ||
+        code === 'functions/unauthenticated' ||
+        code.includes('unauthenticated') ||
+        profileError?.status === 401 ||
+        msg.includes('กรุณาเข้าสู่ระบบ') ||
+        msg.includes('ต้องเข้าสู่ระบบ') ||
+        msg.includes('เซสชันหมดอายุ')
+      ) {
+        logout().catch(() => {});
+        return undefined;
+      }
       setShowError(true);
       return undefined;
     }
@@ -112,10 +127,11 @@ export default function LoginRoute() {
       setRetryKey((k) => k + 1);
       setShowError(false);
       setIsRetrying(true);
+      void syncNow?.();
     }, AUTO_RETRY_INTERVAL_MS);
 
     return () => clearTimeout(autoRetryTimerRef.current);
-  }, [showError, retryCount]);
+  }, [showError, retryCount, syncNow]);
 
   /** Logout เมื่อ retry หมดแล้ว และยังไม่ได้ profile */
   useEffect(() => {
@@ -136,7 +152,8 @@ export default function LoginRoute() {
     setRetryKey((k) => k + 1);
     setShowError(false);
     setIsRetrying(true);
-  }, [logout, retryCount]);
+    void syncNow?.();
+  }, [logout, retryCount, syncNow]);
 
   useEffect(() => {
     if (!isBlockedCampusAccount(user, profile)) return undefined;
@@ -148,6 +165,8 @@ export default function LoginRoute() {
     await AsyncStorage.setItem('@campusmate:onboarding_seen_v1', 'true').catch(() => {});
     setHasSeenOnboarding(true);
   };
+
+  if (!isReady) return <AppSplashScreen />;
 
   if (isLoggedIn) {
     const destination = getLoggedInRoute(user, profile);
@@ -167,7 +186,6 @@ export default function LoginRoute() {
     return <Redirect href={destination} />;
   }
 
-  if (!isReady) return <AppSplashScreen />;
   if (hasSeenOnboarding === null) return <AppSplashScreen />;
   if (!hasSeenOnboarding) return <OnboardingScreen onComplete={completeOnboarding} />;
   return <LoginScreen onLoginSuccess={login} />;

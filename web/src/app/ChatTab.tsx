@@ -1,149 +1,163 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ChevronDown,
   ChevronLeft,
-  ChevronUp,
-  Flame,
-  ImagePlus,
   Lock,
   MessageCircle,
-  Mic,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
-  Reply,
   Search,
-  Send,
   ShieldCheck,
-  Smile,
-  Sparkles,
-  Square,
-  User,
   X,
 } from 'lucide-react';
-import { errorMessage, rpc } from './api';
-import { isRoomClosed } from './shared';
+import { Skeleton } from '@/components/ui/skeleton';
+import { errorMessage, rpc, subscribePlusChanges } from './api';
 import {
+  decryptMessage,
+  encryptMessage,
   ensureConversationKey,
   ensureDevicePublished,
   getOrCreateWebIdentity,
-  encryptMessage,
-  decryptMessage,
   type MessageContent,
   type ReplySnapshot,
-  type ConversationEncryption,
 } from './crypto';
-import { isAllowedGifUrl, loadDecryptedMedia, MAX_AUDIO_SECONDS, searchGifs, uploadEncryptedMedia } from './chatMedia';
-import { Skeleton } from '@/components/ui/skeleton';
-import { buildIcebreakers, facultyColor, getInterestCard, profileImageUrl } from './shared';
-import { subscribeRealtime } from './realtime';
 import { recoverWebIdentityWithPin } from './keyBackup';
-import { canCancelMeetup, isMeetupExpired, toggleMeetupAcceptance, type Meetup } from './meetup';
-import { SafetyMenu } from './SafetyMenu';
+import {
+  isAllowedGifUrl,
+  MAX_AUDIO_SECONDS,
+  uploadEncryptedMedia,
+  type searchGifs,
+} from './chatMedia';
 import { presenceView, type PresenceMap, type PresenceView } from './presence';
+import { subscribeRealtime } from './realtime';
+import {
+  buildIcebreakers,
+  facultyColor,
+  getInterestCard,
+  isRoomClosed,
+  profileImageUrl,
+} from './shared';
+import { ChatComposer } from './ChatComposer';
+import { ChatConversationRow } from './ChatConversationRow';
+import {
+  ChatEmptyThread,
+  ChatMeetupBanner,
+  ChatSettingsModal,
+  E2EEBanner,
+  FilterSegment,
+  MatchPairIntro,
+} from './ChatMeetupAndSettings';
+import {
+  ChatImageLightbox,
+  ChatMessageRow,
+  isGifMessage,
+  MessageActionOverlay,
+  PeerAvatarImage,
+} from './ChatMessageBubble';
+import { ChatPetModal, ChatStreakBadge } from './ChatStreakUI';
+import { trackPreviewLabel, trackRoomPreviewText } from './chat-track-rules.mjs';
+import {
+  extractImageFilesFromClipboard,
+  filterInboxConversations,
+  formatClockTime,
+  formatDayDividerLabel,
+  getConversationSettings,
+  getStreakState,
+  isConversationUnread,
+  pickSparkMessage,
+  shouldShowDayDivider,
+  shouldShowSenderAvatar,
+  truncateChatName,
+  type ChatConversation,
+  type ChatMessage,
+  type ChatProfile,
+} from './chatMobileUtils';
+import { buildTrackMessagePayload, stopTrack, type PlayableTrack } from './trackPreview';
+import './KeyRecoveryModal.css';
 
-export type Profile = {
-  id?: string;
-  name?: string;
-  nickname?: string;
-  avatarUri?: string;
-  photoURL?: string;
-  avatarUrl?: string;
-  gallery?: string[];
-  faculty?: string;
-  year?: string;
-  age?: number;
-  university?: string;
-  bio?: string;
-  interestCards?: Record<string, unknown[]>;
-  favoriteTracks?: { name?: string }[];
-  isFaceVerified?: boolean;
-  meetup?: Meetup | null;
-};
+export type Profile = ChatProfile;
+export type Conversation = ChatConversation;
+export type Message = ChatMessage;
 
-export type Conversation = {
-  id: string;
-  participants: string[];
-  participantProfiles?: Record<string, Profile>;
-  participantSettings?: Record<string, { isMuted?: boolean; isHidden?: boolean }>;
-  unreadCounts?: Record<string, number>;
-  streak?: { count?: number; longest?: number } | null;
-  lastMessage?: string | null;
-  lastMessageId?: string | null;
-  lastMessageSenderId?: string | null;
-  lastMessageAt?: number | null;
-  active?: boolean;
-  createdAt?: number;
-  updatedAt?: number;
-  encryption?: ConversationEncryption | null;
-  encryptionRevision?: number;
-  meetupAcceptedUsers?: string[];
-};
-
-export type Message = {
-  id: string;
-  senderId: string;
-  createdAt: number;
-  encrypted?: boolean;
-  encryptionVersion?: number;
-  nonce?: string;
-  ciphertext?: string;
-  text?: string;
-  decryptionFailed?: boolean;
-  mediaType?: string;
-  mediaUrl?: string;
-  audioDuration?: number;
-  audioMimeType?: string;
-  replyTo?: ReplySnapshot;
-  reactions?: Record<string, string>;
-};
-
-const REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
-const MEETUP_COLLAPSE_KEY = 'campusmate_chat_meetup_collapsed';
 const MAX_RECORDING_SECONDS = MAX_AUDIO_SECONDS;
-const MEDIA_PLACEHOLDER_TEXT = new Set(['[รูปภาพ]', '[GIF]', '[ข้อความเสียง]']);
 
 type GifResult = Awaited<ReturnType<typeof searchGifs>>[number];
-
-function isGifMessage(message: Pick<Message, 'mediaType' | 'text'>): boolean {
-  return message.mediaType === 'gif' || message.text?.trim().toUpperCase() === '[GIF]';
-}
 
 function messagePreviewLabel(message: Message): string {
   if (isGifMessage(message)) return 'GIF';
   if (message.mediaType === 'image') return 'รูปภาพ';
   if (message.mediaType === 'audio') return 'ข้อความเสียง';
+  if (message.mediaType === 'track') return trackPreviewLabel(message);
   return message.text || 'ข้อความ';
 }
 
+export type RoomPreview = { messageId: string; senderId: string; text: string };
+
+function roomPreviewText(message: Message): string {
+  if (isGifMessage(message)) return 'ส่ง GIF';
+  if (message.mediaType === 'image') return 'ส่งรูปภาพ';
+  if (message.mediaType === 'audio') return 'ส่งข้อความเสียง';
+  if (message.mediaType === 'track') return trackRoomPreviewText(message);
+  return message.text || '';
+}
+
+export function withRoomPreview(room: Conversation, preview?: RoomPreview): Conversation {
+  if (!preview || preview.messageId !== room.lastMessageId) return room;
+  return { ...room, lastMessage: preview.text, lastMessageSenderId: preview.senderId };
+}
+
 function toReplySnapshot(target: Message): ReplySnapshot {
-  const snapshot: ReplySnapshot = { id: target.id, senderId: target.senderId, text: messagePreviewLabel(target) };
+  const snapshot: ReplySnapshot = {
+    id: target.id,
+    senderId: target.senderId,
+    text: messagePreviewLabel(target),
+  };
   if (target.mediaType) snapshot.mediaType = target.mediaType;
   if (target.mediaUrl) snapshot.mediaUrl = target.mediaUrl;
+  if (target.trackName) snapshot.trackName = target.trackName;
   return snapshot;
 }
 
-function toDecryptedMessage(message: Message, conversationKey: Uint8Array | null): Message {
+function toDecryptedMessage(
+  message: Message,
+  conversationKey: Uint8Array | null,
+): Message {
   const dec = decryptMessage(message, conversationKey);
   return {
     ...message,
     text: dec.text,
     decryptionFailed: dec.failed,
-    mediaType: dec.content?.mediaType,
-    mediaUrl: dec.content?.mediaUrl,
-    audioDuration: dec.content?.audioDuration,
-    audioMimeType: dec.content?.audioMimeType,
-    replyTo: dec.content?.replyTo,
+    mediaType: dec.content?.mediaType ?? message.mediaType,
+    mediaUrl: dec.content?.mediaUrl ?? message.mediaUrl,
+    audioDuration: dec.content?.audioDuration ?? message.audioDuration,
+    audioMimeType: dec.content?.audioMimeType ?? message.audioMimeType,
+    trackId: dec.content?.trackId ?? message.trackId,
+    trackName: dec.content?.trackName ?? message.trackName,
+    artists: dec.content?.artists ?? message.artists,
+    albumArt: dec.content?.albumArt ?? message.albumArt,
+    previewUrl: dec.content?.previewUrl ?? message.previewUrl,
+    externalUrl: dec.content?.externalUrl ?? message.externalUrl,
+    previewStartMs: dec.content?.previewStartMs ?? message.previewStartMs,
+    previewEndMs: dec.content?.previewEndMs ?? message.previewEndMs,
+    replyTo: dec.content?.replyTo ?? message.replyTo,
   };
 }
 
-function ChatListSkeleton({ rows = 4 }: { rows?: number }) {
+function ChatListSkeleton({ rows = 5 }: { rows?: number }) {
   return (
     <div role="status" aria-busy="true" className="flex flex-col gap-4 p-4">
       <span className="sr-only">กำลังโหลดแชต…</span>
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex items-center gap-3">
-          <Skeleton className="size-11 shrink-0 rounded-full" />
+          <Skeleton className="size-14 shrink-0 rounded-full" />
           <div className="flex flex-1 flex-col gap-2">
             <Skeleton className="h-3.5 w-1/3" />
             <Skeleton className="h-3 w-3/4" />
@@ -154,118 +168,51 @@ function ChatListSkeleton({ rows = 4 }: { rows?: number }) {
   );
 }
 
-function formatRecordTime(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-}
-
-function MessageMedia({ message, conversationKey }: { message: Message; conversationKey: Uint8Array | null }) {
-  const [source, setSource] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const gifUrl = isGifMessage(message) && message.mediaUrl && isAllowedGifUrl(message.mediaUrl) ? message.mediaUrl : null;
-  const blobKind = gifUrl || !message.mediaUrl ? null : message.mediaType === 'audio' ? 'audio' : message.mediaType === 'image' ? 'image' : null;
-
-  useEffect(() => {
-    if (!blobKind || !message.mediaUrl || !conversationKey) return;
-    let active = true;
-    loadDecryptedMedia(message.mediaUrl, blobKind, conversationKey, message.audioMimeType)
-      .then((url) => {
-        if (active) setSource(url);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [blobKind, message.mediaUrl, conversationKey, message.audioMimeType]);
-
-  if (gifUrl) return <img src={gifUrl} alt="GIF" loading="lazy" className="max-h-64 w-full rounded-xl object-contain" />;
-  if (!blobKind) return null;
-  if (failed) return <p className="text-xs opacity-80">ไม่สามารถโหลดสื่อได้</p>;
-  if (!source) return <Skeleton className="h-40 w-full rounded-xl" />;
-  if (blobKind === 'audio') return <audio controls preload="metadata" src={source} className="max-w-full" />;
-  return <img src={source} alt="รูปภาพในแชต" className="max-h-72 w-full rounded-xl object-contain" />;
-}
-
-function MessageActions({ onReply, onReact }: { onReply: () => void; onReact: () => void }) {
-  return (
-    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-      <button type="button" onClick={onReact} aria-label="แสดงอีโมจิ" className="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-muted">
-        <Smile size={14} />
-      </button>
-      <button type="button" onClick={onReply} aria-label="ตอบกลับ" className="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-muted">
-        <Reply size={14} />
-      </button>
-    </div>
-  );
-}
-
-function formatChatTime(timestamp?: number | null): string {
-  if (!timestamp) return '';
-  const date = new Date(timestamp);
-  const now = new Date();
-  const isToday =
-    date.getDate() === now.getDate() &&
-    date.getMonth() === now.getMonth() &&
-    date.getFullYear() === now.getFullYear();
-
-  if (isToday) {
-    return date.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+function outgoingReceiptStatus(
+  message: Message,
+  isLatest: boolean,
+  otherReadAt: number | null,
+  otherUnread: number | undefined,
+  isPlus: boolean,
+): { read: boolean; text: string } | null {
+  if (!isLatest && !isPlus) return null;
+  if (
+    otherReadAt !== null &&
+    (otherReadAt >= message.createdAt || otherUnread === 0)
+  ) {
+    return { read: true, text: `อ่านแล้วเมื่อ ${formatClockTime(otherReadAt)}` };
   }
-  return date.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
-}
-
-function PeerAvatarImage({
-  url,
-  name,
-  className,
-  fallbackClassName,
-}: {
-  url?: string;
-  name: string;
-  className: string;
-  fallbackClassName: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  const src = profileImageUrl(url);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (!src || failed) {
-    return <div className={fallbackClassName}>{(name || 'C').slice(0, 1)}</div>;
+  if (isLatest) {
+    return { read: false, text: `ส่งแล้วเมื่อ ${formatClockTime(message.createdAt)}` };
   }
-
-  return (
-    <img
-      src={src}
-      alt=""
-      onError={() => setFailed(true)}
-      className={className}
-    />
-  );
+  return null;
 }
 
 export function ChatTab({
   userId,
+  myProfile,
   activeRoomId: controlledRoomId,
   onActiveRoomChange,
   onBadgesRefresh,
+  onRoomPreview,
   presence,
 }: {
   userId: string;
+  myProfile?: Profile;
   /** Controlled selection: on desktop the app sidebar picks the room. */
   activeRoomId?: string | null;
   onActiveRoomChange?: (roomId: string | null) => void;
   onBadgesRefresh?: () => void;
+  onRoomPreview?: (roomId: string, preview: RoomPreview) => void;
   /** The other person's online status per conversation id. */
   presence?: PresenceMap;
 }) {
-  const statusOf = (roomId: string) => presenceView(presence?.records[roomId], presence?.offset);
+  const statusOf = (roomId: string) =>
+    presenceView(presence?.records[roomId], presence?.offset);
   const [rooms, setRooms] = useState<Conversation[] | null>(null);
   const [localRoomId, setLocalRoomId] = useState<string | null>(null);
-  const activeRoomId = controlledRoomId !== undefined ? controlledRoomId : localRoomId;
+  const activeRoomId =
+    controlledRoomId !== undefined ? controlledRoomId : localRoomId;
   const setActiveRoomId = useCallback(
     (roomId: string | null) => {
       if (onActiveRoomChange) onActiveRoomChange(roomId);
@@ -274,6 +221,7 @@ export function ChatTab({
     [onActiveRoomChange],
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'unread'>('all');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -287,7 +235,10 @@ export function ChatTab({
   const loadRooms = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) setRefreshing(true);
     try {
-      const result = await rpc<{ conversations?: Conversation[] }>('listConversations', {});
+      const result = await rpc<{ conversations?: Conversation[] }>(
+        'listConversations',
+        {},
+      );
       setRooms(result.conversations ?? []);
       setError('');
     } catch (failure) {
@@ -305,7 +256,9 @@ export function ChatTab({
   useEffect(() => {
     if (!userId) return;
     return subscribeRealtime((signal) => {
-      if (signal.topic === 'conversations' || signal.topic === 'resync') void loadRooms(false);
+      if (signal.topic === 'conversations' || signal.topic === 'resync') {
+        void loadRooms(false);
+      }
     });
   }, [userId, loadRooms]);
 
@@ -314,32 +267,45 @@ export function ChatTab({
     [rooms, activeRoomId],
   );
 
-  // A room picked from the sidebar may be newer than our list (e.g. a fresh match).
   useEffect(() => {
-    if (activeRoomId && rooms && !rooms.some((r) => r.id === activeRoomId)) void loadRooms(false);
+    if (activeRoomId && rooms && !rooms.some((r) => r.id === activeRoomId)) {
+      void loadRooms(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRoomId]);
 
-  // Opening a room from outside clears its unread badge locally too.
   useEffect(() => {
     if (!activeRoomId) return;
     setRooms((current) =>
       current?.map((r) =>
-        r.id === activeRoomId && r.unreadCounts?.[userId]
-          ? { ...r, unreadCounts: { ...r.unreadCounts, [userId]: 0 } }
+        r.id === activeRoomId
+          ? {
+              ...r,
+              unreadCounts: { ...r.unreadCounts, [userId]: 0 },
+              participantSettings: {
+                ...r.participantSettings,
+                [userId]: {
+                  ...r.participantSettings?.[userId],
+                  markedUnread: false,
+                },
+              },
+            }
           : r,
       ) ?? null,
     );
   }, [activeRoomId, userId]);
 
-  const { newMatches, activeChats } = useMemo(() => {
-    if (!rooms) return { newMatches: [], activeChats: [] };
+  const { newMatches, activeChats, unreadTotal } = useMemo(() => {
+    if (!rooms) return { newMatches: [], activeChats: [], unreadTotal: 0 };
 
     const matches: Conversation[] = [];
     const chats: Conversation[] = [];
+    let unread = 0;
 
     rooms.forEach((room) => {
       if (isRoomClosed(room)) return;
+      if (getConversationSettings(room, userId).isHidden) return;
+      if (isConversationUnread(room, userId)) unread += 1;
       if (!room.lastMessageId && !room.lastMessageAt) {
         matches.push(room);
       } else {
@@ -348,129 +314,210 @@ export function ChatTab({
     });
 
     matches.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-    chats.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    return { newMatches: matches, activeChats: chats, unreadTotal: unread };
+  }, [rooms, userId]);
 
-    return { newMatches: matches, activeChats: chats };
-  }, [rooms]);
+  const visibleChats = useMemo(
+    () => filterInboxConversations(activeChats, userId, filterMode, searchQuery),
+    [activeChats, userId, filterMode, searchQuery],
+  );
 
-  const filteredChats = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeChats;
-    return activeChats.filter((room) => {
+  const filterTabs = useMemo(
+    () => [
+      { id: 'all' as const, label: 'ทั้งหมด' },
+      { id: 'unread' as const, label: 'ยังไม่อ่าน', badgeCount: unreadTotal },
+    ],
+    [unreadTotal],
+  );
+
+  const updateRoomSetting = useCallback(
+    async (
+      conversationId: string,
+      settings: Partial<{
+        isPinned: boolean;
+        isMuted: boolean;
+        showPinnedMeetup: boolean;
+        markedUnread: boolean;
+      }>,
+    ) => {
+      setRooms((current) =>
+        current?.map((r) =>
+          r.id === conversationId
+            ? {
+                ...r,
+                participantSettings: {
+                  ...r.participantSettings,
+                  [userId]: { ...r.participantSettings?.[userId], ...settings },
+                },
+              }
+            : r,
+        ) ?? null,
+      );
+      await rpc('chatSettings', { conversationId, settings });
+      onBadgesRefresh?.();
+    },
+    [userId, onBadgesRefresh],
+  );
+
+  const toggleInboxUnread = useCallback(
+    async (room: Conversation, nextUnread: boolean) => {
+      if (nextUnread) {
+        await updateRoomSetting(room.id, { markedUnread: true });
+        return;
+      }
+      setRooms((current) =>
+        current?.map((r) =>
+          r.id === room.id
+            ? {
+                ...r,
+                unreadCounts: { ...r.unreadCounts, [userId]: 0 },
+                participantSettings: {
+                  ...r.participantSettings,
+                  [userId]: {
+                    ...r.participantSettings?.[userId],
+                    markedUnread: false,
+                  },
+                },
+              }
+            : r,
+        ) ?? null,
+      );
+      await rpc('chatMarkRead', { conversationId: room.id });
+      if (getConversationSettings(room, userId).markedUnread) {
+        await rpc('chatSettings', {
+          conversationId: room.id,
+          settings: { markedUnread: false },
+        });
+      }
+      onBadgesRefresh?.();
+    },
+    [userId, updateRoomSetting, onBadgesRefresh],
+  );
+
+  const deleteInboxRoom = useCallback(
+    async (room: Conversation) => {
       const peerId = room.participants.find((id) => id !== userId) ?? '';
-      const peer = room.participantProfiles?.[peerId];
-      const name = (peer?.nickname || peer?.name || '').toLowerCase();
-      const lastMsg = (room.lastMessage || '').toLowerCase();
-      return name.includes(q) || lastMsg.includes(q);
-    });
-  }, [activeChats, searchQuery, userId]);
-
-  function openRoom(roomId: string) {
-    setActiveRoomId(roomId);
-    setRooms((current) =>
-      current?.map((r) =>
-        r.id === roomId && r.unreadCounts
-          ? { ...r, unreadCounts: { ...r.unreadCounts, [userId]: 0 } }
-          : r,
-      ) ?? null,
-    );
-  }
+      if (!peerId) return;
+      await rpc('unmatchProfile', { targetUserId: peerId });
+      if (activeRoomId === room.id) setActiveRoomId(null);
+      await loadRooms(false);
+      onBadgesRefresh?.();
+    },
+    [userId, activeRoomId, setActiveRoomId, loadRooms, onBadgesRefresh],
+  );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col md:h-dvh md:flex-row md:overflow-hidden">
-      {/* Left Pane: New Matches & Conversation List */}
+    <div className="flex min-h-0 flex-1 flex-col md:h-(--cm-app-h) md:flex-row md:overflow-hidden">
+      {/* Mobile Inbox Pane (< md; Desktop sidebar lives in AppSidebar) */}
       <aside
         aria-label="รายการแชต"
-        className={`min-h-0 shrink-0 flex-col bg-background md:hidden ${activeRoom ? 'hidden' : 'flex flex-1'}`}
+        className={`min-h-0 shrink-0 flex-col bg-background md:hidden ${
+          activeRoom ? 'hidden' : 'flex flex-1'
+        }`}
       >
-        {/* Search Header */}
-        <div className="flex items-center gap-2 border-b border-border bg-card/60 p-3.5">
-          <div className="relative flex-1">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <div className="space-y-3 border-b border-border/80 bg-card/85 px-4 pb-3 pt-3 backdrop-blur-xl">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[22px] font-black tracking-tight text-foreground">
+              ข้อความ
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadRooms(true)}
+              aria-label="รีเฟรชรายการแชต"
+              className="grid size-9 place-items-center rounded-full bg-muted/80 text-foreground transition hover:bg-muted active:scale-95"
+            >
+              <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          </div>
+
+          <div className="relative flex h-10 items-center rounded-full bg-muted/80 px-3.5">
+            <Search size={16} className="shrink-0 text-muted-foreground" />
             <input
-              type="text"
+              type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ค้นหาเพื่อนหรือข้อความ…"
-              className="w-full rounded-2xl border border-border bg-background py-2 pl-9 pr-8 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+              placeholder="ค้นหาชื่อหรือข้อความ"
+              aria-label="ค้นหาชื่อหรือข้อความ"
+              className="min-w-0 flex-1 bg-transparent pl-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
-                aria-label="ล้างการค้นหา"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                aria-label="ล้างคำค้นหา"
+                className="grid size-6 place-items-center rounded-full bg-muted-foreground/20 text-foreground"
               >
-                <X size={14} />
+                <X size={12} />
               </button>
             )}
           </div>
-          <button
-            type="button"
-            disabled={refreshing || loading}
-            onClick={() => void loadRooms(true)}
-            aria-label="รีเฟรชรายการแชต"
-            title="รีเฟรชรายการแชต"
-            className="grid size-9 shrink-0 place-items-center rounded-2xl border border-border bg-background text-muted-foreground transition hover:text-foreground disabled:opacity-50"
-          >
-            <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
-          </button>
+
+          <FilterSegment
+            tabs={filterTabs}
+            activeId={filterMode}
+            onChange={setFilterMode}
+          />
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-subtle">
           {error && (
-            <p role="alert" className="p-4 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {loading && (
-            <ChatListSkeleton />
+            <div className="m-4 flex items-center justify-between gap-2 rounded-2xl bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void loadRooms(true)}
+                className="shrink-0 rounded-full bg-destructive px-3 py-1 text-[11px] font-bold text-white"
+              >
+                ลองใหม่
+              </button>
+            </div>
           )}
 
-          {!loading && (
+          {loading ? (
+            <ChatListSkeleton rows={5} />
+          ) : (
             <>
-              {/* New Matches Row */}
-              {newMatches.length > 0 && !searchQuery && (
-                <section className="border-b border-border py-3.5">
-                  <div className="mb-2.5 flex items-center justify-between px-4">
-                    <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                      <Sparkles size={13} className="text-primary" />
+              {/* Horizontal New Matches strip when not filtering unread/searching */}
+              {filterMode === 'all' && !searchQuery.trim() && newMatches.length > 0 && (
+                <section aria-label="คู่แมตช์ใหม่" className="border-b border-border/60 py-3">
+                  <div className="mb-2 flex items-center justify-between px-4">
+                    <span className="text-[12px] font-extrabold uppercase tracking-wider text-muted-foreground">
                       คู่แมตช์ใหม่ ({newMatches.length})
-                    </h2>
+                    </span>
                   </div>
-                  <div className="flex gap-3.5 overflow-x-auto px-4 pb-1 scrollbar-none">
+                  <div className="flex gap-3 overflow-x-auto px-4 pb-1 scrollbar-subtle">
                     {newMatches.map((room) => {
                       const peerId = room.participants.find((id) => id !== userId) ?? '';
                       const peer = room.participantProfiles?.[peerId];
                       const name = peer?.nickname || peer?.name || 'เพื่อนใหม่';
-                      const avatar = peer?.avatarUri || peer?.photoURL || peer?.gallery?.[0];
-                      const selected = room.id === activeRoomId;
-
+                      const avatar =
+                        peer?.avatarUri ||
+                        peer?.photoURL ||
+                        peer?.avatarUrl ||
+                        peer?.gallery?.[0];
+                      const online = statusOf(room.id).isOnline;
                       return (
                         <button
                           key={room.id}
                           type="button"
-                          onClick={() => openRoom(room.id)}
-                          className={`group flex shrink-0 flex-col items-center gap-1.5 rounded-2xl p-1 transition active:scale-95 ${
-                            selected ? 'bg-primary/10 ring-1 ring-primary/30' : ''
-                          }`}
+                          onClick={() => setActiveRoomId(room.id)}
+                          className="flex w-[68px] shrink-0 flex-col items-center gap-1.5 text-center transition active:scale-95"
                         >
-                          <div className="relative">
-                            <div className="size-14 rounded-full bg-gradient-to-tr from-primary to-blue-400 p-0.5 shadow-sm transition group-hover:shadow-md">
-                              <PeerAvatarImage
-                                url={avatar}
-                                name={name}
-                                className="size-full rounded-full bg-background object-cover"
-                                fallbackClassName="flex size-full items-center justify-center rounded-full bg-muted text-base font-bold text-muted-foreground"
+                          <div className="relative rounded-full p-[2px] ring-2 ring-primary/40">
+                            <PeerAvatarImage
+                              url={avatar}
+                              name={name}
+                              className="size-14 rounded-full object-cover"
+                              fallbackClassName="grid size-14 place-items-center rounded-full bg-primary/15 text-base font-black text-primary"
+                            />
+                            {online && (
+                              <span
+                                className="absolute right-0 top-0.5 size-3.5 rounded-full bg-[#45D1A1] ring-[2.5px] ring-background"
+                                aria-label="ออนไลน์"
                               />
-                            </div>
-                            {peer?.isFaceVerified && (
-                              <div className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-primary-foreground shadow">
-                                <ShieldCheck size={11} />
-                              </div>
                             )}
                           </div>
-                          <span className="max-w-[68px] truncate text-center text-[11px] font-semibold">
+                          <span className="w-full truncate text-xs font-bold text-foreground">
                             {name}
                           </span>
                         </button>
@@ -480,110 +527,55 @@ export function ChatTab({
                 </section>
               )}
 
-              {/* Conversations Section */}
-              <section className="flex flex-col">
-                <div className="px-4 pb-1.5 pt-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    ข้อความ {filteredChats.length > 0 && `(${filteredChats.length})`}
-                  </h2>
+              {/* Conversation List */}
+              {visibleChats.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-8 py-14 text-center">
+                  <span className="grid size-14 place-items-center rounded-full bg-primary/10 text-primary">
+                    <MessageCircle size={26} />
+                  </span>
+                  <p className="text-base font-extrabold text-foreground">
+                    {searchQuery.trim()
+                      ? 'ไม่พบการสนทนาที่ค้นหา'
+                      : filterMode === 'unread'
+                      ? 'ไม่มีข้อความที่ยังไม่อ่าน'
+                      : 'ยังไม่มีข้อความ'}
+                  </p>
+                  <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                    {searchQuery.trim()
+                      ? 'ลองค้นหาด้วยชื่อเล่นหรือข้อความอื่น'
+                      : filterMode === 'unread'
+                      ? 'แชตทั้งหมดถูกอ่านเรียบร้อยแล้ว'
+                      : 'เริ่มปัดเพื่อจับคู่กับเพื่อนในวิทยาเขต หรือทักทายคู่แมตช์ใหม่ด้านบนได้เลย'}
+                  </p>
                 </div>
-
-                {filteredChats.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
-                    <p className="text-xs leading-relaxed">
-                      {newMatches.length > 0
-                        ? 'แตะที่คู่แมตช์ใหม่ด้านบนเพื่อเริ่มทักทาย'
-                        : 'ยังไม่มีข้อความสนทนา เมื่อจับคู่สำเร็จแชตจะปรากฏที่นี่'}
-                    </p>
-                  </div>
-                ) : (
-                  <ul className="flex flex-col divide-y divide-border/70">
-                    {filteredChats.map((room) => {
-                      const peerId = room.participants.find((id) => id !== userId) ?? '';
-                      const peer = room.participantProfiles?.[peerId];
-                      const name = peer?.nickname || peer?.name || 'ผู้ใช้ CampusMate';
-                      const avatar = peer?.avatarUri || peer?.photoURL || peer?.gallery?.[0];
-                      const unread = room.unreadCounts?.[userId] ?? 0;
-                      const streakCount = room.streak?.count ?? 0;
-                      const selected = room.id === activeRoomId;
-
-                      return (
-                        <li key={room.id}>
-                          <button
-                            type="button"
-                            onClick={() => openRoom(room.id)}
-                            aria-current={selected ? 'true' : undefined}
-                            className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${
-                              selected
-                                ? 'bg-primary/10 ring-inset ring-1 ring-primary/20'
-                                : 'hover:bg-card/85 active:bg-card'
-                            }`}
-                          >
-                            <div className="relative shrink-0">
-                              <div className="size-12 overflow-hidden rounded-full">
-                                <PeerAvatarImage
-                                  url={avatar}
-                                  name={name}
-                                  className="size-12 rounded-full object-cover"
-                                  fallbackClassName="flex size-12 items-center justify-center rounded-full bg-muted font-bold text-muted-foreground"
-                                />
-                              </div>
-                              {peer?.isFaceVerified && (
-                                <div className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-primary-foreground shadow">
-                                  <ShieldCheck size={11} />
-                                </div>
-                              )}
-                              {statusOf(room.id).isOnline && (
-                                <span className="absolute -right-0.5 -top-0.5 size-3.5 rounded-full bg-[#45D1A1] ring-2 ring-background" aria-label="ออนไลน์" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1">
-                                <p className="truncate text-sm font-bold text-foreground">{name}</p>
-                                <span className="shrink-0 text-[11px] text-muted-foreground">
-                                  {formatChatTime(room.lastMessageAt)}
-                                </span>
-                              </div>
-                              <div className="mt-0.5 flex items-center justify-between gap-2">
-                                <p
-                                  className={`truncate text-xs ${
-                                    unread > 0 ? 'font-bold text-foreground' : 'text-muted-foreground'
-                                  }`}
-                                >
-                                  {room.lastMessage || 'ไม่มีข้อความ'}
-                                </p>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {streakCount > 0 && (
-                                    <span
-                                      className="flex items-center gap-0.5 rounded-full bg-orange-500/10 px-2 py-0.5 text-[11px] font-bold text-orange-600 dark:text-orange-400"
-                                      title={`ไฟแชตต่อเนื่อง ${streakCount} วัน`}
-                                    >
-                                      <Flame size={11} className="fill-current text-orange-500" />
-                                      {streakCount}
-                                    </span>
-                                  )}
-                                  {unread > 0 && (
-                                    <span className="flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">
-                                      {unread > 99 ? '99+' : unread}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </section>
+              ) : (
+                <ul className="divide-y divide-border/40 py-1">
+                  {visibleChats.map((room) => (
+                    <li key={room.id}>
+                      <ChatConversationRow
+                        room={room}
+                        userId={userId}
+                        isOnline={statusOf(room.id).isOnline}
+                        selected={room.id === activeRoomId}
+                        onSelect={() => setActiveRoomId(room.id)}
+                        onTogglePin={(r, nextPinned) =>
+                          updateRoomSetting(r.id, { isPinned: nextPinned })
+                        }
+                        onToggleUnread={(r, nextUnread) =>
+                          toggleInboxUnread(r, nextUnread)
+                        }
+                        onDeleteRoom={(r) => deleteInboxRoom(r)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
             </>
           )}
         </div>
       </aside>
 
-      {/* Right Pane: Active Chat Thread or Desktop Empty Placeholder */}
+      {/* Right Pane: Active Chat Room or Desktop Placeholder */}
       <section
         aria-label="พื้นที่สนทนา"
         className={
@@ -596,6 +588,7 @@ export function ChatTab({
           <ChatRoom
             key={activeRoom.id}
             userId={userId}
+            myProfile={myProfile}
             conversation={activeRoom}
             status={statusOf(activeRoom.id)}
             onBack={() => {
@@ -604,6 +597,38 @@ export function ChatTab({
               onBadgesRefresh?.();
             }}
             onReadMarked={() => onBadgesRefresh?.()}
+            onPreviewChange={(preview) => onRoomPreview?.(activeRoom.id, preview)}
+            onConversationsRefresh={() => {
+              void loadRooms(false);
+              onBadgesRefresh?.();
+            }}
+            onLocalSettingPatch={(patch) => {
+              setRooms((current) =>
+                current?.map((r) =>
+                  r.id === activeRoom.id
+                    ? {
+                        ...r,
+                        participantSettings: {
+                          ...r.participantSettings,
+                          [userId]: { ...r.participantSettings?.[userId], ...patch },
+                        },
+                      }
+                    : r,
+                ) ?? null,
+              );
+            }}
+            onLocalMeetupPatch={(accepted) => {
+              setRooms((current) =>
+                current?.map((r) => {
+                  if (r.id !== activeRoom.id) return r;
+                  const prev = r.meetupAcceptedUsers || [];
+                  const next = accepted
+                    ? Array.from(new Set([...prev, userId]))
+                    : prev.filter((id) => id !== userId);
+                  return { ...r, meetupAcceptedUsers: next };
+                }) ?? null,
+              );
+            }}
             onMessageSent={(newMsgText) => {
               setRooms((current) =>
                 current?.map((r) =>
@@ -613,6 +638,7 @@ export function ChatTab({
                         lastMessage: newMsgText,
                         lastMessageAt: Date.now(),
                         lastMessageId: 'temp_local',
+                        lastMessageSenderId: userId,
                       }
                     : r,
                 ) ?? null,
@@ -625,7 +651,9 @@ export function ChatTab({
             <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
               <MessageCircle size={28} />
             </div>
-            <h2 className="text-base font-black text-foreground">เลือกห้องแชตทางด้านซ้าย</h2>
+            <h2 className="text-base font-black text-foreground">
+              เลือกห้องแชตทางด้านซ้าย
+            </h2>
             <p className="text-xs leading-relaxed text-muted-foreground">
               คลิกที่รายชื่อเพื่อนหรือคู่แมตช์ใหม่เพื่อดูและส่งข้อความ
             </p>
@@ -641,10 +669,18 @@ export function ChatTab({
 }
 
 // -------------------------------------------------------------
-// CHAT ROOM UI
+// KEY RECOVERY MODAL
 // -------------------------------------------------------------
 
-function KeyRecoveryBanner({ userId, onRecovered }: { userId: string; onRecovered: () => void }) {
+function KeyRecoveryBanner({
+  userId,
+  onRecovered,
+  onDismiss,
+}: {
+  userId: string;
+  onRecovered: () => void;
+  onDismiss: () => void;
+}) {
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -670,118 +706,183 @@ function KeyRecoveryBanner({ userId, onRecovered }: { userId: string; onRecovere
   };
 
   return (
-    <form
-      onSubmit={submit}
-      className="mx-auto flex w-full max-w-md flex-col gap-2 rounded-2xl border border-primary/30 bg-primary/5 p-3 text-xs"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="กู้คืนกุญแจด้วย PIN"
+      className="key-recovery-backdrop"
     >
-      <p className="font-bold text-foreground">กู้คืนกุญแจแชตด้วย PIN</p>
-      <p className="text-muted-foreground">
-        ข้อความบางส่วนถูกเข้ารหัสด้วยกุญแจจากมือถือ กรอก PIN 6 หลักที่ตั้งไว้บนมือถือเพื่อปลดล็อกข้อความเก่า
-      </p>
-      <div className="flex gap-2">
-        <input
-          type="password"
-          inputMode="numeric"
-          autoComplete="off"
-          maxLength={6}
-          value={pin}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-          placeholder="PIN 6 หลัก"
-          aria-label="PIN กู้คืนกุญแจ"
-          className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
-        />
+      <form onSubmit={submit} className="key-recovery-card">
         <button
-          type="submit"
-          disabled={busy || pin.length !== 6}
-          className="rounded-xl bg-primary px-3 py-2 font-semibold text-primary-foreground disabled:opacity-50"
+          type="button"
+          onClick={onDismiss}
+          aria-label="ปิด"
+          className="key-recovery-close"
         >
-          {busy ? 'กำลังกู้คืน…' : 'กู้คืน'}
+          <X size={18} />
         </button>
-      </div>
-      {message && <p role="alert" className="text-destructive">{message}</p>}
-    </form>
+        <div className="key-recovery-icon" aria-hidden="true">
+          <Lock size={24} />
+        </div>
+        <p className="key-recovery-title">กู้คืนกุญแจแชตด้วย PIN</p>
+        <p className="key-recovery-desc">
+          ข้อความบางส่วนถูกเข้ารหัสด้วยกุญแจจากมือถือ กรอก PIN 6
+          หลักที่ตั้งไว้บนมือถือเพื่อปลดล็อกข้อความเก่า
+        </p>
+        <div className="key-recovery-form">
+          <input
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={6}
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            placeholder="PIN 6 หลัก"
+            aria-label="PIN กู้คืนกุญแจ"
+            className="key-recovery-input"
+          />
+          {message && (
+            <p role="alert" className="key-recovery-error">
+              {message}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy || pin.length !== 6}
+            className="key-recovery-primary"
+          >
+            {busy ? 'กำลังกู้คืน…' : 'กู้คืน'}
+          </button>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="key-recovery-secondary"
+          >
+            ไว้ภายหลัง
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
+
+// -------------------------------------------------------------
+// CHAT ROOM (MOBILE-FAITHFUL UI)
+// -------------------------------------------------------------
+
 function ChatRoom({
   userId,
+  myProfile,
   conversation,
   onBack,
   onReadMarked,
   onMessageSent,
+  onConversationsRefresh,
+  onLocalSettingPatch,
+  onLocalMeetupPatch,
   status,
+  onPreviewChange,
 }: {
   userId: string;
+  myProfile?: Profile;
   conversation: Conversation;
   onBack: () => void;
   onReadMarked?: () => void;
   onMessageSent: (text: string) => void;
+  onConversationsRefresh: () => void;
+  onLocalSettingPatch: (
+    patch: Partial<{
+      showPinnedMeetup: boolean;
+      isPinned: boolean;
+      isMuted: boolean;
+    }>,
+  ) => void;
+  onLocalMeetupPatch: (accepted: boolean) => void;
   status?: PresenceView;
+  onPreviewChange?: (preview: RoomPreview) => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [showPeerProfile, setShowPeerProfile] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isPetSheetOpen, setIsPetSheetOpen] = useState(false);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [convKey, setConvKey] = useState<Uint8Array | null>(null);
   const [error, setError] = useState('');
   const [keyRecoveryNonce, setKeyRecoveryNonce] = useState(0);
   const [pinPromptDismissed, setPinPromptDismissed] = useState(false);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
-  const [reactingId, setReactingId] = useState<string | null>(null);
+  const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+  const [pendingImages, setPendingImages] = useState<
+    Array<{ id: string; file: File; previewUrl: string }>
+  >([]);
+  const pendingImagesRef = useRef(pendingImages);
+  pendingImagesRef.current = pendingImages;
+  const [actionTarget, setActionTarget] = useState<{
+    message: Message;
+    anchor: DOMRect;
+  } | null>(null);
+  const [isPlus, setIsPlus] = useState(false);
+  const [canReadReceipts, setCanReadReceipts] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  // Recording state
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const [gifOpen, setGifOpen] = useState(false);
-  const [gifQuery, setGifQuery] = useState('');
-  const [gifResults, setGifResults] = useState<GifResult[]>([]);
-  const [gifLoading, setGifLoading] = useState(false);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordStartedAtRef = useRef(0);
   const recordDiscardRef = useRef(false);
   const recordTimerRef = useRef<number | null>(null);
-  const sendVoiceRef = useRef<(blob: Blob, seconds: number) => Promise<void>>(async () => {});
+  const sendVoiceRef = useRef<(blob: Blob, seconds: number) => Promise<void>>(
+    async () => {},
+  );
+  const selectImageRef = useRef<(file: File) => void>(() => {});
+
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
 
   useEffect(() => {
+    stopTrack();
     setReplyingTo(null);
-    setReactingId(null);
-    setGifOpen(false);
+    setEditingMessage(null);
+    setPendingImages((prev) => {
+      for (const item of prev) URL.revokeObjectURL(item.previewUrl);
+      return [];
+    });
+    setActionTarget(null);
+    setIsSettingsOpen(false);
+    setIsPetSheetOpen(false);
+    setLightboxSrc(null);
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
   }, [conversation.id]);
 
-  useEffect(() => () => {
-    if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
-    recordDiscardRef.current = true;
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
-  }, []);
-
-  useEffect(() => {
-    if (!gifOpen) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      setGifLoading(true);
-      searchGifs(gifQuery)
-        .then((results) => {
-          if (active) setGifResults(results);
-        })
-        .catch((failure) => {
-          if (active) setError(errorMessage(failure));
-        })
-        .finally(() => {
-          if (active) setGifLoading(false);
-        });
-    }, 300);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [gifOpen, gifQuery]);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  useEffect(
+    () => () => {
+      stopTrack();
+      for (const item of pendingImagesRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
+      recordDiscardRef.current = true;
+      if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    },
+    [],
+  );
 
   const peerId = conversation.participants.find((id) => id !== userId) ?? '';
   const peer = conversation.participantProfiles?.[peerId];
   const peerName = peer?.nickname || peer?.name || 'เพื่อน';
-  const peerAvatarRaw = peer?.avatarUri || peer?.photoURL || peer?.gallery?.[0];
-  const streakCount = conversation.streak?.count ?? 0;
+  const peerAvatarRaw =
+    peer?.avatarUri || peer?.photoURL || peer?.avatarUrl || peer?.gallery?.[0];
+
+  const myChatSettings = getConversationSettings(conversation, userId);
+  const streakState = getStreakState(conversation.streak, { isPlus });
+  const closed = isRoomClosed(conversation);
 
   useEffect(() => {
     let active = true;
@@ -803,12 +904,8 @@ function ChatRoom({
           conversationId: conversation.id,
           limit: 50,
         });
-
         if (!active) return;
-        const rawMsgs = res.messages ?? [];
-        const decrypted = rawMsgs.map((m) => toDecryptedMessage(m, key));
-
-        setMessages(decrypted);
+        setMessages((res.messages ?? []).map((m) => toDecryptedMessage(m, key)));
       } catch (failure) {
         if (active) setError(errorMessage(failure));
       } finally {
@@ -834,7 +931,7 @@ function ChatRoom({
         if (!active) return;
         setMessages((res.messages ?? []).map((m) => toDecryptedMessage(m, convKey)));
       } catch {
-        // Next poll retries
+        // Next poll or SSE retries
       }
     };
     const timer = window.setInterval(() => void refresh(), 5000);
@@ -849,13 +946,363 @@ function ChatRoom({
   }, [conversation.id, convKey]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!onPreviewChange || messages.length === 0) return;
+    const latest = messages[messages.length - 1];
+    const text = roomPreviewText(latest);
+    if (!text || latest.decryptionFailed) return;
+    onPreviewChange({
+      messageId: latest.id,
+      senderId: latest.senderId,
+      text,
+    });
   }, [messages]);
+
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    let active = true;
+    const loadMembership = () => {
+      void rpc<{ plus?: boolean; features?: Record<string, boolean> }>('getMembershipState', {})
+        .then((membership) => {
+          if (!active) return;
+          setIsPlus(membership?.plus === true);
+          setCanReadReceipts(
+            typeof membership?.features?.readReceipts === 'boolean'
+              ? membership.features.readReceipts
+              : membership?.plus === true,
+          );
+        })
+        .catch(() => undefined);
+    };
+    loadMembership();
+    const stopListening = subscribePlusChanges(loadMembership);
+    return () => {
+      active = false;
+      stopListening();
+    };
+  }, []);
+
+  const handleThreadScroll = () => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 140;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(distanceFromBottom > 240);
+  };
+
+  const scrollToLatest = () => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const ensureActiveKey = async (): Promise<Uint8Array> => {
+    if (convKey) return convKey;
+    const key = await ensureConversationKey(
+      conversation,
+      userId,
+      getOrCreateWebIdentity(userId),
+    );
+    if (!key) throw new Error('ไม่สามารถสร้างกุญแจเข้ารหัสสำหรับห้องแชตนี้ได้');
+    setConvKey(key);
+    return key;
+  };
+
+  const sendEncrypted = async (content: MessageContent) => {
+    const key = await ensureActiveKey();
+    const replyTarget = replyingTo;
+    const payload: MessageContent = replyTarget
+      ? { ...content, replyTo: toReplySnapshot(replyTarget) }
+      : content;
+    const { nonce, ciphertext } = encryptMessage(payload, key);
+    const messageId = crypto.randomUUID();
+    const now = Date.now();
+
+    await rpc('chatSend', {
+      conversationId: conversation.id,
+      messageId,
+      encrypted: true,
+      encryptionVersion: 1,
+      nonce,
+      ciphertext,
+      clientSentAt: now,
+      meta: {},
+    });
+
+    const optimisticMsg: Message = {
+      id: messageId,
+      senderId: userId,
+      createdAt: now,
+      encrypted: true,
+      text: payload.text,
+      mediaType: payload.mediaType,
+      mediaUrl: payload.mediaUrl,
+      audioDuration: payload.audioDuration,
+      audioMimeType: payload.audioMimeType,
+      trackId: payload.trackId,
+      trackName: payload.trackName,
+      artists: payload.artists,
+      albumArt: payload.albumArt,
+      previewUrl: payload.previewUrl,
+      externalUrl: payload.externalUrl,
+      previewStartMs: payload.previewStartMs,
+      previewEndMs: payload.previewEndMs,
+      replyTo: payload.replyTo,
+    };
+    isNearBottomRef.current = true;
+    setMessages((prev) => [...prev, optimisticMsg]);
+    setReplyingTo(null);
+    onMessageSent(messagePreviewLabel(optimisticMsg));
+    onConversationsRefresh();
+  };
+
+  const submitEditMessage = async (target: Message, newText: string) => {
+    const trimmed = newText.trim();
+    if (!trimmed || trimmed === target.text) {
+      setEditingMessage(null);
+      setInputText('');
+      return;
+    }
+    const key = await ensureActiveKey();
+    const nextContent: MessageContent = target.replyTo
+      ? { text: trimmed, replyTo: target.replyTo }
+      : { text: trimmed };
+    const { nonce, ciphertext } = encryptMessage(nextContent, key);
+    const editedAt = Date.now();
+    await rpc('chatEdit', {
+      conversationId: conversation.id,
+      messageId: target.id,
+      encrypted: true,
+      encryptionVersion: 1,
+      nonce,
+      ciphertext,
+      meta: { isEdited: true, editedAt },
+    });
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === target.id ? { ...m, text: trimmed, isEdited: true, editedAt } : m,
+      ),
+    );
+    setEditingMessage(null);
+    setInputText('');
+  };
+
+  const handleSendText = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    const stagedImages = pendingImages;
+    if ((!trimmed && stagedImages.length === 0) || sending || closed) return;
+    // Staged images only send on explicit submit, never automatically.
+    if (editingMessage && (!trimmed || stagedImages.length > 0)) return;
+    setSending(true);
+    setError('');
+    try {
+      if (stagedImages.length > 0) {
+        const key = await ensureActiveKey();
+        for (const item of stagedImages) {
+          const mediaUrl = await uploadEncryptedMedia(
+            conversation.id,
+            item.file,
+            'image',
+            key,
+          );
+          await sendEncrypted({ text: '[รูปภาพ]', mediaType: 'image', mediaUrl });
+        }
+        if (trimmed) {
+          await sendEncrypted({ text: trimmed });
+        }
+        for (const item of stagedImages) URL.revokeObjectURL(item.previewUrl);
+        setPendingImages([]);
+        setInputText('');
+      } else if (editingMessage) {
+        await submitEditMessage(editingMessage, trimmed);
+      } else {
+        await sendEncrypted({ text: trimmed });
+        setInputText('');
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendMediaMessage = async (action: () => Promise<void>) => {
+    if (sending || closed) return;
+    setSending(true);
+    setError('');
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSelectImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setError('เลือกไฟล์รูปภาพเท่านั้น');
+      return;
+    }
+    // Stage the image for preview; it is sent only when the user presses send.
+    setEditingMessage(null);
+    setPendingImages((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      },
+    ]);
+  };
+  selectImageRef.current = handleSelectImageFile;
+
+  const handleRemovePendingImage = (id: string) => {
+    setPendingImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  // Allow pasting a clipboard image anywhere in the room (outside text fields).
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (closed) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return; // composer textarea handles its own paste
+      }
+      const images = extractImageFilesFromClipboard(event.clipboardData);
+      if (images.length === 0) return;
+      event.preventDefault();
+      for (const image of images) selectImageRef.current(image);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [closed]);
+
+  const handleSelectGif = (gif: GifResult) => {
+    if (!isAllowedGifUrl(gif.url)) {
+      setError('ลิงก์ GIF ไม่ปลอดภัย');
+      return;
+    }
+    void sendMediaMessage(() =>
+      sendEncrypted({ text: '[GIF]', mediaType: 'gif', mediaUrl: gif.url }),
+    );
+  };
+
+  const handleSelectTrack = (track: PlayableTrack) => {
+    const payload = buildTrackMessagePayload(track);
+    if (!payload) {
+      setError('ไม่พบข้อมูลเพลงที่เลือก');
+      return;
+    }
+    stopTrack();
+    void sendMediaMessage(() => sendEncrypted(payload));
+  };
+
+  const sendVoice = async (blob: Blob, seconds: number) => {
+    await sendMediaMessage(async () => {
+      const key = await ensureActiveKey();
+      const mediaUrl = await uploadEncryptedMedia(
+        conversation.id,
+        blob,
+        'audio',
+        key,
+      );
+      await sendEncrypted({
+        text: '[ข้อความเสียง]',
+        mediaType: 'audio',
+        mediaUrl,
+        audioDuration: seconds,
+        audioMimeType: blob.type || 'audio/mp4',
+      });
+    });
+  };
+  sendVoiceRef.current = sendVoice;
+
+  const stopRecording = (discard = false) => {
+    recordDiscardRef.current = discard;
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+  };
+
+  const startRecording = async () => {
+    if (recording || sending || closed) return;
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setError('เบราว์เซอร์นี้ไม่รองรับการอัดเสียง');
+      return;
+    }
+    setError('');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError('ไม่สามารถเข้าถึงไมโครโฟนได้');
+      return;
+    }
+    const mimeType =
+      ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((type) =>
+        MediaRecorder.isTypeSupported(type),
+      ) ?? '';
+    const recorder = new MediaRecorder(
+      stream,
+      mimeType ? { mimeType } : undefined,
+    );
+    recorderRef.current = recorder;
+    recordChunksRef.current = [];
+    recordDiscardRef.current = false;
+    recordStartedAtRef.current = Date.now();
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) recordChunksRef.current.push(event.data);
+    };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      setRecording(false);
+      setRecordSeconds(0);
+      if (recordDiscardRef.current) return;
+      const seconds = Math.max(
+        1,
+        Math.round((Date.now() - recordStartedAtRef.current) / 1000),
+      );
+      const blob = new Blob(recordChunksRef.current, {
+        type: recorder.mimeType || 'audio/mp4',
+      });
+      void sendVoiceRef.current(blob, seconds);
+    };
+    recorder.start();
+    setRecording(true);
+    setRecordSeconds(0);
+    recordTimerRef.current = window.setInterval(() => {
+      const elapsed = Math.floor(
+        (Date.now() - recordStartedAtRef.current) / 1000,
+      );
+      setRecordSeconds(elapsed);
+      if (elapsed >= MAX_RECORDING_SECONDS) stopRecording(false);
+    }, 250);
+  };
 
   const toggleReaction = async (target: Message, emoji: string) => {
     const mine = target.reactions?.[userId];
     const desired = mine === emoji ? null : emoji;
-    setReactingId(null);
+    setActionTarget(null);
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id !== target.id) return m;
@@ -876,176 +1323,87 @@ function ChatRoom({
     }
   };
 
-  const ensureActiveKey = async (): Promise<Uint8Array> => {
-    if (convKey) return convKey;
-    const key = await ensureConversationKey(conversation, userId, getOrCreateWebIdentity(userId));
-    if (!key) throw new Error('ไม่สามารถสร้างกุญแจเข้ารหัสสำหรับห้องแชตนี้ได้');
-    setConvKey(key);
-    return key;
-  };
-
-  const sendEncrypted = async (content: MessageContent) => {
-    const key = await ensureActiveKey();
-    const replyTarget = replyingTo;
-    const payload: MessageContent = replyTarget ? { ...content, replyTo: toReplySnapshot(replyTarget) } : content;
-    const { nonce, ciphertext } = encryptMessage(payload, key);
-    const messageId = crypto.randomUUID();
-
-    await rpc('chatSend', {
-      conversationId: conversation.id,
-      messageId,
-      encrypted: true,
-      encryptionVersion: 1,
-      nonce,
-      ciphertext,
-      clientSentAt: Date.now(),
-      meta: {},
-    });
-
-    const optimisticMsg: Message = {
-      id: messageId,
-      senderId: userId,
-      createdAt: Date.now(),
-      encrypted: true,
-      text: payload.text,
-      mediaType: payload.mediaType,
-      mediaUrl: payload.mediaUrl,
-      audioDuration: payload.audioDuration,
-      audioMimeType: payload.audioMimeType,
-      replyTo: payload.replyTo,
-    };
-    setMessages((prev) => [...prev, optimisticMsg]);
-    setReplyingTo(null);
-    onMessageSent(messagePreviewLabel(optimisticMsg));
-  };
-
-  const handleSend = async (textToSend: string) => {
-    const text = textToSend.trim();
-    if (!text || sending || isRoomClosed(conversation)) return;
-
-    setSending(true);
-    setError('');
+  const handleUnsendMessage = async (target: Message) => {
+    setMessages((prev) => prev.filter((m) => m.id !== target.id));
     try {
-      await sendEncrypted({ text });
-      setInputText('');
+      await rpc('chatUnsend', {
+        conversationId: conversation.id,
+        messageId: target.id,
+      });
+      onConversationsRefresh();
     } catch (failure) {
       setError(errorMessage(failure));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const sendMediaMessage = async (action: () => Promise<void>) => {
-    if (sending || isRoomClosed(conversation)) return;
-    setSending(true);
-    setError('');
-    try {
-      await action();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleImageFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('เลือกไฟล์รูปภาพเท่านั้น');
-      return;
-    }
-    void sendMediaMessage(async () => {
-      const key = await ensureActiveKey();
-      const mediaUrl = await uploadEncryptedMedia(conversation.id, file, 'image', key);
-      await sendEncrypted({ text: '[รูปภาพ]', mediaType: 'image', mediaUrl });
-    });
-  };
-
-  const sendGif = (gif: GifResult) => {
-    if (!isAllowedGifUrl(gif.url)) {
-      setError('ลิงก์ GIF ไม่ปลอดภัย');
-      return;
-    }
-    setGifOpen(false);
-    void sendMediaMessage(() => sendEncrypted({ text: '[GIF]', mediaType: 'gif', mediaUrl: gif.url }));
-  };
-
-  const sendVoice = async (blob: Blob, seconds: number) => {
-    await sendMediaMessage(async () => {
-      const key = await ensureActiveKey();
-      const mediaUrl = await uploadEncryptedMedia(conversation.id, blob, 'audio', key);
-      await sendEncrypted({ text: '[ข้อความเสียง]', mediaType: 'audio', mediaUrl, audioDuration: seconds, audioMimeType: blob.type || 'audio/mp4' });
-    });
-  };
-  sendVoiceRef.current = sendVoice;
-
-  const stopRecording = (discard = false) => {
-    recordDiscardRef.current = discard;
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
-  };
-
-  const startRecording = async () => {
-    if (recording || sending || isRoomClosed(conversation)) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('เบราว์เซอร์นี้ไม่รองรับการอัดเสียง');
-      return;
-    }
-    setError('');
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
-      setError('ไม่สามารถเข้าถึงไมโครโฟนได้');
-      return;
-    }
-    const mimeType = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
-    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-    recorderRef.current = recorder;
-    recordChunksRef.current = [];
-    recordDiscardRef.current = false;
-    recordStartedAtRef.current = Date.now();
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) recordChunksRef.current.push(event.data);
-    };
-    recorder.onstop = () => {
-      stream.getTracks().forEach((track) => track.stop());
-      if (recordTimerRef.current !== null) {
-        window.clearInterval(recordTimerRef.current);
-        recordTimerRef.current = null;
+      // Reload fresh messages if unsend failed
+      const res = await rpc<{ messages?: Message[] }>('chatMessages', {
+        conversationId: conversation.id,
+        limit: 50,
+      }).catch(() => null);
+      if (res?.messages && convKey) {
+        setMessages(res.messages.map((m) => toDecryptedMessage(m, convKey)));
       }
-      setRecording(false);
-      setRecordSeconds(0);
-      if (recordDiscardRef.current) return;
-      const seconds = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
-      const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/mp4' });
-      void sendVoiceRef.current(blob, seconds);
-    };
-    recorder.start();
-    setRecording(true);
-    setRecordSeconds(0);
-    recordTimerRef.current = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - recordStartedAtRef.current) / 1000);
-      setRecordSeconds(elapsed);
-      if (elapsed >= MAX_RECORDING_SECONDS) stopRecording();
-    }, 250);
+    }
   };
 
+  const handleStreakAction = async (kind: 'feed' | 'nudge' | 'restore') => {
+    if (closed) return;
+    setError('');
+    try {
+      if (kind === 'restore') {
+        await rpc('chatRestoreStreak', { conversationId: conversation.id });
+        onConversationsRefresh();
+        return;
+      }
+      await sendEncrypted({ text: pickSparkMessage(kind) });
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
 
+  const handleToggleChatSetting = async (
+    patch: Partial<{
+      showPinnedMeetup: boolean;
+      isPinned: boolean;
+      isMuted: boolean;
+    }>,
+  ) => {
+    onLocalSettingPatch(patch);
+    await rpc('chatSettings', {
+      conversationId: conversation.id,
+      settings: patch,
+    });
+    onConversationsRefresh();
+  };
+
+  const openActions = (message: Message, anchor: HTMLElement) => {
+    const bubble = anchor.matches('[data-message-bubble]')
+      ? anchor
+      : anchor.closest('.group')?.querySelector<HTMLElement>('[data-message-bubble]') ??
+        anchor;
+    setActionTarget({ message, anchor: bubble.getBoundingClientRect() });
+  };
+
+  const otherReadAt = conversation.readReceipts?.[peerId] ?? null;
+  const otherUnread = conversation.unreadCounts?.[peerId];
   const icebreakers = useMemo(() => buildIcebreakers(peer || {}), [peer]);
+  const subtitle =
+    status?.label ||
+    [peer?.faculty, peer?.year].filter(Boolean).join(' · ') ||
+    'เพื่อนใน CampusMate';
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-background" role="region" aria-label={`ห้องแชตกับ ${peerName}`}>
-      {/* Center Thread Column */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Room Header */}
-        <header className="flex shrink-0 items-center justify-between border-b border-border bg-card/90 px-3 py-2.5 backdrop-blur pt-[calc(env(safe-area-inset-top)+8px)] min-[900px]:px-5 min-[900px]:pt-2.5">
-          <div className="flex min-w-0 items-center gap-2">
+    <div
+      className="flex min-h-0 flex-1 overflow-hidden bg-background"
+      role="region"
+      aria-label={`ห้องแชตกับ ${peerName}`}
+    >
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Mobile-Faithful Room Header */}
+        <header className="relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-card/85 px-3 py-2 backdrop-blur-xl pt-[calc(env(safe-area-inset-top)+8px)] md:px-4 md:pt-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
               type="button"
               onClick={onBack}
-              className="grid size-9 shrink-0 place-items-center rounded-full text-foreground hover:bg-muted active:scale-95 md:hidden"
+              className="grid size-9 shrink-0 place-items-center rounded-full text-foreground transition hover:bg-muted active:scale-95 md:hidden"
               aria-label="กลับ"
             >
               <ChevronLeft size={22} />
@@ -1054,342 +1412,211 @@ function ChatRoom({
             <button
               type="button"
               onClick={() => setShowPeerProfile((v) => !v)}
-              className="flex min-w-0 items-center gap-2.5 rounded-full p-1 text-left transition hover:bg-muted/60 active:scale-98"
+              className="flex min-w-0 items-center gap-2.5 rounded-full py-0.5 pl-0.5 pr-2 text-left transition hover:bg-muted/60 active:scale-[0.99]"
             >
               <div className="relative shrink-0">
-                <div className="size-10 overflow-hidden rounded-full">
-                  <PeerAvatarImage
-                    url={peerAvatarRaw}
-                    name={peerName}
-                    className="size-10 rounded-full object-cover"
-                    fallbackClassName="flex size-10 items-center justify-center rounded-full bg-muted text-sm font-bold text-muted-foreground"
-                  />
-                </div>
-                {peer?.isFaceVerified && (
-                  <div className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-primary-foreground shadow">
-                    <ShieldCheck size={10} />
-                  </div>
-                )}
+                <PeerAvatarImage
+                  url={peerAvatarRaw}
+                  name={peerName}
+                  className="size-[42px] rounded-full object-cover ring-1 ring-border"
+                  fallbackClassName="grid size-[42px] place-items-center rounded-full bg-primary/15 text-base font-black text-primary"
+                />
                 {status?.isOnline && (
-                  <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full bg-[#45D1A1] ring-2 ring-card" aria-hidden />
+                  <span
+                    className="absolute right-0 top-0 size-3 rounded-full bg-[#45D1A1] ring-2 ring-card"
+                    aria-label="ออนไลน์"
+                  />
+                )}
+                {peer?.isFaceVerified && (
+                  <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-primary p-0.5 text-white shadow">
+                    <ShieldCheck size={9} />
+                  </span>
                 )}
               </div>
+
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-bold text-foreground">{peerName}</span>
-                  {streakCount > 0 && (
-                    <span className="flex items-center text-xs font-bold text-orange-500">
-                      <Flame size={12} className="fill-current" />
-                      {streakCount}
-                    </span>
-                  )}
-                </div>
-                {status?.label ? (
-                  <span className={`block truncate text-[11px] font-semibold ${status.isOnline ? 'text-green' : 'text-muted-foreground'}`}>
-                    {status.label}
-                  </span>
-                ) : (
-                  <span className="block truncate text-[11px] text-muted-foreground">
-                    {peer?.faculty ? `${peer.faculty} · ` : ''}คลิกเพื่อดูโปรไฟล์
-                  </span>
-                )}
+                <p className="truncate text-[15px] font-extrabold leading-tight text-foreground" title={peerName}>
+                  {truncateChatName(peerName)}
+                </p>
+                <p
+                  className={`truncate text-[11.5px] font-medium ${
+                    status?.isOnline
+                      ? 'text-[#27976A] dark:text-[#45D1A1]'
+                      : 'text-muted-foreground'
+                  }`}
+                >
+                  {subtitle}
+                </p>
               </div>
             </button>
+
+            {streakState.alive && (
+              <ChatStreakBadge
+                animated
+                streak={conversation.streak}
+                onPress={() => setIsPetSheetOpen(true)}
+              />
+            )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <SafetyMenu
-              target={{
-                userId: peerId,
-                name: peerName,
-                conversationId: conversation.id,
-                canUnmatch: true,
-                onDone: () => onBack(),
-              }}
-            />
-            <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-[10px] font-bold text-secondary-foreground">
-              <Lock size={11} />
-              E2EE
-            </span>
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => setShowPeerProfile((v) => !v)}
               aria-expanded={showPeerProfile}
               aria-label={showPeerProfile ? 'ซ่อนโปรไฟล์คู่สนทนา' : 'ดูโปรไฟล์คู่สนทนา'}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-bold text-foreground transition hover:bg-muted"
+              className="grid size-9 place-items-center rounded-full bg-muted/75 text-foreground transition hover:bg-muted active:scale-95"
             >
-              <span className="hidden min-[1360px]:inline-flex items-center gap-1">
-                {showPeerProfile ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-                โปรไฟล์
-              </span>
-              <span className="inline-flex min-[1360px]:hidden items-center gap-1">
-                <User size={14} />
-                โปรไฟล์
-              </span>
+              {showPeerProfile ? (
+                <PanelRightClose size={17} />
+              ) : (
+                <PanelRightOpen size={17} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              aria-label="ตั้งค่าแชต"
+              className="grid size-9 place-items-center rounded-full bg-muted/75 text-foreground transition hover:bg-muted active:scale-95"
+            >
+              <MoreHorizontal size={18} />
             </button>
           </div>
         </header>
 
-        <div className="shrink-0 px-4 pt-3 min-[900px]:px-6 empty:hidden">
-          <MeetupBanner userId={userId} conversation={conversation} peerId={peerId} />
-        </div>
+        {/* Pinned Meetup Card directly under header */}
+        <ChatMeetupBanner
+          userId={userId}
+          conversation={conversation}
+          peerId={peerId}
+          visible={myChatSettings.showPinnedMeetup}
+          onMeetupUpdated={(accepted) => {
+            onLocalMeetupPatch(accepted);
+            onConversationsRefresh();
+          }}
+        />
 
-        {/* Messages Thread */}
+        {/* Scrollable Message Thread */}
         <div
-          role="log"
-          aria-label="ประวัติข้อความ"
-          className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 min-[900px]:p-6 scrollbar-subtle"
+          ref={threadScrollRef}
+          onScroll={handleThreadScroll}
+          className="relative min-h-0 flex-1 overflow-y-auto px-3.5 py-4 scrollbar-subtle sm:px-5"
         >
-          {error && (
-            <div className="rounded-xl bg-destructive/10 p-3 text-center text-xs text-destructive">
-              {error}
-            </div>
-          )}
+          <div className="mx-auto flex max-w-3xl flex-col gap-1 2xl:max-w-4xl">
+            <MatchPairIntro myProfile={myProfile} partnerProfile={peer} />
+            <E2EEBanner pending={!convKey} />
 
-          {messages.some((m) => m.decryptionFailed) && !pinPromptDismissed && (
-            <div role="dialog" aria-modal="true" aria-label="กู้คืนกุญแจด้วย PIN" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-6">
-              <div className="w-full max-w-md space-y-3">
-                <KeyRecoveryBanner userId={userId} onRecovered={() => setKeyRecoveryNonce((n) => n + 1)} />
-                <button
-                  type="button"
-                  onClick={() => setPinPromptDismissed(true)}
-                  className="mx-auto block rounded-full bg-card px-5 py-2 text-xs font-semibold text-muted-foreground shadow"
-                >
-                  ภายหลัง
-                </button>
+            {loading ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-muted-foreground">
+                <span className="size-6 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
+                <p className="text-sm">กำลังโหลดข้อความ…</p>
               </div>
-            </div>
-          )}
+            ) : messages.length === 0 ? (
+              <ChatEmptyThread
+                icebreakers={icebreakers}
+                canSend={!closed}
+                onSelectIcebreaker={(prompt) => setInputText(prompt)}
+              />
+            ) : (
+              messages.map((m, index) => {
+                const isLatest = index === messages.length - 1;
+                const showDivider = shouldShowDayDivider(messages, index);
+                const showAvatar = shouldShowSenderAvatar(messages, index, userId);
+                const receipt =
+                  m.senderId === userId
+                    ? outgoingReceiptStatus(
+                        m,
+                        isLatest,
+                        otherReadAt,
+                        otherUnread,
+                        canReadReceipts,
+                      )
+                    : null;
 
-          {loading ? (
-            <ChatListSkeleton rows={6} />
-          ) : messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <div className="relative mb-3">
-                <div className="size-20 overflow-hidden rounded-full shadow-md">
-                  <PeerAvatarImage
-                    url={peerAvatarRaw}
-                    name={peerName}
-                    className="size-20 rounded-full object-cover"
-                    fallbackClassName="flex size-20 items-center justify-center rounded-full bg-muted text-2xl font-bold text-muted-foreground"
-                  />
-                </div>
-                {peer?.isFaceVerified && (
-                  <div className="absolute bottom-0 right-0 rounded-full bg-primary p-1 text-primary-foreground shadow">
-                    <ShieldCheck size={14} />
-                  </div>
-                )}
-              </div>
-              <h3 className="text-base font-bold">แมตช์กับ {peerName} แล้ว!</h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                เริ่มต้นบทสนทนาด้วยข้อความทักทายด้านล่าง
-              </p>
-
-              <div className="mt-6 flex max-w-md flex-wrap justify-center gap-2">
-                {icebreakers.map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => void handleSend(chip)}
-                    disabled={sending}
-                    className="rounded-full border border-primary/20 bg-primary/5 px-3.5 py-1.5 text-xs font-medium text-primary transition hover:bg-primary/10 active:scale-95 disabled:opacity-50"
-                  >
-                    {chip}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="mx-auto flex w-full max-w-3xl flex-col space-y-3">
-              {messages.map((m) => {
-                const isMe = m.senderId === userId;
-                const quoted = m.replyTo;
-                const reactionEntries = Object.values(m.reactions || {});
                 return (
-                  <div key={m.id} className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
-                    <div className="flex items-center gap-1">
-                      {isMe && (
-                        <MessageActions
-                          onReply={() => setReplyingTo(m)}
-                          onReact={() => setReactingId(reactingId === m.id ? null : m.id)}
-                        />
-                      )}
-                      <div
-                        className={`max-w-[78%] min-[900px]:max-w-[68%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
-                          isMe
-                            ? 'rounded-br-sm bg-primary text-primary-foreground'
-                            : 'rounded-bl-sm border border-border bg-card text-foreground'
-                        }`}
-                      >
-                        {quoted && (
-                          <div
-                            className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
-                              isMe ? 'border-primary-foreground/60 bg-primary-foreground/10' : 'border-primary bg-primary/5 text-muted-foreground'
-                            }`}
-                          >
-                            <p className="truncate">{quoted.text || 'ข้อความ'}</p>
-                          </div>
-                        )}
-                        <MessageMedia message={m} conversationKey={convKey} />
-                        {m.text && !(m.mediaUrl && MEDIA_PLACEHOLDER_TEXT.has(m.text.trim().toUpperCase())) && (
-                          <p className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
-                        )}
-                      </div>
-                      {!isMe && (
-                        <MessageActions
-                          onReply={() => setReplyingTo(m)}
-                          onReact={() => setReactingId(reactingId === m.id ? null : m.id)}
-                        />
-                      )}
-                    </div>
-                    {reactingId === m.id && (
-                      <div role="menu" aria-label="เลือกอีโมจิ" className="mt-1 flex gap-1 rounded-full border border-border bg-card px-2 py-1 shadow">
-                        {REACTION_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void toggleReaction(m, emoji)}
-                            className="grid size-8 place-items-center rounded-full text-base transition hover:bg-primary/10 active:scale-90"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
+                  <div key={m.id}>
+                    {showDivider && (
+                      <div className="my-3 flex justify-center">
+                        <span className="rounded-full bg-muted/70 px-3 py-1 text-[11px] font-semibold text-muted-foreground">
+                          {formatDayDividerLabel(m.createdAt)}
+                        </span>
                       </div>
                     )}
-                    {reactionEntries.length > 0 && (
-                      <div className="-mt-1 flex flex-wrap gap-1 px-1">
-                        {Array.from(new Set(reactionEntries)).map((emoji) => (
-                          <span key={emoji} className="rounded-full border border-border bg-card px-1.5 py-0.5 text-xs shadow-xs">
-                            {emoji}
-                            {reactionEntries.filter((x) => x === emoji).length > 1 ? ` ${reactionEntries.filter((x) => x === emoji).length}` : ''}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <span className="mt-1 px-1 text-[10px] text-muted-foreground">
-                      {formatChatTime(m.createdAt)}
-                    </span>
+                    <ChatMessageRow
+                      message={m}
+                      userId={userId}
+                      peerName={peerName}
+                      peerAvatarUrl={peerAvatarRaw}
+                      showAvatar={showAvatar}
+                      conversationKey={convKey}
+                      receipt={receipt}
+                      onReply={(target) => {
+                        setEditingMessage(null);
+                        setActionTarget(null);
+                        setReplyingTo(target);
+                      }}
+                      onReact={(target, anchor) => openActions(target, anchor)}
+                      onOpenMenu={(target, anchor) => openActions(target, anchor)}
+                      onPressSenderProfile={() => setShowPeerProfile(true)}
+                      onOpenImage={(src) => setLightboxSrc(src)}
+                    />
                   </div>
                 );
-              })}
-            </div>
-          )}
-          <div ref={messagesEndRef} />
+              })
+            )}
+            <div ref={messagesEndRef} className="h-2" />
+          </div>
         </div>
 
-        {/* Input Composer */}
-        {isRoomClosed(conversation) ? (
-          <footer className="shrink-0 border-t border-border bg-card/95 p-4 text-center text-sm text-muted-foreground">
-            ไม่สามารถส่งข้อความได้เนื่องจากยกเลิกการแมตช์แล้ว ต้องแมตช์กันใหม่อีกครั้งจึงจะสนทนาต่อได้
-          </footer>
-        ) : (
-        <footer className="shrink-0 border-t border-border bg-card/95 p-3 pb-[calc(env(safe-area-inset-bottom)+8px)] backdrop-blur min-[900px]:px-6 min-[900px]:py-3.5">
-          {replyingTo && (
-            <div className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 rounded-xl border-l-2 border-primary bg-primary/5 px-3 py-2 text-xs">
-              <Reply size={14} className="shrink-0 text-primary" />
-              <div className="min-w-0 flex-1">
-                <p className="font-bold text-primary">{replyingTo.senderId === userId ? 'ตอบกลับข้อความของคุณ' : `ตอบกลับ ${peerName}`}</p>
-                <p className="truncate text-muted-foreground">{messagePreviewLabel(replyingTo)}</p>
-              </div>
-              <button type="button" onClick={() => setReplyingTo(null)} aria-label="ยกเลิกการตอบกลับ" className="grid size-6 place-items-center rounded-full hover:bg-muted">
-                <X size={14} />
-              </button>
-            </div>
-          )}
-          {gifOpen && (
-            <div className="mx-auto mb-2 w-full max-w-3xl rounded-xl border border-border bg-card p-2">
-              <div className="mb-2 flex items-center gap-2">
-                <Search size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                <input
-                  type="search"
-                  value={gifQuery}
-                  onChange={(e) => setGifQuery(e.target.value)}
-                  placeholder="ค้นหา GIF"
-                  aria-label="ค้นหา GIF"
-                  className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-                />
-                <button type="button" onClick={() => setGifOpen(false)} aria-label="ปิดตัวเลือก GIF" className="grid size-6 place-items-center rounded-full hover:bg-muted">
-                  <X size={14} />
-                </button>
-              </div>
-              {gifLoading ? (
-                <div role="status" aria-busy="true" className="grid grid-cols-2 gap-2">
-                  <span className="sr-only">กำลังโหลด GIF…</span>
-                  {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-24 w-full rounded-lg" />)}
-                </div>
-              ) : gifResults.length === 0 ? (
-                <p className="py-6 text-center text-xs text-muted-foreground">ไม่พบ GIF</p>
-              ) : (
-                <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto">
-                  {gifResults.map((gif) => (
-                    <button key={gif.id} type="button" onClick={() => sendGif(gif)} aria-label={`ส่ง GIF ${gif.title}`} className="overflow-hidden rounded-lg hover:opacity-90">
-                      <img src={gif.preview} alt={gif.title} loading="lazy" className="h-24 w-full object-cover" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-          <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSend(inputText);
-            }}
-            className="mx-auto flex w-full max-w-3xl items-center gap-2.5"
+        {/* Floating Scroll-To-Bottom Button */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={scrollToLatest}
+            aria-label="เลื่อนลงข้อความล่าสุด"
+            className="absolute bottom-24 right-5 z-20 grid size-10 place-items-center rounded-full border border-border bg-card/95 text-primary shadow-lg backdrop-blur-md transition hover:bg-card active:scale-95"
           >
-            <button
-              type="button"
-              onClick={() => imageInputRef.current?.click()}
-              disabled={sending || recording}
-              aria-label="แนบรูปภาพ"
-              className="grid size-10 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-muted active:scale-95 disabled:opacity-40"
-            >
-              <ImagePlus size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setGifOpen((open) => !open)}
-              disabled={sending || recording}
-              aria-label="เลือก GIF"
-              className="grid h-10 shrink-0 place-items-center rounded-full px-2 text-[11px] font-bold text-muted-foreground transition hover:bg-muted active:scale-95 disabled:opacity-40"
-            >
-              GIF
-            </button>
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              disabled={recording}
-              placeholder={recording ? `กำลังอัดเสียง ${formatRecordTime(recordSeconds)}…` : `ส่งข้อความถึง ${peerName}…`}
-              className="min-w-0 flex-1 rounded-full border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60"
-            />
-            <button
-              type="button"
-              onClick={() => (recording ? stopRecording() : void startRecording())}
-              disabled={sending}
-              aria-label={recording ? 'หยุดและส่งข้อความเสียง' : 'อัดข้อความเสียง'}
-              className={`grid size-10 shrink-0 place-items-center rounded-full transition active:scale-95 disabled:opacity-40 ${
-                recording ? 'bg-destructive text-destructive-foreground' : 'text-muted-foreground hover:bg-muted'
-              }`}
-            >
-              {recording ? <Square size={16} /> : <Mic size={18} />}
-            </button>
-            <button
-              type="submit"
-              disabled={!inputText.trim() || sending || recording}
-              className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground shadow transition active:scale-95 disabled:opacity-40"
-              aria-label="ส่งข้อความ"
-            >
-              <Send size={18} />
-            </button>
-          </form>
-        </footer>
+            <ChevronDown size={20} />
+          </button>
         )}
+
+        {/* Mobile-Faithful Streak Care Strip & Liquid Glass Composer Capsule */}
+        <ChatComposer
+          peerName={peerName}
+          isClosed={closed}
+          sending={sending}
+          canSend={!closed}
+          draft={inputText}
+          onChangeDraft={setInputText}
+          onSendText={handleSendText}
+          replyingTo={replyingTo}
+          onCancelReply={() => setReplyingTo(null)}
+          editingMessage={editingMessage}
+          onCancelEdit={() => {
+            setEditingMessage(null);
+            setInputText('');
+          }}
+          onSelectImage={handleSelectImageFile}
+          pendingImages={pendingImages.map(({ id, previewUrl }) => ({ id, previewUrl }))}
+          onRemovePendingImage={handleRemovePendingImage}
+          onSelectGif={handleSelectGif}
+          onSelectTrack={handleSelectTrack}
+          recording={recording}
+          recordSeconds={recordSeconds}
+          onStartRecording={() => void startRecording()}
+          onStopRecording={stopRecording}
+          userId={userId}
+          streak={conversation.streak}
+          isPlus={isPlus}
+          onStreakAction={handleStreakAction}
+          onOpenPet={() => setIsPetSheetOpen(true)}
+          error={error}
+          onClearError={() => setError('')}
+        />
       </div>
 
-      {/* Right Peer Inspector: Docked Panel on Wide Desktop (>= 1360px) or Modal (< 1360px) */}
+      {/* Partner Profile Docked Inspector / Modal */}
       {showPeerProfile && (
         <PeerProfileInspector
           peerId={peerId}
@@ -1397,12 +1624,81 @@ function ChatRoom({
           onClose={() => setShowPeerProfile(false)}
         />
       )}
+
+      {/* Long-Press / Context Reaction & Edit/Unsend Overlay */}
+      {actionTarget && (
+        <MessageActionOverlay
+          message={actionTarget.message}
+          anchor={actionTarget.anchor}
+          userId={userId}
+          onClose={() => setActionTarget(null)}
+          onReact={(emoji) => void toggleReaction(actionTarget.message, emoji)}
+          onReply={() => {
+            setEditingMessage(null);
+            setReplyingTo(actionTarget.message);
+            setActionTarget(null);
+          }}
+          onEdit={(target) => {
+            setReplyingTo(null);
+            setEditingMessage(target);
+            setInputText(target.text || '');
+          }}
+          onUnsend={handleUnsendMessage}
+        />
+      )}
+
+      {/* Mobile-Faithful Chat Settings Bottom Sheet */}
+      <ChatSettingsModal
+        open={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        peerId={peerId}
+        peerName={peerName}
+        conversationId={conversation.id}
+        streakCount={streakState.count}
+        showPinnedMeetup={myChatSettings.showPinnedMeetup}
+        isPinned={myChatSettings.isPinned}
+        isMuted={myChatSettings.isMuted}
+        isRoomClosed={closed}
+        onToggleSetting={handleToggleChatSetting}
+        onOpenProfile={() => setShowPeerProfile(true)}
+        onOpenPet={() => setIsPetSheetOpen(true)}
+        onSafetyDone={(action) => {
+          if (action === 'blocked' || action === 'unmatched') {
+            onBack();
+          }
+        }}
+      />
+
+      {/* Mobile-Faithful "บ้านน้องไฟ" Streak Pet Sheet */}
+      <ChatPetModal
+        open={isPetSheetOpen}
+        onClose={() => setIsPetSheetOpen(false)}
+        streak={conversation.streak}
+        partnerName={peerName}
+        isPlus={isPlus}
+        onAction={handleStreakAction}
+      />
+
+      {/* Fullscreen Image Lightbox */}
+      <ChatImageLightbox
+        src={lightboxSrc}
+        onClose={() => setLightboxSrc(null)}
+      />
+
+      {/* PIN Key Recovery Modal */}
+      {messages.some((m) => m.decryptionFailed) && !pinPromptDismissed && (
+        <KeyRecoveryBanner
+          userId={userId}
+          onRecovered={() => setKeyRecoveryNonce((n) => n + 1)}
+          onDismiss={() => setPinPromptDismissed(true)}
+        />
+      )}
     </div>
   );
 }
 
 // -------------------------------------------------------------
-// PEER FULL PROFILE INSPECTOR (SIDE DRAWER ON WIDE DESKTOP / MODAL ON SMALLER VIEWPORTS)
+// PARTNER PROFILE INSPECTOR
 // -------------------------------------------------------------
 
 function PeerProfileInspector({
@@ -1501,7 +1797,11 @@ function PeerProfileInspector({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xl font-black text-foreground">
             {name}
-            {p?.age ? <span className="ml-1.5 text-lg font-normal text-muted-foreground">{p.age}</span> : null}
+            {p?.age ? (
+              <span className="ml-1.5 text-lg font-normal text-muted-foreground">
+                {p.age}
+              </span>
+            ) : null}
           </h3>
           {p?.isFaceVerified && (
             <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
@@ -1528,23 +1828,38 @@ function PeerProfileInspector({
 
       {p?.bio && (
         <div className="rounded-2xl border border-border bg-card p-3.5">
-          <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">เกี่ยวกับฉัน</h4>
-          <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground">{p.bio}</p>
+          <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+            เกี่ยวกับฉัน
+          </h4>
+          <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground">
+            {p.bio}
+          </p>
         </div>
       )}
 
       {cards.length > 0 && (
         <div className="space-y-2.5">
-          <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">สิ่งที่สนใจ</h4>
+          <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+            สิ่งที่สนใจ
+          </h4>
           {cards.map(([key, items]) => {
             const cardDef = getInterestCard(key);
             const labels = items
-              .map((item) => (typeof item === 'string' ? item : (item as { title?: string })?.title || ''))
+              .map((item) =>
+                typeof item === 'string'
+                  ? item
+                  : (item as { title?: string })?.title || '',
+              )
               .filter(Boolean);
 
             return (
-              <div key={key} className="rounded-2xl border border-border bg-card p-3.5">
-                <h5 className="text-xs font-bold text-foreground">{cardDef?.title || key}</h5>
+              <div
+                key={key}
+                className="rounded-2xl border border-border bg-card p-3.5"
+              >
+                <h5 className="text-xs font-bold text-foreground">
+                  {cardDef?.title || key}
+                </h5>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {labels.map((lbl) => (
                     <span
@@ -1565,7 +1880,6 @@ function PeerProfileInspector({
 
   return (
     <>
-      {/* Wide Desktop Docked Right Column (>= 1360px) */}
       <aside
         aria-label={`โปรไฟล์ของ ${name}`}
         className="hidden min-h-0 w-[310px] shrink-0 flex-col border-l border-border bg-card/55 min-[1360px]:flex"
@@ -1583,10 +1897,11 @@ function PeerProfileInspector({
             <X size={15} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-subtle">{body}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-subtle">
+          {body}
+        </div>
       </aside>
 
-      {/* Modal Overlay (< 1360px) */}
       <div
         className="fixed inset-0 z-50 flex flex-col justify-end bg-black/50 backdrop-blur-sm sm:items-center sm:justify-center sm:p-6 min-[1360px]:hidden"
         role="dialog"
@@ -1598,7 +1913,9 @@ function PeerProfileInspector({
       >
         <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-border bg-background shadow-2xl sm:rounded-3xl">
           <div className="flex shrink-0 items-center justify-between border-b border-border bg-card px-5 py-3.5">
-            <h2 className="text-base font-bold text-foreground">โปรไฟล์ของ {name}</h2>
+            <h2 className="text-base font-bold text-foreground">
+              โปรไฟล์ของ {name}
+            </h2>
             <button
               type="button"
               onClick={onClose}
@@ -1608,121 +1925,11 @@ function PeerProfileInspector({
               <X size={18} />
             </button>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 scrollbar-subtle">{body}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-5 scrollbar-subtle">
+            {body}
+          </div>
         </div>
       </div>
     </>
-  );
-}
-
-type Appointment = { id: string; hostId: string; guestId: string; status: string; meetup?: Meetup | null; scheduledFor?: number | null };
-
-function MeetupBanner({ userId, conversation, peerId }: { userId: string; conversation: Conversation; peerId: string }) {
-  const [meetup, setMeetup] = useState<Meetup | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return window.localStorage.getItem(`${MEETUP_COLLAPSE_KEY}:${userId}`) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const toggleCollapsed = () => {
-    setCollapsed((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(`${MEETUP_COLLAPSE_KEY}:${userId}`, next ? '1' : '0');
-      } catch {
-        /* Storage can be unavailable in private browsing. */
-      }
-      return next;
-    });
-  };
-  const accepted = (conversation.meetupAcceptedUsers || []).includes(userId);
-
-  const peerMeetup = conversation.participantProfiles?.[peerId]?.meetup ?? null;
-
-  useEffect(() => {
-    let active = true;
-    void rpc<{ appointments?: Appointment[] }>('listAppointments', {})
-      .then((res) => {
-        if (!active) return;
-        const found = (res.appointments ?? []).find(
-          (item) => item.status === 'active' && item.hostId === peerId && item.guestId === userId,
-        );
-        setMeetup(found?.meetup ?? peerMeetup);
-      })
-      .catch(() => {
-        if (active) setMeetup(peerMeetup);
-      });
-    return () => {
-      active = false;
-    };
-  }, [conversation.id, peerId, userId, accepted, peerMeetup]);
-
-  if (!meetup || !meetup.name) return null;
-  const expired = isMeetupExpired(meetup);
-  const cancel = canCancelMeetup(meetup);
-  const disabled = busy || (!accepted && expired) || (accepted && !cancel.allowed);
-
-  const onToggle = async () => {
-    if (disabled) return;
-    setBusy(true);
-    setError('');
-    try {
-      const identity = getOrCreateWebIdentity(userId);
-      const key = await ensureConversationKey(conversation, userId, identity);
-      if (!key) throw new Error('ไม่สามารถเปิดกุญแจของห้องแชตนี้ได้');
-      await toggleMeetupAcceptance({
-        conversationId: conversation.id,
-        hostUserId: peerId,
-        spotName: meetup.name,
-        conversationKey: key,
-        shouldAccept: !accepted,
-      });
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const scheduleText = meetup.scheduledAt || (meetup.schedule?.date && meetup.schedule?.startTime
-    ? `${meetup.schedule.date} · ${meetup.schedule.startTime}${meetup.schedule.endTime ? `–${meetup.schedule.endTime}` : ''}`
-    : '');
-
-  return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-2xl border border-primary/30 bg-primary/5 p-3.5 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-bold uppercase tracking-wider text-primary">นัดหมาย</p>
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? 'เปิดการ์ดนัดหมาย' : 'พับการ์ดนัดหมาย'}
-          className="grid size-7 place-items-center rounded-full text-primary transition hover:bg-primary/10 active:scale-95"
-        >
-          {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-        </button>
-      </div>
-      {collapsed ? (
-        <p className="truncate font-bold text-foreground">{meetup.name}</p>
-      ) : (
-        <>
-          <p className="font-bold text-foreground">{meetup.name}</p>
-          {scheduleText && <p className="text-xs text-muted-foreground">{scheduleText}</p>}
-          {error && <p className="text-xs text-destructive">{error}</p>}
-          <button
-            type="button"
-            onClick={() => void onToggle()}
-            disabled={disabled}
-            className={`self-start rounded-full px-4 py-2 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${accepted ? 'border border-border bg-card text-foreground' : 'bg-primary text-primary-foreground'}`}
-          >
-            {busy ? 'กำลังบันทึก…' : accepted ? 'ยกเลิกการตอบรับ' : expired ? 'นัดนี้เลยเวลาแล้ว' : 'ตอบรับนัดหมาย'}
-          </button>
-        </>
-      )}
-    </div>
   );
 }

@@ -80,6 +80,8 @@ test('candidate failure leaves main photo intact; only a successful server compa
   assert.equal((await verifyFaceMatch({ ...args, sessionId: second.sessionId, comparator: async () => ({ matched: true, similarity: 99 }) })).success, true);
   assert.equal(db._store.users.get('u1').avatarUri, candidate);
   assert.equal(db._store.profiles.get('u1').avatarUri, candidate);
+  assert.deepEqual(db._store.users.get('u1').gallery, ['https://cdn.example.com/u1.jpg']);
+  assert.deepEqual(db._store.profiles.get('u1').gallery, ['https://cdn.example.com/u1.jpg']);
 });
 
 test('a concurrent main-photo change cannot receive a result pinned to another photo', async () => {

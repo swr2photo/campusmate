@@ -37,6 +37,8 @@
         "buildType": "app-bundle"
       },
       "env": {
+        "EXPO_PUBLIC_BACKEND": "rust",
+        "EXPO_PUBLIC_RUST_BACKEND_URL": "https://api.getcampusmate.app",
         "CAMPUSMATE_PLUS_BACKEND_ENABLED": "true",
         "CAMPUSMATE_SECURE_DISCOVERY_ENABLED": "true",
         "CAMPUSMATE_ANDROID_ADMOB_APP_ID": "ca-app-pub-7265611747779271~9876895483",
@@ -49,7 +51,7 @@
     "production": {
       "android": {
         "serviceAccountKeyPath": "./google-play-key.json",
-        "track": "beta",
+        "track": "production",
         "releaseStatus": "completed"
       }
     },

@@ -232,8 +232,8 @@ export default function AppointmentHistoryScreen() {
           onPress={() => setCalendarOpen((open) => !open)}
           style={styles.calendarToggle}
         >
-          <View style={[styles.calendarIcon, { backgroundColor: colors.primarySoft }]}>
-            <FeatureIcon color={colors.primary} name="calendar" size={16} />
+          <View style={styles.calendarIcon}>
+            <FeatureIcon color={colors.ink} name="calendar" size={18} />
           </View>
           <View style={styles.flex}>
             <Text style={[styles.calendarTitle, { color: colors.ink }]}>ปฏิทินนัดหมาย</Text>

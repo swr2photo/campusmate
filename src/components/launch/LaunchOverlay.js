@@ -8,22 +8,22 @@ import LaunchScene from './LaunchScene';
 import { finishLaunch, launchHolds, useLaunchFinished, useLaunchHolds } from './launchState';
 import { useTheme } from '../../theme';
 
-// Long enough for the logo, light sweep, and wordmark to land before the app is revealed.
-const MIN_INTRO_MS = 950;
+// Long enough for the logo settle, wordmark, and rule to land before the app is revealed.
+const MIN_INTRO_MS = 900;
 // Boot stages hand over to one another; a short gap is not "ready".
 const SETTLE_GAP_MS = 160;
-const EXIT_MS = 460;
+const EXIT_MS = 380;
 const HINT_AFTER_MS = 1500;
 // Safety cap in case a boot hold never releases (matches profile wait timeout).
 const MAX_HOLD_MS = 12000;
-const EXIT_EASING = Easing.inOut(Easing.cubic);
+const EXIT_EASING = Easing.bezier(0.23, 1, 0.32, 1);
 
 /** The colour the native splash used, so the first JS frame matches it. */
 function nativeSplashBackground() {
   const plugin = Constants.expoConfig?.plugins?.find((entry) => Array.isArray(entry) && entry[0] === 'expo-splash-screen');
   const options = plugin?.[1] || {};
   const dark = Appearance.getColorScheme() === 'dark';
-  return (dark && options.dark?.backgroundColor) || options.backgroundColor || '#F5FAFF';
+  return (dark && options.dark?.backgroundColor) || options.backgroundColor || (dark ? '#0C0F14' : '#F7F7F8');
 }
 
 /**

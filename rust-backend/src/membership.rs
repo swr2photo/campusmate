@@ -28,19 +28,38 @@ const FEATURES: [&str; 11] = [
 ];
 
 pub fn membership_state(record: Option<&Value>, now_ms: i64) -> Value {
+    membership_state_with_config(record, None, now_ms)
+}
+
+pub fn membership_state_with_config(
+    record: Option<&Value>,
+    plus_config: Option<&Value>,
+    now_ms: i64,
+) -> Value {
     let plus = policy::is_plus_active(record, now_ms);
     let empty = Value::Null;
     let effective = record.map(|r| policy::effective_record(r, now_ms));
-    let record = effective.as_ref().unwrap_or(&empty);
+    let effective_ref = effective.as_ref().unwrap_or(&empty);
     let features: serde_json::Map<String, Value> = FEATURES
         .iter()
-        .map(|f| ((*f).to_owned(), json!(plus)))
+        .map(|f| {
+            (
+                (*f).to_owned(),
+                json!(policy::has_configured_plan_feature(
+                    record,
+                    plus_config,
+                    f,
+                    now_ms
+                )),
+            )
+        })
         .collect();
     json!({
         "plus": plus, "plan": if plus {"plus"} else {"free"},
-        "activeUntil": record["activeUntil"].as_i64().unwrap_or(0),
-        "productId": record["productId"], "store": record["store"], "managementUrl": record["managementUrl"],
-        "verifiedAt": record["verifiedAt"].as_i64().unwrap_or(0), "features": features,
+        "activeUntil": effective_ref["activeUntil"].as_i64().unwrap_or(0),
+        "productId": effective_ref["productId"], "store": effective_ref["store"], "managementUrl": effective_ref["managementUrl"],
+        "verifiedAt": effective_ref["verifiedAt"].as_i64().unwrap_or(0), "features": features,
+        "plusConfig": policy::normalize_plus_features_map(plus_config),
     })
 }
 
@@ -285,9 +304,10 @@ pub async fn sync(state: &AppState, uid: &str) -> Result<Value, ApiError> {
             .bind(uid)
             .fetch_one(&mut *tx)
             .await?;
+    let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
     if current["syncGeneration"].as_i64() != Some(generation) {
         tx.commit().await?;
-        return Ok(membership_state(Some(&current), now));
+        return Ok(membership_state_with_config(Some(&current), Some(&plus_config), now));
     }
     let merged: Value = sqlx::query_scalar(
         "UPDATE entitlements SET record=record||$2 WHERE user_id=$1 RETURNING record",
@@ -304,7 +324,7 @@ pub async fn sync(state: &AppState, uid: &str) -> Result<Value, ApiError> {
         .await?;
     events::publish_one(&mut tx, uid, "membership", None).await?;
     tx.commit().await?;
-    Ok(membership_state(Some(&merged), now))
+    Ok(membership_state_with_config(Some(&merged), Some(&plus_config), now))
 }
 
 pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Result<Value, ApiError> {
@@ -314,8 +334,25 @@ pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Resul
             .bind(&user.uid)
             .fetch_optional(&state.db)
             .await?;
+    let stored_role: String = sqlx::query_scalar("SELECT role FROM accounts WHERE id=$1")
+        .bind(&user.uid)
+        .fetch_one(&state.db)
+        .await?;
+    let plus_config = policy::load_plus_features_config(&state.db).await;
     let now = Utc::now().timestamp_millis();
-    let mut result = membership_state(record.as_ref(), now);
+    let mut state_record = record.clone();
+    if stored_role == "admin" {
+        let mut obj = state_record
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if obj.get("testTier").and_then(Value::as_str) != Some("free") {
+            obj.insert("isAdmin".into(), json!(true));
+        }
+        state_record = Some(Value::Object(obj));
+    }
+    let mut result = membership_state_with_config(state_record.as_ref(), Some(&plus_config), now);
     let record = record.map(|r| policy::effective_record(&r, now));
     // The verified record (same fields the app read from entitlements/{uid}).
     let mut public = serde_json::Map::new();
@@ -340,10 +377,6 @@ pub async fn get_state(state: &AppState, headers: &HeaderMap, _: Value) -> Resul
     } else {
         Value::Object(public)
     };
-    let stored_role: String = sqlx::query_scalar("SELECT role FROM accounts WHERE id=$1")
-        .bind(&user.uid)
-        .fetch_one(&state.db)
-        .await?;
     result["isAdmin"] = json!(stored_role == "admin");
     Ok(result)
 }

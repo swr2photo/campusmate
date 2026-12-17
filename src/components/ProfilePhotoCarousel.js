@@ -9,6 +9,7 @@ import CachedImage from './CachedImage';
 import { EmptyPhotoScene } from './illustrations';
 import { getImageRequestUri } from '../utils/useRemoteImage';
 import { getProfilePhotos } from '../utils/discoveryPresentation';
+import { getMediaPerformanceConfig } from '../utils/deviceTier';
 import { SkeletonBox } from './LikesSkeleton';
 
 export default function ProfilePhotoCarousel({ profile, width, height, children, interactive = true, swipePhotos = true, tapToChangePhotos = true, topInset = 0, footerBlurHeight = 0, onPress, onSelectedPhotoChange, onSelectedIndexChange }) {
@@ -65,6 +66,8 @@ function StillPhoto({ profile, photos, width, height, children, footerBlurHeight
         width={frameWidth || undefined}
         height={frameHeight || undefined}
         footerBlurHeight={footerBlurHeight}
+        isActive
+        priority="high"
         onPress={onPress}
       />
       <EdgeVignette />
@@ -82,6 +85,11 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
   const selectedPage = useRef(selected);
   selectedPage.current = selected;
   const selectedUri = photos[selected] || null;
+  const mediaPerf = typeof getMediaPerformanceConfig === 'function'
+    ? getMediaPerformanceConfig()
+    : { carouselRenderRadius: 1, neighborImagePriority: 'low' };
+  const renderRadius = mediaPerf.carouselRenderRadius ?? 1;
+
   useEffect(() => { onSelectedPhotoChange?.(selectedUri); }, [selectedUri]);
   useEffect(() => { onSelectedIndexChange?.(selected); }, [selected]);
   const items = photos.length > 0 ? photos : [null];
@@ -132,29 +140,39 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
         showsHorizontalScrollIndicator={false}
         style={StyleSheet.absoluteFill}
       >
-        {items.map((uri, itemIndex) => (
-          <Pressable
-            key={`${uri || 'empty'}-${itemIndex}`}
-            collapsable={false}
-            disabled={!onPress}
-            accessibilityRole={onPress ? 'button' : undefined}
-            accessibilityLabel={onPress ? 'ดูรายละเอียดโปรไฟล์' : undefined}
-            onPress={onPress}
-            style={{ width: pageWidth || width || '100%', height: height || '100%', position: 'relative', overflow: 'hidden' }}
-          >
-            <Photo
-              uri={uri}
-              identity={`${profile?.id}:${itemIndex}:${profile?.avatarRevision || ''}`}
-              width={pageWidth || width}
-              height={height}
-              footerBlurHeight={footerBlurHeight}
-            />
-          </Pressable>
-        ))}
+        {items.map((uri, itemIndex) => {
+          const isActiveSlide = itemIndex === selected;
+          const withinWindow = Math.abs(itemIndex - selected) <= renderRadius;
+          return (
+            <Pressable
+              key={`${uri || 'empty'}-${itemIndex}`}
+              collapsable={false}
+              disabled={!onPress}
+              accessibilityRole={onPress ? 'button' : undefined}
+              accessibilityLabel={onPress ? 'ดูรายละเอียดโปรไฟล์' : undefined}
+              onPress={onPress}
+              style={{ width: pageWidth || width || '100%', height: height || '100%', position: 'relative', overflow: 'hidden' }}
+            >
+              {withinWindow ? (
+                <Photo
+                  uri={uri}
+                  identity={`${profile?.id}:${itemIndex}:${profile?.avatarRevision || ''}`}
+                  width={pageWidth || width}
+                  height={height}
+                  footerBlurHeight={footerBlurHeight}
+                  isActive={isActiveSlide}
+                  priority={isActiveSlide ? 'high' : (mediaPerf.neighborImagePriority || 'low')}
+                />
+              ) : (
+                <View style={styles.offscreenSlidePlaceholder} />
+              )}
+            </Pressable>
+          );
+        })}
       </ScrollView> : null}
       <EdgeVignette />
       {photos.length > 1 ? (
-        <View pointerEvents="none" style={[styles.indicatorsRow, { top: topInset || 12 }]}>
+        <View pointerEvents="none" style={[styles.indicatorsRow, { top: topInset || 10 }]}>
           {photos.map((uri, dotIndex) => (
             <View
               key={`dot-${uri}-${dotIndex}`}
@@ -168,7 +186,7 @@ function PhotoSet({ profile, photos, width, height, children, interactive = true
       ) : null}
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>{children}</View>
       {interactive && tapToChangePhotos && photos.length > 1 ? <>
-        <View pointerEvents="box-none" style={[styles.photoControls, { top: (topInset || 12) + 18 }]}>
+        <View pointerEvents="box-none" style={[styles.photoControls, { top: (topInset || 10) + 14 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="รูปก่อนหน้า" accessibilityState={{ disabled: selected === 0 }} disabled={selected === 0} onPress={event => { event?.stopPropagation?.(); moveTo(selected - 1); }} style={styles.photoTapZone} />
           <Pressable accessibilityRole="button" accessibilityLabel="รูปถัดไป" accessibilityState={{ disabled: selected === photos.length - 1 }} disabled={selected === photos.length - 1} onPress={event => { event?.stopPropagation?.(); moveTo(selected + 1); }} style={styles.photoTapZone} />
         </View>
@@ -200,11 +218,15 @@ function EdgeVignette() {
   );
 }
 
-function Photo({ uri, identity, width, height, footerBlurHeight = 0, onPress }) {
+function Photo({ uri, identity, width, height, footerBlurHeight = 0, isActive = true, priority = 'high', onPress }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [showSpinner, setShowSpinner] = useState(false);
+
+  const mediaPerf = typeof getMediaPerformanceConfig === 'function'
+    ? getMediaPerformanceConfig()
+    : { enableTopPhotoBlur: Platform.OS === 'ios', enableFooterPhotoBlur: Platform.OS === 'ios', footerBlurRadius: 24 };
 
   useEffect(() => {
     if (loaded || failed || !uri) {
@@ -228,92 +250,133 @@ function Photo({ uri, identity, width, height, footerBlurHeight = 0, onPress }) 
     ? footerBlurHeight
     : (typeof height === 'number' && height > 0 ? Math.round(height * 0.40) : 260);
 
+  // On Android, skip offscreen MaskedView + duplicate full-screen blurred bitmaps on LOW/MID
+  // devices and on non-active neighbor slides; use lightweight GPU-friendly gradients instead.
+  const useTopNativeBlur = Platform.OS === 'ios' && isActive && mediaPerf.enableTopPhotoBlur;
+  const useFooterMaskedBlur = isActive && mediaPerf.enableFooterPhotoBlur;
+
   return <>
-    {uri ? <CachedImage key={attempt} imageIdentity={identity} source={{ uri }} priority="high" contentFit="cover" style={sizeStyle} onLoad={() => { setLoaded(true); setFailed(false); }} onError={() => { setLoaded(false); setFailed(true); }} /> : null}
+    {uri ? (
+      <CachedImage
+        key={attempt}
+        imageIdentity={identity}
+        source={{ uri }}
+        priority={priority}
+        contentFit="cover"
+        style={sizeStyle}
+        onLoad={() => { setLoaded(true); setFailed(false); }}
+        onError={() => { setLoaded(false); setFailed(true); }}
+      />
+    ) : null}
+
     {uri && topBlurHeight > 0 ? (
-      <MaskedView
-        pointerEvents="none"
-        accessible={false}
-        style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topBlurHeight }}
-        maskElement={
-          <LinearGradient
-            colors={['#000000', 'rgba(0,0,0,0.85)', 'rgba(0,0,0,0.35)', 'transparent']}
-            locations={[0, 0.35, 0.70, 1.0]}
-            style={StyleSheet.absoluteFill}
-          />
-        }
-      >
-        {Platform.OS === 'ios' ? (
+      useTopNativeBlur ? (
+        <MaskedView
+          pointerEvents="none"
+          accessible={false}
+          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topBlurHeight }}
+          maskElement={
+            <LinearGradient
+              colors={['#000000', 'rgba(0,0,0,0.85)', 'rgba(0,0,0,0.35)', 'transparent']}
+              locations={[0, 0.35, 0.70, 1.0]}
+              style={StyleSheet.absoluteFill}
+            />
+          }
+        >
           <BlurView
             intensity={45}
             tint="dark"
             style={StyleSheet.absoluteFill}
           />
-        ) : (
-          <CachedImage
-            source={{ uri }}
-            contentFit="cover"
-            blurRadius={30}
-            accessible={false}
-            style={{ position: 'absolute', top: 0, width: width || '100%', height: height || '100%' }}
-          />
-        )}
-        <LinearGradient
-          pointerEvents="none"
-          colors={['rgba(0,0,0,0.68)', 'rgba(0,0,0,0.32)', 'transparent']}
-          locations={[0, 0.48, 1.0]}
-          style={StyleSheet.absoluteFill}
-        />
-      </MaskedView>
-    ) : null}
-    {uri && resolvedFooterBlurHeight > 0 ? (
-      <MaskedView
-        pointerEvents="none"
-        accessible={false}
-        style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: resolvedFooterBlurHeight }}
-        maskElement={
           <LinearGradient
-            colors={[
-              'transparent',
-              'rgba(0,0,0,0.08)',
-              'rgba(0,0,0,0.32)',
-              'rgba(0,0,0,0.68)',
-              'rgba(0,0,0,0.92)',
-              'rgba(0,0,0,1)',
-            ]}
-            locations={[0, 0.15, 0.38, 0.65, 0.88, 1]}
+            pointerEvents="none"
+            colors={['rgba(0,0,0,0.68)', 'rgba(0,0,0,0.32)', 'transparent']}
+            locations={[0, 0.48, 1.0]}
             style={StyleSheet.absoluteFill}
           />
-        }
-      >
-        {Platform.OS === 'ios' ? (
-          <BlurView
-            intensity={70}
-            tint="dark"
-            style={StyleSheet.absoluteFill}
-          />
-        ) : (
-          <CachedImage
-            source={{ uri }}
-            contentFit="cover"
-            blurRadius={50}
-            accessible={false}
-            style={{ position: 'absolute', bottom: 0, width: width || '100%', height: height || '100%' }}
-          />
-        )}
+        </MaskedView>
+      ) : (
         <LinearGradient
           pointerEvents="none"
+          accessible={false}
+          colors={['rgba(8,10,14,0.62)', 'rgba(8,10,14,0.26)', 'transparent']}
+          locations={[0, 0.46, 1.0]}
+          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: topBlurHeight }}
+        />
+      )
+    ) : null}
+
+    {uri && resolvedFooterBlurHeight > 0 ? (
+      useFooterMaskedBlur ? (
+        <MaskedView
+          pointerEvents="none"
+          accessible={false}
+          style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: resolvedFooterBlurHeight }}
+          maskElement={
+            <LinearGradient
+              colors={[
+                'transparent',
+                'rgba(0,0,0,0.08)',
+                'rgba(0,0,0,0.32)',
+                'rgba(0,0,0,0.68)',
+                'rgba(0,0,0,0.92)',
+                'rgba(0,0,0,1)',
+              ]}
+              locations={[0, 0.15, 0.38, 0.65, 0.88, 1]}
+              style={StyleSheet.absoluteFill}
+            />
+          }
+        >
+          {Platform.OS === 'ios' ? (
+            <BlurView
+              intensity={70}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <CachedImage
+              source={{ uri }}
+              contentFit="cover"
+              priority="low"
+              blurRadius={mediaPerf.footerBlurRadius || 24}
+              accessible={false}
+              style={{ position: 'absolute', bottom: 0, width: width || '100%', height: height || '100%' }}
+            />
+          )}
+          <LinearGradient
+            pointerEvents="none"
+            colors={Platform.OS === 'android' ? [
+              'transparent',
+              'rgba(0,0,0,0.18)',
+              'rgba(10,10,12,0.52)',
+              'rgba(10,10,12,0.82)',
+            ] : [
+              'transparent',
+              'rgba(0,0,0,0.12)',
+              'rgba(10,10,12,0.38)',
+              'rgba(10,10,12,0.68)',
+            ]}
+            locations={[0, 0.28, 0.65, 1.0]}
+            style={StyleSheet.absoluteFill}
+          />
+        </MaskedView>
+      ) : (
+        <LinearGradient
+          pointerEvents="none"
+          accessible={false}
           colors={[
             'transparent',
-            'rgba(0,0,0,0.12)',
-            'rgba(10,10,12,0.38)',
-            'rgba(10,10,12,0.68)',
+            'rgba(8,10,14,0.18)',
+            'rgba(8,10,14,0.54)',
+            'rgba(8,10,14,0.84)',
+            'rgba(8,10,14,0.94)',
           ]}
-          locations={[0, 0.28, 0.65, 1.0]}
-          style={StyleSheet.absoluteFill}
+          locations={[0, 0.22, 0.54, 0.82, 1.0]}
+          style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: resolvedFooterBlurHeight }}
         />
-      </MaskedView>
+      )
     ) : null}
+
     {onPress ? <Pressable accessibilityRole="button" accessibilityLabel="ดูรายละเอียดโปรไฟล์" onPress={onPress} style={StyleSheet.absoluteFill} /> : null}
     {!uri || failed ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.center, styles.emptyState]}>
       <View pointerEvents="none" style={styles.center}>
@@ -331,27 +394,31 @@ function Photo({ uri, identity, width, height, footerBlurHeight = 0, onPress }) 
 const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 12 },
   white: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  offscreenSlidePlaceholder: {
+    flex: 1,
+    backgroundColor: '#121214',
+  },
   indicatorsRow: {
     position: 'absolute',
-    top: 14,
-    left: 20,
-    right: 20,
+    top: 10,
+    left: 64,
+    right: 64,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 4,
   },
   indicatorBar: {
-    height: 4,
+    height: 2,
     borderRadius: 999,
-    maxWidth: 42,
+    maxWidth: 16,
     flex: 1,
   },
   indicatorBarActive: {
     backgroundColor: '#FFFFFF',
   },
   indicatorBarInactive: {
-    backgroundColor: 'rgba(255,255,255,0.38)',
+    backgroundColor: 'rgba(255,255,255,0.34)',
   },
   retry: { paddingVertical: 12, paddingHorizontal: 22, minHeight: 48, borderRadius: 24, borderCurve: 'continuous', backgroundColor: '#2259A6', justifyContent: 'center' },
   emptyState: { backgroundColor: '#1F2A3A', paddingHorizontal: 24 },
@@ -374,4 +441,3 @@ const styles = StyleSheet.create({
     width: 32,
   },
 });
-

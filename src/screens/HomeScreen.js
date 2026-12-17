@@ -31,7 +31,7 @@ import NativeAdCard, { useNativeAdsEligible } from '../components/NativeAdCard';
 import { discoveryAdDue } from '../utils/adPolicy';
 import { useEntitlement } from '../context/MembershipContext';
 import { FEATURE_ADVANCED_FILTERS, FEATURE_SUPER_LIKE, FEATURE_CAMPUS_PASSPORT } from '../data/plans';
-import { allowedMatchingPreferences, recordSecureDiscoveryAction, refreshSecureDiscovery } from '../services/secureDiscoveryService';
+import { allowedMatchingPreferences, recordSecureDiscoveryAction, refreshSecureDiscovery, secureDiscoveryConfigured } from '../services/secureDiscoveryService';
 import GreetingComposerSheet from '../components/GreetingComposerSheet';
 import { TourTarget } from '../context/AppTourContext';
 import { HomeCardSkeleton, SkeletonBox } from '../components/LikesSkeleton';
@@ -39,7 +39,6 @@ import { useDiscoveryDeckState } from '../hooks/useDiscoveryDeckState';
 import { getImageRequestUri, useProfileImagePrefetch } from '../utils/useRemoteImage';
 import ProfilePhotoCarousel from '../components/ProfilePhotoCarousel';
 import { formatReadableDate } from '../utils/formatters';
-import { dailyPick, getDailySeed, pickDailyProfile } from '../utils/dailyPick';
 import {
   noteDismissWithoutOpen,
   noteProfileOpened,
@@ -56,6 +55,8 @@ import { captureMatchSession, celebrateMatch, isMatchSessionCurrent } from '../u
 import { statusBadgeFor } from '../utils/userStatus';
 import { useProfilePresence, isUserOnline } from '../hooks/useProfilePresence';
 import { useFloatingTabBarInset } from '../components/FloatingGlassTabBar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useResponsiveSize } from '../hooks/useResponsiveSize';
 
 // Quick activity categories with vector icons (100% Zero-Emoji)
 const QUICK_ACTIVITIES = [
@@ -141,7 +142,6 @@ export default function HomeScreen({ onOpenLikes }) {
   const closeAdSlot = useCallback(() => setAdSlotKey(null), []);
 
   const recycleLock = useRef(false);
-  const pinnedDailyRef = useRef({ day: getDailySeed(), id: null });
   const preferences = allowedMatchingPreferences(profile?.matchingPreferences, advancedFilters.allowed);
 
   const faculty = preferences.sameFacultyOnly === true ? 'all' : (preferences.faculty || 'all');
@@ -162,7 +162,19 @@ export default function HomeScreen({ onOpenLikes }) {
   const meetupStats = selectedMeetup && profile ? getMeetupStats(profile) : null;
 
   const filteredProfiles = useMemo(() => {
+    const serverFiltered = secureDiscoveryConfigured();
     const filtered = availableProfiles.filter((candidate) => {
+      // Quick Category Filter from Top Carousel (transient UI pill)
+      if (selectedCategory !== 'all') {
+        const candidateActs = candidate.activities || [candidate.activity].filter(Boolean);
+        if (!candidateActs.includes(selectedCategory) && candidate.activity !== selectedCategory) {
+          return false;
+        }
+      }
+      // When the backend already applied the user's matching filters against
+      // authoritative owner records, do not re-filter privacy-masked public cards.
+      if (serverFiltered) return true;
+
       if (activeFacultyFilter !== 'all' && candidate.faculty !== activeFacultyFilter) return false;
       if (sameFacultyOnly && candidate.faculty !== profile?.faculty) return false;
       const candidateAge = Number(candidate.age);
@@ -171,14 +183,6 @@ export default function HomeScreen({ onOpenLikes }) {
       if (selectedYears.length && candidate.year && !selectedYears.includes(candidate.year)) return false;
       const selectedGenders = getSelectedMatchingValues(MATCHING_GENDER_OPTIONS, genders);
       if (selectedGenders.length && candidate.gender && !selectedGenders.includes(candidate.gender)) return false;
-
-      // Quick Category Filter from Top Carousel
-      if (selectedCategory !== 'all') {
-        const candidateActs = candidate.activities || [candidate.activity].filter(Boolean);
-        if (!candidateActs.includes(selectedCategory) && candidate.activity !== selectedCategory) {
-          return false;
-        }
-      }
 
       const selectedActivities = getSelectedMatchingValues(MATCHING_ACTIVITY_OPTIONS, activities);
       if (selectedActivities.length) {
@@ -201,16 +205,16 @@ export default function HomeScreen({ onOpenLikes }) {
       }
       return true;
     });
-    const today = getDailySeed();
-    if (pinnedDailyRef.current.day !== today) {
-      pinnedDailyRef.current = { day: today, id: null };
-    }
-    const seed = `${today}:${profile?.id || ''}`;
-    const picked = pinnedDailyRef.current.id
-      ? pickDailyProfile(filtered, seed, pinnedDailyRef.current.id)
-      : dailyPick(filtered, seed);
-    pinnedDailyRef.current.id = picked[0]?.id || null;
-    return picked;
+    // Preserve rewind priority first, then follow the exact server-ranked order
+    // (boosted -> compatibility score -> daily tie-break) without re-shuffling.
+    const restored = [];
+    const ranked = [];
+    filtered.forEach((item) => {
+      if (Number.isFinite(item?.rewindPriority)) restored.push(item);
+      else ranked.push(item);
+    });
+    restored.sort((a, b) => b.rewindPriority - a.rewindPriority);
+    return restored.length ? [...restored, ...ranked] : ranked;
   }, [
     activeFacultyFilter,
     activityDetailFilters,
@@ -222,7 +226,6 @@ export default function HomeScreen({ onOpenLikes }) {
     paces,
     maxDistance,
     profile?.faculty,
-    profile?.id,
     requirePhoto,
     sameFacultyOnly,
     selectedCategory,
@@ -282,7 +285,6 @@ export default function HomeScreen({ onOpenLikes }) {
     rewindPending.current = true;
     try {
       const result = await recycleSkippedProfiles();
-      if (result?.profile?.id) pinnedDailyRef.current.id = result.profile.id;
       if (!result?.profile && !result?.busy && !result?.plusRequired) {
         rewindPending.current = false;
         showToast('ไม่มีรายการที่ย้อนกลับได้ในขณะนี้', 'info');
@@ -473,6 +475,7 @@ export default function HomeScreen({ onOpenLikes }) {
                   isOnline={isCurrentOnline}
                   nextCandidate={filteredProfiles[1] || null}
                   onPress={handleOpenProfile}
+                  tabBarInset={tabBarInset}
                 />
               </Animated.View>
             </TourTarget>
@@ -566,8 +569,8 @@ function DailyPickLine({ candidate, state }) {
         : 'ลองเลือกกิจกรรมหรือปรับตัวกรอง';
   return (
     <View style={styles.pickLine}>
-      <View style={[styles.pickLineIcon, { backgroundColor: isDark ? 'rgba(245,158,11,0.2)' : '#FEF3C7' }]}>
-        <FeatureIcon color="#D97706" name="star.fill" size={11} />
+      <View style={styles.pickLineIcon}>
+        <FeatureIcon color={colors.ink} name="star.fill" size={14} />
       </View>
       <Text numberOfLines={1} style={[styles.pickLineText, { color: colors.inkMuted }]}>
         <Text style={[styles.pickLineTitle, { color: colors.ink }]}>แนะนำให้รู้จัก</Text>
@@ -653,8 +656,8 @@ function DailyPickBanner({ candidate, state, onOpenCandidate }) {
       />
       <View style={styles.dailyPickBody}>
         {/* Star Icon Badge */}
-        <View style={[styles.dailyPickStarBadge, { backgroundColor: isDark ? 'rgba(245,158,11,0.2)' : '#FEF3C7' }]}>
-          <FeatureIcon color="#D97706" name="star.fill" size={17} />
+        <View style={styles.dailyPickStarBadge}>
+          <FeatureIcon color={colors.ink} name="star.fill" size={18} />
         </View>
 
         {/* Center: Info */}
@@ -688,16 +691,21 @@ function DailyPickBanner({ candidate, state, onOpenCandidate }) {
   );
 }
 
-function DiscoverProfileCard({ candidate, isMatched, isOnline, nextCandidate, onPress }) {
+function DiscoverProfileCard({ candidate, isMatched, isOnline, nextCandidate, onPress, tabBarInset = 0 }) {
   const { colors, isDark } = useTheme();
   const { campus } = useAppFeed();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { bannerHeight } = useResponsiveSize();
   const [photoWidth, setPhotoWidth] = useState(0);
   const [photoIndex, setPhotoIndex] = useState(0);
   const cardWidth = photoWidth || Math.max(0, windowWidth - spacing.md * 2);
-  // 3:4 when it fits; on shorter phones the card shrinks so the action bar
-  // stays on screen with the banner and filters above it.
-  const cardHeight = Math.round(Math.min(cardWidth * 4 / 3, Math.max(380, windowHeight * 0.58)));
+  // 3:4 when it fits; on Android with the floating tab bar, account for the
+  // banner, filter strip, action bar and floating bar so Like/Pass stay on screen.
+  const androidFitHeight = Platform.OS === 'android' && tabBarInset > 0
+    ? Math.max(330, windowHeight - insets.top - tabBarInset - bannerHeight - 274)
+    : windowHeight * 0.58;
+  const cardHeight = Math.round(Math.min(cardWidth * 4 / 3, Math.max(330, androidFitHeight)));
 
   const candidateUniversity = getProfileUniversityLabel(candidate, campus);
   const status = statusBadgeFor(candidate);
@@ -742,13 +750,13 @@ function DiscoverProfileCard({ candidate, isMatched, isOnline, nextCandidate, on
             <View style={styles.badgeRow}>
               {candidate.isBoosted ? (
                 <View style={[styles.glassBadge, { borderColor: 'rgba(245, 158, 11, 0.7)', backgroundColor: 'rgba(245, 158, 11, 0.25)' }]}>
-                  <FeatureIcon color="#F59E0B" name="bolt.fill" size={11} />
+                  <FeatureIcon color="#FFFFFF" name="bolt.fill" size={11} />
                   <Text style={[styles.glassBadgeText, { color: '#F59E0B', fontWeight: '800' }]}>BOOSTED</Text>
                 </View>
               ) : null}
               {(candidate.isPlus || candidate.isVip) ? (
                 <View style={[styles.glassBadge, { borderColor: 'rgba(245, 158, 11, 0.7)', backgroundColor: 'rgba(245, 158, 11, 0.2)' }]}>
-                  <FeatureIcon color="#F59E0B" name="crown.fill" size={11} />
+                  <FeatureIcon color="#FFFFFF" name="crown.fill" size={11} />
                   <Text style={[styles.glassBadgeText, { color: '#F59E0B', fontWeight: '800' }]}>PLUS VIP</Text>
                 </View>
               ) : null}
@@ -757,12 +765,12 @@ function DiscoverProfileCard({ candidate, isMatched, isOnline, nextCandidate, on
 
           {isMatched ? (
             <View style={[styles.glassBadge, styles.matchedBadge]}>
-              <FeatureIcon color="#10B981" name="checkmark.circle.fill" size={11} />
+              <FeatureIcon color="#FFFFFF" name="checkmark.circle.fill" size={11} />
               <Text style={[styles.glassBadgeText, { color: '#10B981', fontWeight: '700' }]}>แมตช์แล้ว</Text>
             </View>
           ) : summary.score !== null ? (
             <View style={styles.glassBadge}>
-              <FeatureIcon color="#F59E0B" name="sparkles" size={11} />
+              <FeatureIcon color="#FFFFFF" name="sparkles" size={11} />
               <Text style={styles.glassBadgeText}>เข้ากัน {summary.score}%</Text>
             </View>
           ) : null}
@@ -871,13 +879,13 @@ function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass,
         style={({ pressed }) => [
           styles.actionBtnCircle,
           {
-            backgroundColor: isDark ? 'rgba(239,68,68,0.15)' : '#FFF1F2',
-            borderColor: isDark ? 'rgba(239,68,68,0.35)' : 'rgba(239,68,68,0.25)',
+            backgroundColor: colors.card,
+            borderColor: colors.line,
           },
           pressed && styles.pressed,
         ]}
       >
-        <FeatureIcon color="#EF4444" name="xmark" size={24} />
+        <FeatureIcon color={colors.ink} name="xmark" size={24} />
       </Pressable>
 
       {/* 3. แถบส่งข้อความ (ส่งข้อความ...) */}
@@ -909,14 +917,14 @@ function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass,
         style={({ pressed }) => [
           styles.actionBtnCircle,
           {
-            backgroundColor: isDark ? 'rgba(59,130,246,0.15)' : '#EFF6FF',
-            borderColor: isDark ? 'rgba(59,130,246,0.45)' : '#93C5FD',
+            backgroundColor: colors.card,
+            borderColor: colors.line,
           },
           pressed && styles.pressed,
         ]}
       >
-        <FeatureIcon color="#3B82F6" name="star.fill" size={22} />
-        <ParticleBurst burstKey={starBurst} icon="star.fill" color="#3B82F6" distance={44} />
+        <FeatureIcon color={colors.ink} name="star.fill" size={22} />
+        <ParticleBurst burstKey={starBurst} icon="star.fill" color={colors.ink} distance={44} />
       </Pressable>
 
       {/* 5. ปุ่มถูกใจ (♥) */}
@@ -928,14 +936,14 @@ function DiscoveryActionBar({ canRewind, disabled, isMatched, onRestart, onPass,
         style={({ pressed }) => [
           styles.actionBtnCircle,
           {
-            backgroundColor: isDark ? 'rgba(239,68,68,0.18)' : '#FFF1F2',
-            borderColor: isDark ? 'rgba(239,68,68,0.45)' : '#FECDD3',
+            backgroundColor: colors.card,
+            borderColor: colors.line,
           },
           pressed && styles.pressed,
         ]}
       >
-        <FeatureIcon color="#EF4444" name="heart.fill" size={24} />
-        <ParticleBurst burstKey={heartBurst} icon="heart.fill" color="#FF5A7A" distance={48} />
+        <FeatureIcon color={colors.ink} name="heart.fill" size={24} />
+        <ParticleBurst burstKey={heartBurst} icon="heart.fill" color={colors.ink} distance={48} />
       </Pressable>
     </View>
   );
@@ -949,8 +957,8 @@ function MeetupBanner({ meetup, stats }) {
   return (
     <View style={[styles.meetupBanner, { backgroundColor: meetupSoft }]}>
       <Pressable accessibilityRole="button" onPress={() => router.navigate('/meetup')} style={({ pressed }) => [styles.meetupBannerMain, pressed && styles.pressed]}>
-        <View style={[styles.meetupIcon, { backgroundColor: meetupColor }]}>
-          <FeatureIcon color={colors.onPrimary} name="mappin.and.ellipse" size={13} />
+        <View style={styles.meetupIcon}>
+          <FeatureIcon color={colors.ink} name="mappin.and.ellipse" size={16} />
         </View>
         <View style={styles.meetupCopy}>
           <View style={styles.meetupTitleRow}>
@@ -985,8 +993,8 @@ function DiscoveryErrorState({ offline = false, stalled = false, onRetry }) {
     : 'อาจเป็นเพราะสัญญาณไม่เสถียร ลองอีกครั้งหรือปรับตัวกรองการจับคู่';
   return (
     <View accessibilityRole="alert" style={[styles.emptyState, { backgroundColor: colors.surfaceRaised }]}>
-      <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
-        <FeatureIcon color={colors.accentText} name={offline ? 'wifi.slash' : 'exclamationmark.triangle'} size={28} />
+      <View style={styles.emptyIcon}>
+        <FeatureIcon color={colors.ink} name={offline ? 'wifi.slash' : 'exclamationmark.triangle'} size={30} />
       </View>
       <Text style={[styles.emptyTitle, { color: colors.ink }]}>{title}</Text>
       <Text style={[styles.emptyText, { color: colors.inkMuted }]}>{body}</Text>
@@ -1033,8 +1041,8 @@ function EmailGateState({ gate, onRetry }) {
   };
   return (
     <View accessibilityRole="alert" style={[styles.emptyState, { backgroundColor: colors.surfaceRaised }]}>
-      <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
-        <FeatureIcon color={colors.accentText} name="envelope.fill" size={28} />
+      <View style={styles.emptyIcon}>
+        <FeatureIcon color={colors.ink} name="envelope.fill" size={30} />
       </View>
       <Text style={[styles.emptyTitle, { color: colors.ink }]}>{campus ? 'ยืนยันอีเมลมหาวิทยาลัยก่อนนะ' : 'ยืนยันอีเมลก่อนเริ่มหาเพื่อน'}</Text>
       <Text style={[styles.emptyText, { color: colors.inkMuted }]}>
@@ -1072,11 +1080,11 @@ function EmptyState({ loading = false, onReset }) {
   const { colors } = useTheme();
   return (
     <View style={[styles.emptyState, { backgroundColor: colors.surfaceRaised }]}>
-      <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
+      <View style={styles.emptyIcon}>
         {loading ? (
           <SkeletonBox width={28} height={28} borderRadius={14} />
         ) : (
-          <FeatureIcon color={colors.accentText} name="person.2.slash" size={28} />
+          <FeatureIcon color={colors.ink} name="person.2.slash" size={30} />
         )}
       </View>
       <Text style={[styles.emptyTitle, { color: colors.ink }]}>

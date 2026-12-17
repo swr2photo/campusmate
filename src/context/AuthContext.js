@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../services/dbService';
+import { getDb } from '../services/dbService';
 import { clearConversationKeyCache } from '../services/chatEncryptionService';
 import { clearGroupKeyCache } from '../services/groupChatEncryption';
 import { signOutUser, subscribeToAuthChanges } from '../services/authService';
@@ -20,6 +20,7 @@ import { showInAppNotification } from '../components/InAppNotificationBanner';
 import { markPushInboxRead } from '../services/notificationInboxService';
 import { RUST_BACKEND, rpc } from '../services/rust/backend';
 import { liveQuery } from '../services/rust/events';
+import { disconnectSpotify } from '../services/spotifyAuthService';
 
 const DEFAULT_AUTH_CONTEXT = Object.freeze({
   authError: null,
@@ -124,6 +125,7 @@ export function AuthProvider({ children }) {
       clearGroupKeyCache();
       const activeUserId = user?.id;
       await clearFastBootData();
+      await disconnectSpotify().catch(() => {});
       if (activeUserId) {
         try {
           const unregisterPromise = unregisterPushNotificationsAsync(activeUserId).catch((error) => {
@@ -156,7 +158,7 @@ export function AuthProvider({ children }) {
   }), [authError, isReady, user]);
 
   useEffect(() => {
-    if (!db || !user?.id) return;
+    if (!user?.id || (!RUST_BACKEND && !getDb())) return;
     let active = true, suspending = false, showingNotice = false;
     const shownNotices = new Set(), noticeQueue = [];
     const uid = user.id;
@@ -231,7 +233,9 @@ export function AuthProvider({ children }) {
       return () => { active = false; stop(); };
     }
 
-    const unsubscribe = onSnapshot(doc(db, 'accountRestrictions', uid), { includeMetadataChanges: true }, async snapshot => {
+    const activeDb = getDb();
+    if (!activeDb) return undefined;
+    const unsubscribe = onSnapshot(doc(activeDb, 'accountRestrictions', uid), { includeMetadataChanges: true }, async snapshot => {
       if (!active || !snapshot.exists()) return;
       const restriction = snapshot.data();
       if (restriction.suspended === true && !snapshot.metadata.fromCache && !suspending) {

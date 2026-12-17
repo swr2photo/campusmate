@@ -59,7 +59,7 @@ const EXIT_MS = 260;
 // Shared with the discovery deck so one toggle hides the shortcut row on both pages.
 const HINTS_STORAGE_KEY = 'campusmate_deck_hints_hidden';
 // Room for the title bar, the header row, the action bar and the hints.
-const DECK_STYLE = { '--cm-card-h': 'clamp(360px, calc(100dvh - 276px), 640px)' } as CSSProperties;
+const DECK_STYLE = { '--cm-card-h': 'clamp(360px, calc(var(--cm-app-h) - 276px), 640px)' } as CSSProperties;
 
 function readHintsHidden() {
   try {
@@ -370,7 +370,7 @@ export function LikesTab({
 
           {error && <ErrorLine text={error} />}
 
-          <div ref={deckRef} className="cm-deck-card relative min-h-[380px] w-full flex-1">
+          <div ref={deckRef} className="cm-deck-card relative min-h-[340px] w-full flex-1 md:min-h-[380px]">
             {next?.profile && <PeekCard key={next.profile.id} candidate={next.profile} />}
             {expanded ? (
               <LikeExpandedCard
@@ -1145,7 +1145,7 @@ function LikesLoading() {
         <span className="size-9 animate-pulse rounded-full bg-muted" />
         <span className="h-4 w-32 animate-pulse rounded-full bg-muted" />
       </div>
-      <div className="cm-deck-card relative min-h-[380px] w-full flex-1 animate-pulse rounded-[26px] bg-muted" aria-busy="true">
+      <div className="cm-deck-card relative min-h-[340px] w-full flex-1 animate-pulse md:min-h-[380px] rounded-[26px] bg-muted" aria-busy="true">
         <span className="sr-only">กำลังโหลดรายการถูกใจ…</span>
       </div>
       <div className="cm-deck-bar flex w-full items-center gap-3">

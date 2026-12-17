@@ -89,7 +89,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.08,
     shadowRadius: 6,
   },
-  rowBackground: { ...StyleSheet.absoluteFillObject, opacity: 0.25 },
+  rowBackground: { ...StyleSheet.absoluteFill, opacity: 0.25 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   artBox: {},
   meta: { flex: 1, minWidth: 0, gap: 3 },

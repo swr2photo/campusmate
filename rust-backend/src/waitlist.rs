@@ -36,24 +36,35 @@ pub async fn register(
     if !valid_origin {
         return Err(ApiError::new("permission-denied", "กรุณาลงทะเบียนผ่านเว็บไซต์ CampusMate"));
     }
-    // Fly's public proxy sets this header; never trust arbitrary X-Forwarded-For.
-    // Fallback safely to CF or first forwarded IP for local / test environments.
-    let parsed_ip = headers.get("fly-client-ip").and_then(|v| v.to_str().ok())
-        .or_else(|| headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()))
-        .or_else(|| {
-            headers.get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(',').next())
-        })
-        .map(|s| s.trim())
+    // Behind Cloudflare -> Fly, `cf-connecting-ip` carries the visitor IP while
+    // `fly-client-ip` may be the Cloudflare edge POP IP. Combine both for
+    // per-visitor throttling and also cap `fly-client-ip` so direct `*.fly.dev`
+    // requests cannot bypass limits by spoofing `cf-connecting-ip`.
+    let fly_ip = headers
+        .get("fly-client-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
         .and_then(|v| v.parse::<std::net::IpAddr>().ok());
+    let cf_ip = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .and_then(|v| v.parse::<std::net::IpAddr>().ok());
+    let parsed_ip = cf_ip.or(fly_ip).or_else(|| {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .and_then(|v| v.parse::<std::net::IpAddr>().ok())
+    });
 
     let (ip, ip_version) = match parsed_ip {
         Some(std::net::IpAddr::V4(v4)) => (v4.to_string(), "IPv4".to_string()),
         Some(std::net::IpAddr::V6(v6)) => (v6.to_string(), "IPv6".to_string()),
         None => {
-            let raw = headers.get("fly-client-ip").and_then(|v| v.to_str().ok())
-                .or_else(|| headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()))
+            let raw = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok())
+                .or_else(|| headers.get("fly-client-ip").and_then(|v| v.to_str().ok()))
                 .or_else(|| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|s| s.split(',').next()))
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| "unknown".into());
@@ -68,8 +79,14 @@ pub async fn register(
         }
     };
 
+    let fly_edge_key = fly_ip.map(|a| a.to_string()).unwrap_or_else(|| ip.clone());
+    let composite_ip_key = format!("{fly_edge_key}:{ip}");
+
     crate::throttle(&state.db, "ios-waitlist-global", "all", 120).await?;
-    crate::throttle(&state.db, "ios-waitlist-ip", &ip, 10).await?;
+    crate::throttle(&state.db, "ios-waitlist-ip", &composite_ip_key, 10).await?;
+    if fly_edge_key != "unknown" {
+        crate::throttle(&state.db, "ios-waitlist-edge-ip", &fly_edge_key, 40).await?;
+    }
     if !input.website.is_empty() {
         return Ok(Json(json!({"registered":true})));
     }

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ApiError;
 use crate::model::{Slot, UserRecord};
-use crate::policy::has_plan_feature;
+use crate::policy::has_configured_plan_feature;
 use crate::value::{js_len, js_number, js_string, string_list};
 
 const ADVANCED_KEYS: [&str; 5] = [
@@ -100,6 +100,15 @@ fn string_array(
 pub fn validate(
     input: &Value,
     entitlement: Option<&Value>,
+    now_ms: i64,
+) -> Result<DiscoveryFilters, ApiError> {
+    validate_with_config(input, entitlement, None, now_ms)
+}
+
+pub fn validate_with_config(
+    input: &Value,
+    entitlement: Option<&Value>,
+    plus_config: Option<&Value>,
     now_ms: i64,
 ) -> Result<DiscoveryFilters, ApiError> {
     let empty = Map::new();
@@ -204,7 +213,7 @@ pub fn validate(
         > 0;
     debug_assert_eq!(ADVANCED_KEYS.len(), 5);
     if (advanced || filters.require_availability)
-        && !has_plan_feature(entitlement, "advancedFilters", now_ms)
+        && !has_configured_plan_feature(entitlement, plus_config, "advancedFilters", now_ms)
     {
         return Err(ApiError::plus_required("advancedFilters"));
     }
@@ -261,6 +270,15 @@ fn slot_matches_periods(slot: &Slot, selected: &[String]) -> bool {
     }
 }
 
+/// Mirrors canonicalGender in src/data/genders.js: older builds stored finer values.
+fn canonical_gender(value: String) -> String {
+    match value.as_str() {
+        "" | "male" | "female" | "unspecified" => value,
+        "trans_male" => "male".to_string(),
+        "trans_female" => "female".to_string(),
+        _ => "unspecified".to_string(),
+    }
+}
 pub fn matches(profile: &UserRecord, filters: &DiscoveryFilters, distance: Option<f64>) -> bool {
     let raw = &profile.raw;
     let selected = |values: &[String], key: &str| {
@@ -275,7 +293,7 @@ pub fn matches(profile: &UserRecord, filters: &DiscoveryFilters, distance: Optio
     if age < filters.min_age
         || !selected(&filters.universities, "universityId")
         || age > filters.max_age
-        || !selected(&filters.genders, "gender")
+        || (!filters.genders.is_empty() && !filters.genders.contains(&canonical_gender(js_string(raw.get("gender")))))
         || !selected(&filters.faculties, "faculty")
         || !selected(&filters.years, "year")
         || !selected(&filters.paces, "pace")
@@ -462,6 +480,14 @@ mod tests {
         assert_eq!(weekday_of("2026-02-30"), None);
     }
 
+    #[test]
+    fn legacy_trans_gender_matches_canonical_filter() {
+        let male = validate(&json!({ "genders": ["male"] }), None, 0).unwrap();
+        assert!(matches(&user(json!({ "age": 20, "gender": "male" })), &male, None));
+        assert!(matches(&user(json!({ "age": 20, "gender": "trans_male" })), &male, None));
+        assert!(!matches(&user(json!({ "age": 20, "gender": "trans_female" })), &male, None));
+        assert!(!matches(&user(json!({ "age": 20, "gender": "unspecified" })), &male, None));
+    }
     #[test]
     fn availability_filters_do_not_hide_profiles() {
         let mut filters = validate(&json!({}), None, 0).unwrap();

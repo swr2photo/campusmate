@@ -222,8 +222,8 @@ function PartyDetailModal({
           {/* Clean Modal Header - without fake photo */}
           <View style={[styles.modalHeaderBar, { borderBottomColor: colors.line }]}>
             <View style={styles.modalHeaderTitleRow}>
-              <View style={[styles.modalHeaderIconWrap, { backgroundColor: colors.primarySoft }]}>
-                <FeatureIcon name="mappin.circle.fill" size={20} color={colors.primary} />
+              <View style={styles.modalHeaderIconWrap}>
+                <FeatureIcon name="mappin.circle.fill" size={22} color={colors.ink} />
               </View>
               <View style={styles.modalHeaderTitleTextWrap}>
                 <Text style={[styles.modalTitle, { color: colors.ink }]} numberOfLines={2}>

@@ -1,14 +1,10 @@
-import { Pressable } from '../components/NativePressable';
-import Text from '../components/AppText';
 import { retainLoadingConversations } from '../utils/conversationOrder';
 import { isRoomClosed } from '../utils/matchState';
 import { mergeMessageEdit, optimisticMessageEdit, settleMessageEdit } from '../utils/messageEditState';
 import { mergePendingOwnProfile, subscribeToOwnProfileUpdates } from '../services/ownProfileSync';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import NetInfo from '@react-native-community/netinfo';
-import { ActivityIndicator, AppState, Image, StyleSheet, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { AppState } from 'react-native';
 import Constants from 'expo-constants';
 import { scheduleDeferredTask } from '../utils/scheduleDeferredTask';
 import { useAuth } from './AuthContext';
@@ -22,7 +18,6 @@ import { canBypassPhotoVerification, isPrivilegedProfile, sameProfilePhoto } fro
 import { getCurrentUserIdToken, signOutUser } from '../services/authService';
 import { callFunction } from '../services/callableClient';
 import { RUST_BACKEND } from '../services/rust/backend';
-import FeatureIcon from '../components/FeatureIcon';
 import { showInAppNotification } from '../components/InAppNotificationBanner';
 import { db, requireFirebase } from '../services/dbService';
 import { uploadGalleryImage } from '../services/profileGalleryService';
@@ -31,6 +26,41 @@ import { MAX_GALLERY_PHOTOS } from '../data/profilePhotos';
 import { usePreferences } from './PreferencesContext';
 import { orderRecommendedProfiles } from '../utils/appPreferences';
 import { mergeDiscoveryPhoto } from '../utils/discoveryPresentation';
+import AppBlockingErrorView from '../components/AppBlockingErrorView';
+import {
+  AppSyncContext,
+  AppSyncProvider,
+  useAppConnectivity,
+  useAppSyncBridge,
+} from './AppSyncProvider';
+import {
+  ADMIN_MODE_STORAGE_PREFIX,
+  PROFILE_BOOTSTRAP_TIMEOUT_MS,
+  applyCachedHistoryCutoff,
+  areDiscoveryProfileListsEqual,
+  areProfileRecordsEquivalent,
+  buildOptimisticConversation,
+  clearDistancePending,
+  createClientMessageId,
+  defaultMatchingPreferences,
+  defaultPrivacy,
+  getAdminModeOverride,
+  getFastBootFeedProfiles,
+  getOfflineSnapshotSignature,
+  isAuthActionRequiredError,
+  isUnauthenticatedError,
+  locationRefreshKey,
+  mergeConversationSnapshots,
+  mergeConversationWithLiveProfile,
+  normalizeCachedConversation,
+  normalizeCoordinate,
+  preferDecryptedMessage,
+  rememberAdminModeOverride,
+  runWithTimeout,
+  sortConversationMessages,
+  toCachedTimestampMillis,
+  withProfileDefaults,
+} from './appContextHelpers';
 import {
   createConversation,
   createSharedProfilesSubscription,
@@ -77,39 +107,15 @@ import {
   cleanupDeletedUserInteractions,
 } from '../services/firestoreService';
 import {
-  enqueueOfflineOperation,
-  subscribeOfflineQueueChanges,
-  flushOfflineQueue,
   getOfflineQueueCount,
   getOfflineQueue,
   getFailedOfflineOperations,
   retryFailedOfflineOperation,
   isRetryableNetworkError,
-  isServerTroubleError,
   loadOfflineSnapshot,
   saveOfflineSnapshot,
 } from '../services/offlineStorage';
 import { writeQueuedGroupMessage } from '../services/partyService';
-
-const PLACE_CATEGORY_IDS = new Set(PLACE_CATEGORIES.map((category) => category.id));
-
-function isUnauthenticatedError(error) {
-  if (!error) return false;
-  const code = String(error?.code || '');
-  if (code === 'unauthenticated' || code === 'functions/unauthenticated' || code.includes('unauthenticated')) return true;
-  if (error?.status === 401) return true;
-  const msg = String(error?.message || '');
-  return msg.includes('กรุณาเข้าสู่ระบบ') || msg.includes('ต้องเข้าสู่ระบบ') || msg.includes('เซสชันหมดอายุ') || msg.includes('unauthenticated');
-}
-
-function isAuthActionRequiredError(error) {
-  if (!error) return false;
-  if (isUnauthenticatedError(error)) return true;
-  const reason = error?.details?.reason;
-  if (reason === 'CAMPUS_EMAIL_REQUIRED' || reason === 'EMAIL_NOT_VERIFIED' || reason === 'MIGRATION_PENDING') return true;
-  const msg = String(error?.message || '');
-  return msg.includes('กรุณายืนยันอีเมลมหาวิทยาลัย') || msg.includes('CAMPUS_EMAIL_REQUIRED') || msg.includes('Verify your email');
-}
 import { fetchPeerDistances } from '../services/peerDistanceService';
 import {
   hasUsableCoordinates,
@@ -122,8 +128,8 @@ import { campusHoldsSpot } from '../utils/campusRadius';
 import { canonicalPlaceCategory, PLACE_CATEGORIES } from '../components/activities/categories';
 import { saveAccount } from '../services/accountStorage';
 import { getFastBootData, getFastBootMemory, saveFastBootData } from '../services/fastBootService';
-import AppSplashScreen from '../components/AppSplashScreen';
 import ConsentModal from '../components/ConsentModal';
+import AnalyticsManager from '../services/analyticsManager';
 import { canCancelMeetup, isMeetupExpired } from '../utils/meetupTime';
 import { deleteAccountData } from '../services/deleteAccount';
 import {
@@ -138,11 +144,8 @@ import {
   getEncryptionDevices,
 } from '../services/chatEncryptionService';
 
-const loginHeroPhoto = require('../../assets/login-campus-hero.jpg');
-
+const PLACE_CATEGORY_IDS = new Set(PLACE_CATEGORIES.map((category) => category.id));
 const OFFLINE_SNAPSHOT_DEBOUNCE_MS = 2500;
-// How long the "server trouble" banner outlives the last backend failure.
-const SERVER_TROUBLE_TTL_MS = 45000;
 // Automatic retry for a load error that blocks the whole app.
 const BLOCKING_RETRY_MS = 20000;
 
@@ -157,322 +160,6 @@ const AppBadgeContext = createContext(null);
 const AppConversationsContext = createContext(null);
 const AppFeedContext = createContext(null);
 const AppAppointmentsContext = createContext(null);
-const AppSyncContext = createContext(null);
-
-const defaultPrivacy = {
-  showAge: true,
-  showGender: true,
-  showFaculty: true,
-  showActivity: true,
-  showInterests: true,
-  showAvailability: true,
-  showLocation: true,
-};
-
-const defaultMatchingPreferences = {
-  ageMin: 18,
-  ageMax: 35,
-  genders: [],
-  years: [],
-  activities: [],
-  paces: [],
-  availabilityPeriods: [],
-  faculty: 'all',
-  sameFacultyOnly: false,
-  maxDistance: 25,
-};
-
-const PROFILE_BOOTSTRAP_TIMEOUT_MS = 8000;
-
-function runWithTimeout(task, timeoutMs, message) {
-  let timeoutId;
-  const taskPromise = Promise.resolve().then(task);
-  const timeoutPromise = new Promise((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error(message)), timeoutMs);
-  });
-  return Promise.race([taskPromise, timeoutPromise]).finally(() => clearTimeout(timeoutId));
-}
-
-function normalizeCoordinate(value, min, max) {
-  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
-    return null;
-  }
-  const coordinate = Number(value);
-  return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max ? coordinate : null;
-}
-
-function getFastBootFeedProfiles() {
-  // Discovery feed profiles must be loaded fresh from live query, never from stale boot cache
-  return [];
-}
-
-const ADMIN_MODE_STORAGE_PREFIX = 'campusmate_admin_mode_override_';
-const adminModeOverrides = new Map();
-
-function rememberAdminModeOverride(userId, email, isAdmin) {
-  if (typeof isAdmin !== 'boolean') return;
-  if (userId) adminModeOverrides.set(String(userId), isAdmin);
-  const normalizedEmail = String(email || '').toLowerCase().trim();
-  if (normalizedEmail) adminModeOverrides.set(normalizedEmail, isAdmin);
-}
-
-function getAdminModeOverride(profile, currentUser, email) {
-  const candidates = [
-    profile?.id,
-    currentUser && typeof currentUser === 'object' ? currentUser.id : null,
-    email,
-  ].filter(Boolean);
-  for (const key of candidates) {
-    if (adminModeOverrides.has(String(key))) {
-      return adminModeOverrides.get(String(key));
-    }
-  }
-  return undefined;
-}
-
-function withProfileDefaults(profile, currentUser) {
-  const email = (
-    profile?.email ||
-    profile?.campusEmail ||
-    currentUser?.email ||
-    (typeof currentUser === 'string' ? currentUser : '')
-  ).toLowerCase().trim();
-  const isSuper = email === '6710210317@psu.ac.th' || email === 'doralaikon.th@gmail.com';
-  const override = getAdminModeOverride(profile, currentUser, email);
-  const explicitlyUserMode = (profile?.isAdmin === false || profile?.role === 'user')
-    && profile?.isAdmin !== true
-    && profile?.role !== 'admin';
-  const isAdmin = typeof override === 'boolean'
-    ? override
-    : explicitlyUserMode
-      ? false
-      : Boolean(
-        isSuper ||
-        profile?.isAdmin === true ||
-        profile?.role === 'admin' ||
-        currentUser?.role === 'admin' ||
-        currentUser?.isAdmin === true
-      );
-  return {
-    ...profile,
-    ...(email && !profile?.email ? { email } : {}),
-    isAdmin: Boolean(isAdmin),
-    role: isAdmin ? 'admin' : 'user',
-    // Older profile documents may not have this field. Keep the historical
-    // discoverable-by-default behavior while honoring an explicit opt-out.
-    isDiscoverable: profile?.isDiscoverable !== false,
-    locationEnabled: profile?.locationEnabled !== false,
-    isFaceVerified: isAdmin ? true : (profile?.isFaceVerified === true),
-    faceMatchScore: isAdmin ? (profile?.faceMatchScore ?? 100) : (typeof profile?.faceMatchScore === 'number' ? profile.faceMatchScore : null),
-    faceVerificationStatus: isAdmin ? 'verified' : (profile?.faceVerificationStatus || (profile?.isFaceVerified ? 'verified' : 'unverified')),
-    autoVerifyFace: isAdmin ? true : Boolean(profile?.autoVerifyFace),
-    privacy: { ...defaultPrivacy, ...(profile?.privacy || {}) },
-    matchingPreferences: {
-      ...defaultMatchingPreferences,
-      ...(profile?.matchingPreferences || {}),
-    },
-  };
-}
-
-function areProfileRecordsEquivalent(firstRecord, secondRecord) {
-  if (firstRecord === secondRecord) return true;
-  if (!firstRecord || !secondRecord) return false;
-  const keys = new Set([...Object.keys(firstRecord), ...Object.keys(secondRecord)]);
-  return [...keys].every((key) => firstRecord[key] === secondRecord[key]);
-}
-
-function mergeConversationWithLiveProfile(conversation, latestProfile, currentUserId) {
-  const otherUserId = conversation.profileId
-    || conversation.participants?.find((participantId) => participantId !== currentUserId);
-  if (!otherUserId || !latestProfile) return conversation;
-
-  const storedProfile = conversation.participantProfiles?.[otherUserId] || {};
-  const participantProfile = mergeProfileRecords(storedProfile, latestProfile);
-  const subtitle = [participantProfile.faculty, participantProfile.year].filter(Boolean).join(' · ');
-  const nextName = participantProfile.name || conversation.name || 'ผู้ใช้ CampusMate';
-  const nextAvatar = participantProfile.avatar ?? conversation.avatar;
-  const nextAvatarColor = participantProfile.avatarColor ?? conversation.avatarColor;
-  const nextAvatarUri = participantProfile.avatarUri ?? conversation.avatarUri;
-  const nextSubtitle = subtitle || conversation.subtitle;
-
-  if (
-    areProfileRecordsEquivalent(storedProfile, participantProfile)
-    && conversation.name === nextName
-    && conversation.avatar === nextAvatar
-    && conversation.avatarColor === nextAvatarColor
-    && conversation.avatarUri === nextAvatarUri
-    && conversation.subtitle === nextSubtitle
-  ) return conversation;
-
-  return {
-    ...conversation,
-    participantProfiles: {
-      ...(conversation.participantProfiles || {}),
-      [otherUserId]: participantProfile,
-    },
-    name: nextName,
-    avatar: nextAvatar,
-    avatarColor: nextAvatarColor,
-    avatarUri: nextAvatarUri,
-    subtitle: nextSubtitle,
-  };
-}
-
-function sortConversationMessages(messages) {
-  return [...messages].sort((first, second) => {
-    const timestampDifference = toCachedTimestampMillis(first?.createdAt || first?.time)
-      - toCachedTimestampMillis(second?.createdAt || second?.time);
-    if (timestampDifference !== 0) return timestampDifference;
-    return String(first?.id || '').localeCompare(String(second?.id || ''));
-  });
-}
-
-function preferDecryptedMessage(currentMessage, incomingMessage) {
-  if (!incomingMessage) return currentMessage || null;
-  if (!currentMessage) return incomingMessage;
-  if (currentMessage.localEdit) return mergeMessageEdit(currentMessage, incomingMessage);
-  if (
-    incomingMessage.decryptionFailed
-    && !currentMessage.decryptionFailed
-    && currentMessage.text
-  ) {
-    return {
-      ...incomingMessage,
-      text: currentMessage.text,
-      mediaUrl: currentMessage.mediaUrl || incomingMessage.mediaUrl,
-      mediaUrls: currentMessage.mediaUrls || incomingMessage.mediaUrls,
-      mediaType: currentMessage.mediaType || incomingMessage.mediaType,
-      audioDuration: currentMessage.audioDuration ?? incomingMessage.audioDuration,
-      replyTo: incomingMessage.replyTo || currentMessage.replyTo,
-      decryptionFailed: false,
-    };
-  }
-  return incomingMessage;
-}
-
-function mergeConversationSnapshots(currentConversations, incomingConversations, preserveOptimistic = true) {
-  const currentById = new Map((currentConversations || []).map((conversation) => [conversation.id, conversation]));
-  const incomingIds = new Set((incomingConversations || []).map((conversation) => conversation.id));
-  const mergedConversations = (incomingConversations || []).map((incomingConversation) => {
-    const currentConversation = currentById.get(incomingConversation.id);
-    if (!currentConversation) return incomingConversation;
-
-    const currentMessages = Array.isArray(currentConversation.messages) ? currentConversation.messages : [];
-    const incomingMessages = Array.isArray(incomingConversation.messages) ? incomingConversation.messages : [];
-    const incomingMessageIds = new Set(incomingMessages.map((message) => message?.id).filter(Boolean));
-    const pendingLocalMessages = currentMessages.filter(
-      (message) => message?.pendingSync && !incomingMessageIds.has(message.id)
-    );
-    const isHydratingMessages = incomingConversation.messagesHydrating === true
-      && incomingConversation.encryptionPending !== true;
-    const incomingPreviewOnly = incomingConversation.messagesPreviewOnly === true;
-    const incomingHasShorterTimeline = incomingMessages.length < currentMessages.length;
-    const keepLocalTimeline = isHydratingMessages || incomingPreviewOnly || incomingHasShorterTimeline;
-    const messagesById = new Map();
-
-    // Inbox hydration only carries the latest message. Keep a longer local
-    // timeline so ChatRoom/offline cache does not collapse to one bubble.
-    if (keepLocalTimeline) {
-      currentMessages.forEach((message) => {
-        if (message?.id) messagesById.set(message.id, message);
-      });
-    }
-    incomingMessages.forEach((message) => {
-      if (!message?.id) return;
-      messagesById.set(message.id, preferDecryptedMessage(messagesById.get(message.id), message));
-    });
-    pendingLocalMessages.forEach((message) => {
-      if (message?.id) messagesById.set(message.id, message);
-    });
-
-    const messages = sortConversationMessages([...messagesById.values()]);
-    const shouldUseLocalLatest = isHydratingMessages || pendingLocalMessages.length > 0;
-    const latestMessage = messages[messages.length - 1];
-    const currentUpdatedAt = toCachedTimestampMillis(currentConversation.updatedAt);
-    const incomingUpdatedAt = toCachedTimestampMillis(incomingConversation.updatedAt);
-    const keptLongerTimeline = incomingPreviewOnly && currentMessages.length > incomingMessages.length;
-
-    return {
-      ...incomingConversation,
-      messages,
-      messagesPreviewOnly: incomingPreviewOnly && !keptLongerTimeline,
-      ...(shouldUseLocalLatest && latestMessage ? {
-        lastMessage: latestMessage.text || incomingConversation.lastMessage,
-        lastMessageSenderId: latestMessage.senderId || incomingConversation.lastMessageSenderId,
-        lastMessageAt: latestMessage.createdAt || incomingConversation.lastMessageAt,
-        lastMessageId: latestMessage.id || incomingConversation.lastMessageId,
-        updatedAt: currentUpdatedAt > incomingUpdatedAt
-          ? currentConversation.updatedAt
-          : incomingConversation.updatedAt,
-      } : {}),
-    };
-  });
-
-  // Keep an optimistic room visible until its create/match operation has
-  // appeared in the realtime query.
-  const optimisticOnly = preserveOptimistic
-    ? (currentConversations || []).filter((conversation) => (
-      !incomingIds.has(conversation.id)
-        && (conversation.pendingSync || (conversation.messages || []).some((message) => message?.pendingSync))
-    ))
-    : [];
-  return [...optimisticOnly, ...mergedConversations];
-}
-
-function toCachedTimestampMillis(value) {
-  if (typeof value === 'number') return value;
-  if (value instanceof Date) return value.getTime();
-  if (value?.toMillis) return value.toMillis();
-  if (typeof value?.seconds === 'number') {
-    return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1e6);
-  }
-  if (typeof value?._seconds === 'number') {
-    return value._seconds * 1000 + Math.floor((value._nanoseconds || 0) / 1e6);
-  }
-  return 0;
-}
-
-function getOfflineSnapshotSignature(snapshot) {
-  const compactConversation = (conversation) => [
-    conversation?.id,
-    toCachedTimestampMillis(conversation?.updatedAt),
-    conversation?.lastMessageId,
-    conversation?.lastMessage,
-    conversation?.messages?.length || 0,
-  ];
-  const compactProfile = (candidate) => [
-    candidate?.id,
-    candidate?.avatarUri,
-    candidate?.isMatched,
-    candidate?.distance,
-    candidate?.status,
-    toCachedTimestampMillis(candidate?.updatedAt),
-  ];
-
-  return JSON.stringify({
-    profile: snapshot.profile,
-    conversations: (snapshot.conversations || []).map(compactConversation),
-    hiddenConversationIds: snapshot.hiddenConversationIds,
-    availableProfiles: (snapshot.availableProfiles || []).map(compactProfile),
-    incomingLikes: (snapshot.incomingLikes || []).map(compactProfile),
-    outgoingLikes: (snapshot.outgoingLikes || []).map(compactProfile),
-    appointments: (snapshot.appointments || []).map((appointment) => [
-      appointment?.id,
-      appointment?.status,
-      toCachedTimestampMillis(appointment?.updatedAt),
-      toCachedTimestampMillis(appointment?.createdAt),
-    ]),
-    campusSpots: (snapshot.campusSpots || []).map((spot) => [
-      spot?.id,
-      spot?.name,
-      spot?.updatedAt,
-    ]),
-    selectedMeetup: snapshot.selectedMeetup,
-    optimisticHiddenIds: snapshot.optimisticHiddenIds,
-    blockedUserIds: snapshot.blockedUserIds,
-    outgoingDecisions: snapshot.outgoingDecisions,
-  });
-}
 
 // Strip an outgoing decision down to what the discovery filter needs.
 function compactOutgoingDecisions(decisions) {
@@ -515,11 +202,6 @@ function isNearCoordinate(latA, lngA, latB, lngB, thresholdDeg = 0.002) {
   const dLat = latA - latB;
   const dLng = lngA - lngB;
   return (dLat * dLat + dLng * dLng) <= (thresholdDeg * thresholdDeg);
-}
-
-function locationRefreshKey(lat, lng) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return 'none';
-  return `${lat.toFixed(3)},${lng.toFixed(3)}`;
 }
 
 function mergeDiscoveryProfiles(currentProfiles, nextProfiles) {
@@ -568,137 +250,6 @@ function applyPeerDistances(profiles, distances, maxDistance, fetchedIds = null)
     return { ...rest, distance: Number.isFinite(item.distance) ? item.distance : null };
   });
   return nextProfiles;
-}
-
-function clearDistancePending(profiles) {
-  if (!(profiles || []).some((item) => item.distancePending)) return profiles;
-  return profiles.map((item) => {
-    if (!item.distancePending) return item;
-    const { distancePending, ...rest } = item;
-    return rest;
-  });
-}
-
-function areDiscoveryProfileListsEqual(firstList, secondList) {
-  if (firstList === secondList) return true;
-  if (!Array.isArray(firstList) || !Array.isArray(secondList) || firstList.length !== secondList.length) return false;
-  return firstList.every((firstProfile, index) => {
-    const secondProfile = secondList[index];
-    if (!secondProfile) return false;
-    return firstProfile.id === secondProfile.id
-      && firstProfile.name === secondProfile.name
-      && firstProfile.nickname === secondProfile.nickname
-      && firstProfile.age === secondProfile.age
-      && firstProfile.faculty === secondProfile.faculty
-      && firstProfile.year === secondProfile.year
-      && firstProfile.activity === secondProfile.activity
-      && firstProfile.activityLabel === secondProfile.activityLabel
-      && firstProfile.bio === secondProfile.bio
-      && firstProfile.gender === secondProfile.gender
-      && firstProfile.skill === secondProfile.skill
-      && firstProfile.pace === secondProfile.pace
-      && firstProfile.availability === secondProfile.availability
-      && firstProfile.avatarUri === secondProfile.avatarUri
-      && toCachedTimestampMillis(firstProfile.avatarRevision) === toCachedTimestampMillis(secondProfile.avatarRevision)
-      && JSON.stringify(firstProfile.gallery || []) === JSON.stringify(secondProfile.gallery || [])
-      && JSON.stringify(firstProfile.favoriteTracks || []) === JSON.stringify(secondProfile.favoriteTracks || [])
-      && firstProfile.isMatched === secondProfile.isMatched
-      && firstProfile.distance === secondProfile.distance
-      && firstProfile.rewindPriority === secondProfile.rewindPriority
-      && Boolean(firstProfile.distancePending) === Boolean(secondProfile.distancePending)
-      && firstProfile.decisionId === secondProfile.decisionId
-      && firstProfile.status === secondProfile.status
-      && firstProfile.likeMessage === secondProfile.likeMessage
-      && toCachedTimestampMillis(firstProfile.updatedAt) === toCachedTimestampMillis(secondProfile.updatedAt);
-  });
-}
-
-function applyCachedHistoryCutoff(conversation, currentUserId) {
-  const mySettings = conversation?.participantSettings?.[currentUserId] || {};
-  const historyClearedAt = mySettings.historyClearedAt || mySettings.hiddenAt;
-  const cutoffMillis = toCachedTimestampMillis(historyClearedAt);
-  if (!cutoffMillis) return conversation;
-
-  const messages = (Array.isArray(conversation?.messages) ? conversation.messages : [])
-    .filter((message) => toCachedTimestampMillis(message?.createdAt || message?.time) > cutoffMillis);
-  const latestMessage = messages[messages.length - 1];
-  const unreadCounts = { ...(conversation?.unreadCounts || {}) };
-  if (!latestMessage) unreadCounts[currentUserId] = 0;
-
-  return {
-    ...conversation,
-    messages,
-    unreadCounts,
-    lastMessage: latestMessage?.text || ENCRYPTED_PREVIEW,
-    lastMessageSenderId: latestMessage?.senderId || null,
-    lastMessageAt: latestMessage?.createdAt || null,
-    lastMessageId: latestMessage?.id || null,
-  };
-}
-
-function normalizeCachedConversation(conversation, currentUserId) {
-  const cachedConversation = applyCachedHistoryCutoff(conversation, currentUserId);
-  const cachedMessages = Array.isArray(cachedConversation?.messages) ? cachedConversation.messages : [];
-  const hasLegacyPlaintext = cachedMessages.some((message) => !message?.encrypted && !message?.pendingSync)
-    || (!cachedConversation?.encryption
-      && !cachedConversation?.pendingSync
-      && cachedConversation?.lastMessage
-      && cachedConversation.lastMessage !== ENCRYPTED_PREVIEW);
-  if (hasLegacyPlaintext) {
-    return applyCachedHistoryCutoff({
-      ...cachedConversation,
-      messages: cachedMessages.filter((message) => message?.pendingSync),
-      lastMessage: E2EE_PENDING_PREVIEW,
-      encryptionPending: true,
-    }, currentUserId);
-  }
-  const participantProfiles = Object.fromEntries(
-    Object.entries(cachedConversation?.participantProfiles || {}).map(([userId, participantProfile]) => [
-      userId,
-      normalizeProfileRecord(userId, participantProfile),
-    ])
-  );
-  const otherUserId = cachedConversation?.profileId
-    || cachedConversation?.participants?.find((participantId) => participantId !== currentUserId);
-  const otherProfile = otherUserId ? participantProfiles[otherUserId] : null;
-  if (!otherProfile) return cachedConversation;
-  return applyCachedHistoryCutoff({
-    ...cachedConversation,
-    participantProfiles,
-    name: cachedConversation.name || otherProfile.name || 'ผู้ใช้ CampusMate',
-    avatar: cachedConversation.avatar ?? otherProfile.avatar,
-    avatarColor: cachedConversation.avatarColor ?? otherProfile.avatarColor,
-    avatarUri: cachedConversation.avatarUri ?? otherProfile.avatarUri,
-    subtitle: cachedConversation.subtitle || [otherProfile.faculty, otherProfile.year].filter(Boolean).join(' · '),
-  }, currentUserId);
-}
-
-function createClientMessageId() {
-  return `m-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function buildOptimisticConversation(userId, currentProfile, candidate) {
-  const participantIds = [userId, candidate.id].sort();
-  return {
-    id: `c-${participantIds.join('-')}`,
-    participants: participantIds,
-    participantProfiles: {
-      [userId]: currentProfile,
-      [candidate.id]: candidate,
-    },
-    profileId: candidate.id,
-    name: candidate.nickname || candidate.name || 'ผู้ใช้ CampusMate',
-    avatar: candidate.avatar,
-    avatarColor: candidate.avatarColor,
-    avatarUri: candidate.avatarUri,
-    subtitle: [candidate.faculty, candidate.year].filter(Boolean).join(' · '),
-    unreadCounts: { [userId]: 0, [candidate.id]: 0 },
-    lastMessage: 'เริ่มบทสนทนาได้เลย',
-    messages: [],
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    pendingSync: true,
-  };
 }
 
 async function persistProfileToFirestore(userId, profileData) {
@@ -854,10 +405,55 @@ function withScheduleTimestamp(schedule) {
   return { ...schedule, scheduledFor };
 }
 
+function AppConsentHost({ needsConsent, hasConsent, profileReady, userId, saveProfile }) {
+  const [consentDismissed, setConsentDismissed] = useState(false);
+
+  useEffect(() => {
+    if (!profileReady && !consentDismissed) return;
+    AnalyticsManager.setPdpaConsent(Boolean(hasConsent || consentDismissed));
+  }, [hasConsent, profileReady, consentDismissed]);
+
+  if (!needsConsent || consentDismissed) return null;
+  const handleConsentAccept = async () => {
+    setConsentDismissed(true);
+    AnalyticsManager.setPdpaConsent(true);
+    if (userId) {
+      try {
+        await saveProfile({ consentAcceptedAt: Date.now() });
+      } catch (err) {
+        console.error('Error saving consent:', err);
+      }
+    }
+  };
+  return <ConsentModal visible={true} onAccept={handleConsentAccept} />;
+}
+
 export function AppProvider({ children }) {
+  return (
+    <AppSyncProvider>
+      <AppCoreProvider>{children}</AppCoreProvider>
+    </AppSyncProvider>
+  );
+}
+
+function AppCoreProvider({ children }) {
   const { user, isReady } = useAuth();
   const { preferences } = usePreferences();
   const membership = useMembership();
+  const { isOnline, networkReady } = useAppConnectivity();
+  const syncBridge = useAppSyncBridge();
+  const {
+    pendingSyncCountRef,
+    queueOperation,
+    runOrQueue,
+    syncNow,
+    refreshQueueCount,
+    noteServerTrouble,
+    registerSyncHandlers,
+    setHydratedUserId,
+    setLastSyncedAt,
+    setPendingSyncCount,
+  } = syncBridge;
   // Plan gates (src/data/plans.js). While the entitlement is loading nothing paid is unlocked.
   const membershipLoading = membership.status === 'loading';
   const canAdvancedFilters = membership.can(FEATURE_ADVANCED_FILTERS);
@@ -952,12 +548,6 @@ export function AppProvider({ children }) {
   const [appointments, setAppointments] = useState([]);
   const [selectedMeetup, setSelectedMeetup] = useState(null);
   const [dataError, setDataError] = useState(null);
-  // Last time the backend itself failed (5xx/timeout) while the device was online.
-  const [serverTroubleAt, setServerTroubleAt] = useState(0);
-  const [serverTrouble, setServerTrouble] = useState(false);
-  const noteServerTrouble = (error) => {
-    if (isServerTroubleError(error)) setServerTroubleAt(Date.now());
-  };
   const handleUnauthenticatedSession = useCallback((error) => {
     if (!error || !user?.id) return;
     if (isUnauthenticatedError(error)) {
@@ -970,23 +560,11 @@ export function AppProvider({ children }) {
   const [retryKey, setRetryKey] = useState(0);
   const [conversationRetryKey, setConversationRetryKey] = useState(0);
   const [optimisticHiddenIds, setOptimisticHiddenIds] = useState([]);
-  const [isOnline, setIsOnline] = useState(true);
-  const [networkReady, setNetworkReady] = useState(false);
   const [cacheHydratedUserId, setCacheHydratedUserId] = useState(null);
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const pendingSyncCountRef = useRef(0);
-  pendingSyncCountRef.current = pendingSyncCount;
   const activeUserIdRef = useRef(user?.id);
   activeUserIdRef.current = user?.id;
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState(null);
-  const [lastSyncError, setLastSyncError] = useState(null);
-  const [consentDismissed, setConsentDismissed] = useState(false);
   const [showPrivacyPolicy, setShowPrivacyPolicy] = useState(false);
-  const previousOnlineRef = useRef(true);
-  const networkReadyRef = useRef(false);
   const latestPublicProfileRef = useRef(null);
-  const flushingQueueRef = useRef(false);
   const encryptionProfileFingerprintRef = useRef('');
   const offlineSnapshotSignatureRef = useRef('');
   const matchedConversationSyncRef = useRef(new Set());
@@ -1010,42 +588,8 @@ export function AppProvider({ children }) {
   }, [user?.id]);
 
   useEffect(() => {
-    let active = true;
-    const updateNetworkState = (state) => {
-      if (!active) return;
-      // On mobile networks (5G/4G) and Android emulators, NetInfo's reachability
-      // probe (generate_204) often fails or times out, falsely reporting
-      // isInternetReachable: false even with active data connection.
-      // Treat the device as online whenever isConnected is true.
-      const nextOnline = state.isConnected !== false && (Boolean(state.isConnected) || state.isInternetReachable !== false);
-      if (networkReadyRef.current && !previousOnlineRef.current && nextOnline) {
-        setRetryKey((current) => current + 1);
-        showInAppNotification({
-          title: 'เชื่อมต่อแล้ว',
-          message: 'กลับมาเชื่อมต่ออินเทอร์เน็ตแล้ว',
-          tone: 'success',
-          icon: 'wifi',
-        });
-      } else if (networkReadyRef.current && previousOnlineRef.current && !nextOnline) {
-        showInAppNotification({
-          title: 'ขาดการเชื่อมต่อ',
-          message: 'คุณกำลังใช้งานในโหมดออฟไลน์',
-          tone: 'warning',
-          icon: 'wifi.slash',
-        });
-      }
-      previousOnlineRef.current = nextOnline;
-      networkReadyRef.current = true;
-      setIsOnline(nextOnline);
-      setNetworkReady(true);
-    };
-    const unsubscribe = NetInfo.addEventListener(updateNetworkState);
-    NetInfo.fetch().then(updateNetworkState).catch(() => setNetworkReady(true));
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
+    setHydratedUserId(cacheHydratedUserId);
+  }, [cacheHydratedUserId, setHydratedUserId]);
 
   useEffect(() => {
     let active = true;
@@ -1920,7 +1464,7 @@ export function AppProvider({ children }) {
         await saveCachedUserLocation(user.id, nextLat, nextLng);
         if (isNearCoordinate(previous?.latitude, previous?.longitude, nextLat, nextLng)) return;
 
-        // Write Firestore before local state so getPeerDistances sees the new coords.
+        // Write profile coordinates before refreshing distances.
         await updateUserLocation(user.id, nextLat, nextLng);
         if (!active) return;
         setProfile((current) => (
@@ -1928,6 +1472,7 @@ export function AppProvider({ children }) {
             ? { ...current, latitude: nextLat, longitude: nextLng }
             : current
         ));
+        if (RUST_BACKEND) void refreshSecureDiscovery();
       } catch (error) {
         console.log('Location fetch error:', error);
         // GPS failed — keep serving peer distances from the last used location.
@@ -1989,6 +1534,7 @@ export function AppProvider({ children }) {
             }
             : current
         ));
+        if (RUST_BACKEND) void refreshSecureDiscovery();
       } catch (error) {
         console.warn('[AppContext] Cached location restore failed:', error?.message || error);
       }
@@ -2035,6 +1581,13 @@ export function AppProvider({ children }) {
             return areDiscoveryProfileListsEqual(current, withoutDistance) ? current : withoutDistance;
           });
         }
+        return;
+      }
+      if (RUST_BACKEND) {
+        // The Rust discovery endpoint already returns server-computed distances
+        // (and intentionally omits distance when the peer hides it). Avoid firing
+        // a redundant legacy getPeerDistances RPC on every discovery batch.
+        if (!cancelled) setAvailableProfiles((current) => clearDistancePending(current));
         return;
       }
       let hasOwnLocation = hasUsableCoordinates(profileRef.current?.latitude, profileRef.current?.longitude);
@@ -2138,105 +1691,21 @@ export function AppProvider({ children }) {
     };
   }, [appointments, availableProfiles, blockedUserIds, cacheHydratedUserId, cachedOutgoingDecisions, campusSpots, conversations, hiddenConversationIds, incomingLikes, outgoingLikes, optimisticHiddenIds, profile, selectedMeetup, user?.id]);
 
-  const refreshQueueCount = useCallback(async () => {
-    if (!user?.id) return 0;
-    const count = await getOfflineQueueCount(user.id);
-    if (activeUserIdRef.current === user.id) setPendingSyncCount(count);
-    return count;
-  }, [user?.id]);
-
-  const queueOperation = useCallback(async (type, payload, options) => {
-    if (!user?.id) throw new Error('กรุณาเข้าสู่ระบบก่อนใช้งานออฟไลน์');
-    await enqueueOfflineOperation(user.id, type, payload, options);
-    await refreshQueueCount();
-    return { queued: true };
-  }, [refreshQueueCount, user?.id]);
-
-  useEffect(() => subscribeOfflineQueueChanges((changedUserId) => {
-    if (changedUserId === user?.id && activeUserIdRef.current === user.id) void refreshQueueCount();
-  }), [refreshQueueCount, user?.id]);
-
-  const runOrQueue = useCallback(async (type, payload, execute, options) => {
-    if (!isOnline) return queueOperation(type, payload, options);
-    try {
-      return await execute();
-    } catch (error) {
-      if (!isRetryableNetworkError(error)) throw error;
-      setLastSyncError(error);
-      return queueOperation(type, payload, options);
-    }
-  }, [isOnline, queueOperation]);
-
-  const syncNow = useCallback(async () => {
-    if (!user?.id || !isOnline || flushingQueueRef.current) return;
-    const queueCount = await getOfflineQueueCount(user.id);
-    if (queueCount === 0) {
-      setPendingSyncCount(0);
-      setLastSyncError(null);
-      return;
-    }
-    flushingQueueRef.current = true;
-    setIsSyncing(true);
-    setLastSyncError(null);
-    try {
-      const updateMessageStatus = (operation, sendStatus) => {
-        if (activeUserIdRef.current !== user.id || operation.type !== 'sendMessage') return;
+  useEffect(() => {
+    registerSyncHandlers({
+      executeQueuedOperation,
+      onReconnect: () => setRetryKey((current) => current + 1),
+      onSyncedSuccess: () => setRetryKey((current) => current + 1),
+      onMessageSyncStatus: (uid, operation, sendStatus) => {
+        if (activeUserIdRef.current !== uid || operation.type !== 'sendMessage') return;
         const { conversationId, options } = operation.payload || {};
         setConversations((current) => current.map((room) => room.id !== conversationId ? room : {
           ...room, messages: (room.messages || []).map((message) => message.id === options?.clientMessageId
             ? { ...message, pendingSync: sendStatus !== 'sent', sendStatus } : message),
         }));
-      };
-      const result = await flushOfflineQueue(user.id, async (operation) => {
-        if (activeUserIdRef.current !== user.id) throw Object.assign(new Error('Account changed'), { code: 'cancelled' });
-        await executeQueuedOperation(operation);
-        updateMessageStatus(operation, 'sent');
-      });
-      if (activeUserIdRef.current !== user.id) return;
-      result.failed.forEach(({ operation }) => updateMessageStatus(operation, 'failed'));
-      setPendingSyncCount(result.pendingCount);
-      if (result.syncedCount > 0) {
-        setLastSyncedAt(Date.now());
-        setRetryKey((current) => current + 1);
-        showInAppNotification({
-          title: 'ซิงค์ข้อมูลสำเร็จ',
-          message: `ส่งข้อมูลที่ค้างไว้ ${result.syncedCount} รายการเรียบร้อยแล้ว`,
-          tone: 'success',
-          icon: 'arrow.clockwise',
-        });
-      }
-      if (result.retryableError) setLastSyncError(result.retryableError);
-      else if (result.failed.length) setLastSyncError(result.failed[0].error);
-    } catch (error) {
-      if (activeUserIdRef.current !== user.id) return;
-      setLastSyncError(error);
-      await refreshQueueCount();
-    } finally {
-      flushingQueueRef.current = false;
-      if (activeUserIdRef.current === user.id) setIsSyncing(false);
-    }
-  }, [isOnline, refreshQueueCount, user?.id]);
-
-  useEffect(() => {
-    if (isOnline && cacheHydratedUserId === user?.id) void syncNow();
-  }, [cacheHydratedUserId, isOnline, syncNow, user?.id]);
-
-  useEffect(() => {
-    if (
-      !isOnline
-      || isSyncing
-      || pendingSyncCount === 0
-      || cacheHydratedUserId !== user?.id
-    ) return undefined;
-
-    // NetInfo triggers an immediate flush when connectivity returns. This
-    // fallback also handles short Firestore outages where the device itself
-    // never reports an offline transition.
-    const retryTimer = setTimeout(() => {
-      void syncNow();
-    }, lastSyncError ? 15000 : 1000);
-    return () => clearTimeout(retryTimer);
-  }, [cacheHydratedUserId, isOnline, isSyncing, lastSyncError, pendingSyncCount, syncNow, user?.id]);
+      },
+    });
+  }, [registerSyncHandlers]);
 
   const isLikeCardVerified = useCallback((item) => (
     item?.isFaceVerified === true || item?.isAdmin === true || item?.role === 'admin' || item?.faceVerificationStatus === 'verified'
@@ -2601,7 +2070,7 @@ export function AppProvider({ children }) {
   // device observes the accepted incoming decision. Room creation must not
   // depend on sending the first message.
   useEffect(() => {
-    if (!user?.id || !profile || !isOnline || pendingSyncCount > 0 || cacheHydratedUserId !== user.id) return undefined;
+    if (!user?.id || !profile || !isOnline || pendingSyncCountRef.current > 0 || cacheHydratedUserId !== user.id) return undefined;
 
     acceptedIncomingLikes.forEach((like) => {
       if (!like?.id) return;
@@ -2622,7 +2091,7 @@ export function AppProvider({ children }) {
     });
 
     return undefined;
-  }, [acceptedIncomingLikes, activeConversations, cacheHydratedUserId, isOnline, pendingSyncCount, profile, user?.id]);
+  }, [acceptedIncomingLikes, activeConversations, cacheHydratedUserId, isOnline, pendingSyncCountRef, profile, retryKey, user?.id]);
 
   const removeConversation = useCallback(async (conversationId, targetOtherUserId) => {
     if (!user?.id || !conversationId) return;
@@ -3003,7 +2472,17 @@ export function AppProvider({ children }) {
     );
     const isAdminProfile = isPrivilegedProfile(profile, user);
     const canBypassFaceCheck = canBypassPhotoVerification(profile, user, nextProfileData.avatarUri);
-    if (isAvatarChanged && profile?.isFaceVerified === true && nextProfileData.isFaceVerified !== true && !canBypassFaceCheck) {
+    const isLocalAvatarReplacement = Boolean(
+      isAvatarChanged
+      && profile?.avatarUri
+      && typeof nextProfileData.avatarUri === 'string'
+      && /^(data:image|file:|content:|ph:)/i.test(nextProfileData.avatarUri)
+    );
+    if (
+      isAvatarChanged
+      && !canBypassFaceCheck
+      && (isLocalAvatarReplacement || (profile?.isFaceVerified === true && nextProfileData.isFaceVerified !== true))
+    ) {
       throw new Error('กรุณาเลือกรูปหลักใหม่และยืนยันใบหน้าให้ผ่านก่อนเปลี่ยนรูป');
     }
     const nextProfile = withProfileDefaults({
@@ -3886,8 +3365,8 @@ export function AppProvider({ children }) {
   }, []);
 
   const profileSlice = useMemo(
-    () => ({ profile, profileError: dataError, profileLoading }),
-    [dataError, profile, profileLoading],
+    () => ({ profile, profileError: dataError, profileLoading, user }),
+    [dataError, profile, profileLoading, user],
   );
 
   // Plus members see cards, so the badge follows those cards once the
@@ -3987,15 +3466,6 @@ export function AppProvider({ children }) {
     [combinedAppointments],
   );
 
-  // Subscriptions keep retrying every few seconds during an outage, so the
-  // banner stays while errors keep arriving and clears soon after they stop.
-  useEffect(() => {
-    if (!serverTroubleAt) return undefined;
-    setServerTrouble(true);
-    const timer = setTimeout(() => setServerTrouble(false), SERVER_TROUBLE_TTL_MS);
-    return () => clearTimeout(timer);
-  }, [serverTroubleAt]);
-
   // A blocking load error retries on its own while online; nobody should
   // have to keep tapping through a server outage.
   useEffect(() => {
@@ -4008,79 +3478,25 @@ export function AppProvider({ children }) {
     return () => clearTimeout(timer);
   }, [dataError, isOnline, syncNow]);
 
-  const syncSlice = useMemo(() => ({
-    isOnline,
-    isSyncing,
-    lastSyncError,
-    lastSyncedAt,
-    networkReady,
-    pendingSyncCount,
-    serverTrouble: isOnline && serverTrouble,
-  }), [isOnline, isSyncing, lastSyncError, lastSyncedAt, networkReady, pendingSyncCount, serverTrouble]);
-
   const value = useMemo(() => ({
     ...actions,
-    profile,
-    profileLoading,
-    conversations: activeConversations,
-    allConversations: liveConversations,
-    totalUnreadMessages,
-    hiddenConversationIds,
-    availableProfiles: filteredAvailableProfiles,
-    hasMoreProfiles: hasMoreDiscoveryProfiles,
-    isLoadingMoreProfiles: isLoadingMoreDiscoveryProfiles,
-    isDiscoveryReady,
-    matchedProfileIds,
-    incomingLikes,
-    pendingIncomingLikes,
-    acceptedIncomingLikes,
-    outgoingLikes,
-    pendingOutgoingLikes,
-    appointments: combinedAppointments,
-    campusSpots: computedSpots,
-    campus: campusScope.campus || null,
-    campuses: campusScope.campuses,
-    selectedMeetup,
-    blockedUserIds,
+    ...profileSlice,
+    ...conversationsSlice,
+    ...feedSlice,
+    ...appointmentsSlice,
     isOnline,
     networkReady,
-    pendingSyncCount,
-    isSyncing,
-    lastSyncedAt,
-    lastSyncError,
     privacyPolicyVisible: showPrivacyPolicy,
   }), [
-    acceptedIncomingLikes,
     actions,
-    activeConversations,
-    combinedAppointments,
-    blockedUserIds,
-    campusScope,
-    computedSpots,
-    filteredAvailableProfiles,
-    hasMoreDiscoveryProfiles,
-    hiddenConversationIds,
-    incomingLikes,
-    isDiscoveryReady,
-    liveConversations,
-    matchedProfileIds,
-    outgoingLikes,
-    pendingOutgoingLikes,
+    appointmentsSlice,
+    conversationsSlice,
+    feedSlice,
     isOnline,
-    isLoadingMoreDiscoveryProfiles,
-    isSyncing,
-    lastSyncError,
-    lastSyncedAt,
     networkReady,
-    pendingIncomingLikes,
-    pendingSyncCount,
-    profile,
-    profileLoading,
-    selectedMeetup,
+    profileSlice,
     showPrivacyPolicy,
-    totalUnreadMessages,
   ]);
-
 
   const blockingError = (user?.id ? dataError : null) || (!isOnline && user?.id && !profile
     ? new Error('อุปกรณ์นี้ยังไม่มีข้อมูลที่บันทึกไว้ กรุณาเชื่อมต่ออินเทอร์เน็ตอย่างน้อยหนึ่งครั้ง')
@@ -4088,83 +3504,28 @@ export function AppProvider({ children }) {
 
   if (blockingError) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#0B0D14' }}>
-        <Image
-          pointerEvents="none"
-          resizeMode="cover"
-          source={loginHeroPhoto}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={['rgba(11,13,20,0.5)', 'rgba(11,13,20,0.78)', 'rgba(11,13,20,0.95)']}
-          locations={[0, 0.45, 0.9]}
-          style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 28 }}
-        >
-          <View style={{ alignItems: 'center', maxWidth: 340, width: '100%', backgroundColor: 'rgba(20,24,34,0.92)', padding: 24, borderRadius: 28, borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)' }}>
-            <View style={{ alignItems: 'center', backgroundColor: 'rgba(255,75,75,0.15)', borderRadius: 28, height: 56, justifyContent: 'center', marginBottom: 12, width: 56 }}>
-              <FeatureIcon color="#FF4B4B" name="exclamationmark.triangle.fill" size={26} />
-            </View>
-            <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
-              {!isOnline ? 'ยังไม่มีข้อมูลออฟไลน์' : isServerTroubleError(blockingError) ? 'ระบบขัดข้องชั่วคราว' : 'โหลดข้อมูลไม่สำเร็จ'}
-            </Text>
-            <Text style={{ color: '#B6BDC8', marginTop: 8, textAlign: 'center', fontSize: 13, lineHeight: 18 }}>
-              {(() => {
-                if (isOnline && isServerTroubleError(blockingError)) {
-                  return 'ข้อมูลของคุณปลอดภัย แอปจะลองเชื่อมต่อใหม่ให้อัตโนมัติ';
-                }
-                const msg = String(blockingError.message || '');
-                if (/deadline[-_ ]?exceeded|timed?[-_ ]?out|timeout/i.test(msg)) {
-                  return 'การเชื่อมต่อใช้เวลานานเกินไป กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง';
-                }
-                if (/network|offline|unavailable|internet|connection/i.test(msg)) {
-                  return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต';
-                }
-                return msg || 'กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่อีกครั้ง';
-              })()}
-            </Text>
-            <Pressable
-              onPress={() => {
-                setDataError(null);
-                setRetryKey((current) => current + 1);
-                void syncNow();
-              }}
-              style={{ backgroundColor: '#111318', borderColor: 'rgba(255,255,255,0.2)', borderRadius: 24, borderWidth: 1, marginTop: 20, paddingHorizontal: 22, paddingVertical: 12 }}
-            >
-              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>{isOnline ? 'ลองใหม่อีกครั้ง' : 'รอการเชื่อมต่อ'}</Text>
-            </Pressable>
-            <Pressable
-              onPress={async () => {
-                setDataError(null);
-                try {
-                  await signOutUser();
-                } catch (e) {
-                  console.warn('[AppContext] Sign out from blocking error failed:', e);
-                }
-              }}
-              style={{ marginTop: 12, paddingHorizontal: 20, paddingVertical: 8 }}
-            >
-              <Text style={{ color: '#FF7B7B', fontWeight: '600', fontSize: 13 }}>ออกจากระบบ</Text>
-            </Pressable>
-          </View>
-        </LinearGradient>
-      </View>
+      <AppBlockingErrorView
+        blockingError={blockingError}
+        isOnline={isOnline}
+        onRetry={() => {
+          setDataError(null);
+          setRetryKey((current) => current + 1);
+          void syncNow();
+        }}
+        onSignOut={async () => {
+          setDataError(null);
+          try {
+            await signOutUser();
+          } catch (e) {
+            console.warn('[AppContext] Sign out from blocking error failed:', e);
+          }
+        }}
+      />
     );
   }
 
   // Show consent modal for users who haven't accepted yet (after setup is complete)
   const needsConsent = Boolean(profile && !profile.isNewUser && !profile.consentAcceptedAt && !profileLoading);
-
-  const handleConsentAccept = async () => {
-    console.log('Consent accepted, dismissing...');
-    setConsentDismissed(true);
-    if (user?.id) {
-      try {
-        await saveProfile({ consentAcceptedAt: Date.now() });
-      } catch (err) {
-        console.error('Error saving consent:', err);
-      }
-    }
-  };
 
   return (
     <AppActionsContext.Provider value={actions}>
@@ -4173,17 +3534,16 @@ export function AppProvider({ children }) {
           <AppConversationsContext.Provider value={conversationsSlice}>
             <AppFeedContext.Provider value={feedSlice}>
               <AppAppointmentsContext.Provider value={appointmentsSlice}>
-                <AppSyncContext.Provider value={syncSlice}>
-                  <AppContext.Provider value={value}>
-                    {children}
-                    {(needsConsent && !consentDismissed) ? (
-                      <ConsentModal
-                        visible={true}
-                        onAccept={handleConsentAccept}
-                      />
-                    ) : null}
-                  </AppContext.Provider>
-                </AppSyncContext.Provider>
+                <AppContext.Provider value={value}>
+                  {children}
+                  <AppConsentHost
+                    needsConsent={needsConsent}
+                    hasConsent={Boolean(profile?.consentAcceptedAt)}
+                    profileReady={Boolean(profile && !profileLoading)}
+                    saveProfile={actions.saveProfile}
+                    userId={user?.id}
+                  />
+                </AppContext.Provider>
               </AppAppointmentsContext.Provider>
             </AppFeedContext.Provider>
           </AppConversationsContext.Provider>
@@ -4206,13 +3566,14 @@ function useAppSlice(context, hookName) {
 
 export function useApp() {
   const context = useContext(AppContext);
+  const sync = useContext(AppSyncContext);
   if (!context) {
     if (__DEV__) {
       console.warn('[AppContext] useApp was called outside AppProvider');
     }
     return {};
   }
-  return context;
+  return sync ? { ...context, ...sync } : context;
 }
 
 /** Stable action identities. Never changes, so it is safe in dependency arrays. */

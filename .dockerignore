@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.claude
+npm-cache
+.npm
+*.log
+android
+ios
+artifacts
+functions/node_modules
+web/node_modules
+.gradle
+target
+rust-backend/target

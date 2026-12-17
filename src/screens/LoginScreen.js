@@ -1217,8 +1217,8 @@ export default function LoginScreen({ onLoginSuccess }) {
           style={StyleSheet.absoluteFill}
         />
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={0}
           style={styles.modalKeyboardAvoid}
         >
           <RNAnimated.View
@@ -2749,15 +2749,10 @@ const getStyles = (colors, isDark, layout, glass = false) => {
     },
     modalEmptyIconWrap: {
       alignItems: 'center',
-      backgroundColor: glass
-        ? (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)')
-        : colors.surfaceContainerHigh,
-      borderCurve: 'continuous',
-      borderRadius: 24,
-      height: 56,
+      height: 40,
       justifyContent: 'center',
       marginBottom: 4,
-      width: 56,
+      width: 40,
     },
     modalEmptyTitle: {
       color: colors.ink,

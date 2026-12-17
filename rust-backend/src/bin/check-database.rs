@@ -349,6 +349,24 @@ async fn permissions(db: &mut PgConnection, kind: Kind) -> Result<(), Failure> {
                 }
             }
             for name in [
+                "promo_campaigns",
+                "promo_redemptions",
+                "user_referral_codes",
+                "user_referrals",
+            ] {
+                let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                    .bind(format!("public.{name}"))
+                    .fetch_one(&mut *db)
+                    .await?;
+                if exists {
+                    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+                        if !table(&mut *db, &format!("public.{name}"), privilege).await? {
+                            return Err(Failure::Privileges);
+                        }
+                    }
+                }
+            }
+            for name in [
                 "decisions_sequence_seq",
                 "matching_history_sequence_seq",
                 "encrypted_messages_sequence_seq",

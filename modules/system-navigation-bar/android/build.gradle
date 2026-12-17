@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'expo.modules.systemnavigationbar'
+version = '1.0.0'
+android {
+  namespace 'expo.modules.systemnavigationbar'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+// Same as expo-navigation-bar: the Expo plugin only adds expo-modules-core (compileOnly),
+// and this module uses React Native's ExtraWindowEventListener. androidx.core 1.17.0 is
+// what expo-modules-core already exposes, so this doesn't change the app's resolved version.
+dependencies {
+  implementation 'androidx.core:core:1.17.0'
+  implementation 'com.facebook.react:react-android'
+}

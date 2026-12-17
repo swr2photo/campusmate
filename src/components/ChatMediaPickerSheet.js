@@ -20,6 +20,7 @@ import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Haptics from 'expo-haptics';
 import FeatureIcon from './FeatureIcon';
 import { project, rubberband } from '../utils/motion';
 import { showAlert } from '../utils/appAlert';
@@ -55,20 +56,88 @@ const GRID_HORIZONTAL_PADDING = Math.max(
 export const MEDIA_PICKER_COLLAPSED_HEIGHT = 310;
 const COLLAPSED_HEIGHT = MEDIA_PICKER_COLLAPSED_HEIGHT;
 const GRID_ROW_HEIGHT = ITEM_SIZE + SPACING;
-const SCRUBBER_WIDTH = 28;
+const SCRUBBER_HIT_WIDTH = 36;
+const SCRUBBER_THUMB_WIDTH = 22;
+const SCRUBBER_THUMB_HEIGHT = 42;
+const SCRUBBER_CALLOUT_HEIGHT = 50;
 const TH_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const TH_MONTHS_FULL = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 
-function formatAssetMonthLabel(timestamp) {
-  if (!timestamp && timestamp !== 0) return '';
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return '';
-  return `${TH_MONTHS_SHORT[date.getMonth()]} ${date.getFullYear() + 543}`;
-}
-
-function getAssetTimestamp(asset) {
+export function getAssetTimestamp(asset) {
   const raw = asset?.creationTime ?? asset?.modificationTime;
   const value = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : 0;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  // Some Android MediaStore providers report epoch seconds instead of milliseconds.
+  return value < 1e11 ? value * 1000 : value;
+}
+
+export function formatAssetDateParts(timestamp, nowMs = Date.now()) {
+  if (!timestamp && timestamp !== 0) {
+    return { key: '', primary: '', secondary: '', monthKey: '', monthLabel: '' };
+  }
+  const normalized = timestamp < 1e11 ? timestamp * 1000 : timestamp;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    return { key: '', primary: '', secondary: '', monthKey: '', monthLabel: '' };
+  }
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  const day = date.getDate();
+  const buddhistYear = year + 543;
+  const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const monthShort = TH_MONTHS_SHORT[month];
+  const monthFull = TH_MONTHS_FULL[month];
+  const monthLabel = `${monthShort} ${buddhistYear}`;
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(year, month, day).getTime();
+  const dayDiff = Math.round((startOfToday - startOfTarget) / 86400000);
+
+  if (dayDiff === 0) {
+    return {
+      key,
+      primary: 'วันนี้',
+      secondary: `${day} ${monthShort} ${buddhistYear}`,
+      monthKey,
+      monthLabel,
+    };
+  }
+  if (dayDiff === 1) {
+    return {
+      key,
+      primary: 'เมื่อวาน',
+      secondary: `${day} ${monthShort} ${buddhistYear}`,
+      monthKey,
+      monthLabel,
+    };
+  }
+  return {
+    key,
+    primary: `${day} ${monthShort}`,
+    secondary: `${monthFull} ${buddhistYear}`,
+    monthKey,
+    monthLabel,
+  };
+}
+
+export function buildAssetDateMarks(assets, leadingTileCount = 1, nowMs = Date.now()) {
+  if (!Array.isArray(assets) || assets.length === 0) return [];
+  const marks = [];
+  assets.forEach((asset, assetIndex) => {
+    const timestamp = getAssetTimestamp(asset);
+    if (!timestamp) return;
+    const parts = formatAssetDateParts(timestamp, nowMs);
+    if (!parts.key) return;
+    if (marks.length && marks[marks.length - 1].key === parts.key) return;
+    marks.push({
+      ...parts,
+      gridIndex: assetIndex + leadingTileCount,
+      assetIndex,
+    });
+  });
+  return marks;
 }
 
 async function getAndroidMediaAccess() {
@@ -271,13 +340,18 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
   const [endCursor, setEndCursor] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isRequestingAccess, setIsRequestingAccess] = useState(false);
-  const [scrubLabel, setScrubLabel] = useState('');
+  const [scrubDateInfo, setScrubDateInfo] = useState({ primary: '', secondary: '' });
   const [isScrubbing, setIsScrubbing] = useState(false);
   const isClosingRef = useRef(false);
   const requestingPermissionRef = useRef(false);
   const gridListRef = useRef(null);
+  const isScrubbingRef = useRef(false);
+  const lastScrubDateKeyRef = useRef('');
   const scrubTrackHeightRef = useRef(1);
-  const scrubLabelOpacity = useSharedValue(0);
+  const scrubTrackHeightSv = useSharedValue(1);
+  const scrubStepCountSv = useSharedValue(1);
+  const lastScrubStepSv = useSharedValue(-1);
+  const scrubActiveSv = useSharedValue(0);
   const scrubThumbY = useSharedValue(0);
 
   useEffect(() => {
@@ -881,51 +955,73 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
     }
   }, [handleClosePreview, resolveAssetToFileUri, onClose, onOpenEditor]);
 
+  const isAndroid = Platform.OS === 'android';
   const cardBg = colors?.card || (isDark ? '#181A20' : '#FFFFFF');
   const glass = useLiquidGlass();
   const glassTint = useSheetGlassTint();
   const line = colors?.line || (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)');
   const ink = colors?.ink || (isDark ? '#F8FAFC' : '#0F172A');
   const inkSoft = colors?.inkSoft || (isDark ? '#94A3B8' : '#64748B');
-  const primary = colors?.primary || '#3B5AFE';
-  const cardTileBg = colors?.bg || (isDark ? '#222631' : '#F1F5F9');
+  const primary = colors?.primary || (isAndroid ? '#1B365D' : '#3B5AFE');
+  const accentBg = isAndroid ? (isDark ? '#FFFFFF' : '#1B365D') : primary;
+  const accentInk = isAndroid && isDark ? '#0D1117' : '#FFFFFF';
+  const activeSoftBg = isAndroid
+    ? (isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.07)')
+    : (isDark ? 'rgba(59, 90, 254, 0.22)' : 'rgba(59, 90, 254, 0.12)');
+  const cardTileBg = isAndroid
+    ? (isDark ? '#1B1F27' : '#EFEFF2')
+    : (colors?.bg || (isDark ? '#222631' : '#F1F5F9'));
 
-  // iOS Glass tokens
+  // Surface tokens
   const glassBg = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.05)';
   const glassBorder = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.08)';
 
-  // First tile is Camera tile, followed by recent photos (filtered for validity)
+  // On Android, the header already provides the album selector and system library button,
+  // so remove the duplicate library grid tile to keep the grid focused on camera + media.
+  const showLibraryGridTile = !isAndroid;
+  const leadingTileCount = showLibraryGridTile ? 2 : 1;
+
+  // First tile is Camera tile, followed by recent photos/videos (filtered for validity)
   const safeAssets = useMemo(() => {
     if (!Array.isArray(assets)) return [];
     return assets.filter((item) => item && (item.id || item.uri));
   }, [assets]);
 
   const gridData = useMemo(() => {
-    return [
-      { id: '__camera__', isCamera: true },
-      { id: '__library__', isLibrary: true },
-      ...safeAssets,
-    ];
-  }, [safeAssets]);
+    return showLibraryGridTile
+      ? [{ id: '__camera__', isCamera: true }, { id: '__library__', isLibrary: true }, ...safeAssets]
+      : [{ id: '__camera__', isCamera: true }, ...safeAssets];
+  }, [safeAssets, showLibraryGridTile]);
 
-  // Month marks for the right-edge fast scrubber (Photos-style).
-  const monthMarks = useMemo(() => {
-    const marks = [];
-    safeAssets.forEach((asset, assetIndex) => {
-      const timestamp = getAssetTimestamp(asset);
-      if (!timestamp) return;
-      const date = new Date(timestamp);
-      const key = `${date.getFullYear()}-${date.getMonth()}`;
-      if (marks.length && marks[marks.length - 1].key === key) return;
-      marks.push({
-        key,
-        label: formatAssetMonthLabel(timestamp),
-        gridIndex: assetIndex + 2,
-        assetIndex,
-      });
-    });
-    return marks;
-  }, [safeAssets]);
+  // Day + Month + Year marks for the compact right-edge timeline scrubber.
+  const dateMarks = useMemo(
+    () => buildAssetDateMarks(safeAssets, leadingTileCount),
+    [safeAssets, leadingTileCount],
+  );
+  const totalGridRows = Math.ceil(gridData.length / NUM_COLUMNS);
+  const canScrub = safeAssets.length >= NUM_COLUMNS * 3 && totalGridRows >= 4;
+  const scrubStepCount = dateMarks.length > 1 ? dateMarks.length : Math.max(totalGridRows, 1);
+
+  useEffect(() => {
+    scrubStepCountSv.set(Math.max(scrubStepCount, 1));
+  }, [scrubStepCount, scrubStepCountSv]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      isScrubbingRef.current = false;
+      lastScrubDateKeyRef.current = '';
+      setIsScrubbing(false);
+      setScrubDateInfo({ primary: '', secondary: '' });
+      scrubActiveSv.set(0);
+      scrubThumbY.set(0);
+    }
+  }, [isOpen, scrubActiveSv, scrubThumbY]);
+
+  useEffect(() => {
+    scrubThumbY.set(0);
+    lastScrubDateKeyRef.current = '';
+    gridListRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+  }, [selectedAlbum?.id, scrubThumbY]);
 
   const getGridItemLayout = useCallback((_data, index) => {
     const row = Math.floor(index / NUM_COLUMNS);
@@ -939,78 +1035,158 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
   const scrollGridToIndex = useCallback((gridIndex) => {
     const list = gridListRef.current;
     if (!list || gridIndex < 0) return;
+    const clampedIndex = Math.min(gridIndex, Math.max(gridData.length - 1, 0));
+    const row = Math.floor(clampedIndex / NUM_COLUMNS);
+    const offset = Math.max(0, row * GRID_ROW_HEIGHT);
+    if (typeof list.scrollToOffset === 'function') {
+      list.scrollToOffset({ offset, animated: false });
+      return;
+    }
     try {
       list.scrollToIndex({
-        index: Math.min(gridIndex, Math.max(gridData.length - 1, 0)),
+        index: clampedIndex,
         animated: false,
         viewPosition: 0,
       });
-    } catch (_) {
-      const row = Math.floor(gridIndex / NUM_COLUMNS);
-      list.scrollToOffset?.({
-        offset: Math.max(0, SPACING + row * GRID_ROW_HEIGHT),
-        animated: false,
-      });
-    }
+    } catch (_) {}
   }, [gridData.length]);
 
-  const updateScrubFromY = useCallback((localY, trackHeight) => {
-    const height = Math.max(trackHeight || scrubTrackHeightRef.current || 1, 1);
-    const clampedY = Math.min(Math.max(localY, 0), height);
-    scrubThumbY.set(clampedY);
-    const progress = height > 0 ? clampedY / height : 0;
+  const applyScrubStep = useCallback((step, progress) => {
+    if (!safeAssets.length) return;
+    let targetGridIndex = leadingTileCount;
+    let nextDate = null;
 
-    if (!monthMarks.length || !safeAssets.length) {
-      setScrubLabel('');
-      return;
+    if (dateMarks.length > 1) {
+      const markIndex = Math.min(dateMarks.length - 1, Math.max(0, step));
+      const mark = dateMarks[markIndex];
+      if (mark) {
+        targetGridIndex = mark.gridIndex;
+        nextDate = mark;
+      }
+    } else {
+      const assetIdx = Math.min(
+        safeAssets.length - 1,
+        Math.max(0, Math.round(progress * (safeAssets.length - 1))),
+      );
+      targetGridIndex = assetIdx + leadingTileCount;
+      nextDate = dateMarks[0] || formatAssetDateParts(getAssetTimestamp(safeAssets[assetIdx]));
     }
 
-    const markIndex = Math.min(
-      monthMarks.length - 1,
-      Math.max(0, Math.round(progress * (monthMarks.length - 1)))
-    );
-    const mark = monthMarks[markIndex];
-    if (!mark) return;
-    setScrubLabel(mark.label);
-    scrollGridToIndex(mark.gridIndex);
-  }, [monthMarks, safeAssets.length, scrollGridToIndex, scrubThumbY]);
+    if (nextDate && (nextDate.primary || nextDate.secondary)) {
+      const dateKey = nextDate.key || `${nextDate.primary}|${nextDate.secondary}`;
+      if (lastScrubDateKeyRef.current !== dateKey) {
+        lastScrubDateKeyRef.current = dateKey;
+        setScrubDateInfo({ primary: nextDate.primary, secondary: nextDate.secondary });
+        try {
+          Haptics?.selectionAsync?.();
+        } catch (_) {}
+      }
+    }
 
-  const beginScrub = useCallback((localY, trackHeight) => {
-    if (!isExpanded) expandSheet();
+    scrollGridToIndex(targetGridIndex);
+
+    if (progress >= 0.88 && hasNextPage && !loadingMore) {
+      handleLoadMore();
+    }
+  }, [dateMarks, handleLoadMore, hasNextPage, leadingTileCount, loadingMore, safeAssets, scrollGridToIndex]);
+
+  const handleScrubStart = useCallback((step, progress) => {
+    isScrubbingRef.current = true;
+    lastScrubDateKeyRef.current = '';
     setIsScrubbing(true);
-    scrubLabelOpacity.set(withTiming(1, { duration: 120, easing: EASE_OUT }));
-    updateScrubFromY(localY, trackHeight);
-  }, [expandSheet, isExpanded, scrubLabelOpacity, updateScrubFromY]);
+    applyScrubStep(step, progress);
+  }, [applyScrubStep]);
 
-  const endScrub = useCallback(() => {
+  const handleScrubStep = useCallback((step, progress) => {
+    applyScrubStep(step, progress);
+  }, [applyScrubStep]);
+
+  const handleScrubEnd = useCallback(() => {
+    isScrubbingRef.current = false;
+    lastScrubDateKeyRef.current = '';
     setIsScrubbing(false);
-    scrubLabelOpacity.set(withTiming(0, { duration: 180, easing: EASE_OUT }, (finished) => {
-      if (finished) scheduleOnRN(setScrubLabel, '');
-    }));
-  }, [scrubLabelOpacity]);
+  }, []);
 
   const scrubGesture = useMemo(() => Gesture.Pan()
-    .enabled(!showAlbumPicker)
-    .onTouchesDown((event) => {
+    .enabled(!showAlbumPicker && canScrub)
+    .minDistance(0)
+    .shouldCancelWhenOutside(false)
+    .onBegin((event) => {
       'worklet';
-      const touch = event.allTouches[0];
-      if (!touch) return;
-      scheduleOnRN(beginScrub, touch.y, scrubTrackHeightRef.current);
+      const trackH = Math.max(scrubTrackHeightSv.get(), 1);
+      const usableH = Math.max(trackH - SCRUBBER_THUMB_HEIGHT, 1);
+      const clampedY = Math.min(Math.max(event.y - SCRUBBER_THUMB_HEIGHT / 2, 0), usableH);
+      const progress = usableH > 0 ? clampedY / usableH : 0;
+      const totalSteps = Math.max(scrubStepCountSv.get(), 1);
+      const step = Math.min(totalSteps - 1, Math.max(0, Math.round(progress * (totalSteps - 1))));
+      scrubThumbY.set(clampedY);
+      lastScrubStepSv.set(step);
+      scrubActiveSv.set(withTiming(1, { duration: 110, easing: EASE_OUT }));
+      scheduleOnRN(handleScrubStart, step, progress);
     })
     .onUpdate((event) => {
-      scheduleOnRN(updateScrubFromY, event.y, scrubTrackHeightRef.current);
+      'worklet';
+      const trackH = Math.max(scrubTrackHeightSv.get(), 1);
+      const usableH = Math.max(trackH - SCRUBBER_THUMB_HEIGHT, 1);
+      const clampedY = Math.min(Math.max(event.y - SCRUBBER_THUMB_HEIGHT / 2, 0), usableH);
+      const progress = usableH > 0 ? clampedY / usableH : 0;
+      const totalSteps = Math.max(scrubStepCountSv.get(), 1);
+      const step = Math.min(totalSteps - 1, Math.max(0, Math.round(progress * (totalSteps - 1))));
+      scrubThumbY.set(clampedY);
+      if (step !== lastScrubStepSv.get()) {
+        lastScrubStepSv.set(step);
+        scheduleOnRN(handleScrubStep, step, progress);
+      }
     })
     .onFinalize(() => {
-      scheduleOnRN(endScrub);
-    }), [beginScrub, endScrub, showAlbumPicker, updateScrubFromY]);
+      'worklet';
+      lastScrubStepSv.set(-1);
+      scrubActiveSv.set(withTiming(0, { duration: 180, easing: EASE_OUT }));
+      scheduleOnRN(handleScrubEnd);
+    }), [
+    canScrub,
+    handleScrubEnd,
+    handleScrubStart,
+    handleScrubStep,
+    lastScrubStepSv,
+    scrubActiveSv,
+    scrubStepCountSv,
+    scrubThumbY,
+    scrubTrackHeightSv,
+    showAlbumPicker,
+  ]);
 
-  const scrubLabelStyle = useAnimatedStyle(() => ({
-    opacity: scrubLabelOpacity.get(),
+  const scrubThumbStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateY: Math.max(scrubThumbY.get() - 18, 0) },
-      { scale: interpolate(scrubLabelOpacity.get(), [0, 1], [0.92, 1], Extrapolation.CLAMP) },
+      { translateY: scrubThumbY.get() },
+      { scale: interpolate(scrubActiveSv.get(), [0, 1], [1, 1.08], Extrapolation.CLAMP) },
     ],
   }));
+
+  const scrubLabelStyle = useAnimatedStyle(() => {
+    const trackH = Math.max(scrubTrackHeightSv.get(), SCRUBBER_CALLOUT_HEIGHT + 8);
+    const maxCalloutY = Math.max(trackH - SCRUBBER_CALLOUT_HEIGHT - 4, 4);
+    const centeredY = scrubThumbY.get() + (SCRUBBER_THUMB_HEIGHT - SCRUBBER_CALLOUT_HEIGHT) / 2;
+    const clampedCalloutY = Math.min(Math.max(centeredY, 4), maxCalloutY);
+    return {
+      opacity: scrubActiveSv.get(),
+      transform: [
+        { translateY: clampedCalloutY },
+        { translateX: interpolate(scrubActiveSv.get(), [0, 1], [8, 0], Extrapolation.CLAMP) },
+        { scale: interpolate(scrubActiveSv.get(), [0, 1], [0.94, 1], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+
+  const handleGridScroll = useCallback((event) => {
+    if (isScrubbingRef.current || !canScrub) return;
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent || {};
+    const maxScroll = Math.max((contentSize?.height || 0) - (layoutMeasurement?.height || 0), 1);
+    const offsetY = Math.max(0, contentOffset?.y || 0);
+    const fraction = Math.min(Math.max(offsetY / maxScroll, 0), 1);
+    const usableH = Math.max(scrubTrackHeightRef.current - SCRUBBER_THUMB_HEIGHT, 1);
+    scrubThumbY.set(fraction * usableH);
+  }, [canScrub, scrubThumbY]);
 
   const handleGridScrollBeginDrag = useCallback(() => {
     if (!isExpanded) expandSheet();
@@ -1049,20 +1225,26 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
             pressed && styles.pressedTile,
           ]}
         >
-          <View
-            style={[
-              styles.cameraIconCircle,
-              {
-                backgroundColor: isDark
-                  ? 'rgba(59, 90, 254, 0.22)'
-                  : 'rgba(59, 90, 254, 0.12)',
-              },
-            ]}
-          >
+          {isAndroid ? (
             <View style={styles.cameraIconCenter}>
-              <FeatureIcon color={primary} name="camera.fill" size={22} />
+              <FeatureIcon color={ink} name="camera.fill" size={24} />
             </View>
-          </View>
+          ) : (
+            <View
+              style={[
+                styles.cameraIconCircle,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(59, 90, 254, 0.22)'
+                    : 'rgba(59, 90, 254, 0.12)',
+                },
+              ]}
+            >
+              <View style={styles.cameraIconCenter}>
+                <FeatureIcon color={primary} name="camera.fill" size={22} />
+              </View>
+            </View>
+          )}
           <Text numberOfLines={1} style={[styles.cameraTileText, { color: ink }]}>
             เปิดกล้อง
           </Text>
@@ -1131,7 +1313,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
             marginRight: tileMarginRight,
             marginBottom: SPACING,
           },
-          isSelected && { borderColor: primary, borderWidth: 2.5 },
+          isSelected && { borderColor: accentBg, borderWidth: 2.5 },
           pressed && styles.pressedTile,
         ]}
       >
@@ -1146,16 +1328,16 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
           onPress={() => handleToggleSelect(item)}
           style={[
             styles.selectCircle,
-            isSelected && { backgroundColor: primary, borderColor: primary },
+            isSelected && { backgroundColor: accentBg, borderColor: accentBg },
           ]}
         >
           {isSelected ? (
-            <Text style={styles.selectBadgeNumber}>{selectedIndex + 1}</Text>
+            <Text style={[styles.selectBadgeNumber, { color: accentInk }]}>{selectedIndex + 1}</Text>
           ) : null}
         </Pressable>
       </Pressable>
     );
-  }, [cardTileBg, primary, ink, isDark, selectedAssets, handleOpenPreview, handleToggleSelect, onClose, onSelectCamera, onSelectLibrary]);
+  }, [accentBg, accentInk, cardTileBg, isAndroid, primary, ink, isDark, selectedAssets, handleOpenPreview, handleToggleSelect, onClose, onSelectCamera, onSelectLibrary]);
 
   if (!isOpen) return null;
 
@@ -1189,7 +1371,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
         ]}
       >
         <GlassBackground style={styles.drawerGlass} tintColor={glassTint} />
-        {onSelectGif || onSelectMusic ? <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 8 }}>
+        {!isAndroid && (onSelectGif || onSelectMusic) ? <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 8 }}>
           {[
             { label: 'GIF', icon: 'gift', action: onSelectGif },
             { label: 'เพลง', icon: 'music.note', action: onSelectMusic },
@@ -1200,7 +1382,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
         {/* Draggable Top Area (both Grabber and Header can be gradually slid up/down) */}
         <GestureDetector gesture={panGesture}>
         <View collapsable={false} style={styles.topDraggableArea}>
-          {/* iOS Top Grabber Handle */}
+          {/* Top Grabber Handle */}
           <View
             accessibilityLabel={isExpanded ? "ลากหรือแตะเพื่อย่อลง" : "ลากหรือแตะเพื่อขยายเต็มจอ"}
             style={styles.grabberTouchZone}
@@ -1213,34 +1395,30 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
             />
           </View>
 
-          {/* iOS Glass Header Bar with Album Dropdown Trigger */}
+          {/* Header Bar with Album Dropdown Trigger */}
           <View style={[styles.headerRow, { borderBottomColor: glassBorder }]}>
-            {/* iOS Glass Album Dropdown Trigger Button */}
+            {/* Album Dropdown Trigger Button */}
             <Pressable
               accessibilityLabel="เลือกอัลบัมรูปภาพ"
               hitSlop={6}
               onPress={() => {
+                isScrubbingRef.current = false;
                 setIsScrubbing(false);
-                setScrubLabel('');
-                scrubLabelOpacity.set(0);
+                scrubActiveSv.set(0);
                 setShowAlbumPicker((prev) => !prev);
               }}
               style={({ pressed }) => [
                 styles.albumDropdownTrigger,
                 {
-                  backgroundColor: showAlbumPicker
-                    ? isDark
-                      ? 'rgba(59, 90, 254, 0.22)'
-                      : 'rgba(59, 90, 254, 0.12)'
-                    : glassBg,
-                  borderColor: showAlbumPicker ? primary : glassBorder,
+                  backgroundColor: showAlbumPicker ? activeSoftBg : glassBg,
+                  borderColor: showAlbumPicker ? (isAndroid ? ink : primary) : glassBorder,
                 },
                 pressed && styles.pressedPill,
               ]}
             >
               <View style={styles.triggerIconWrap}>
                 <FeatureIcon
-                  color={showAlbumPicker ? primary : ink}
+                  color={showAlbumPicker ? (isAndroid ? ink : primary) : ink}
                   name={selectedAlbum ? 'folder.fill' : 'clock.fill'}
                   size={13}
                 />
@@ -1249,14 +1427,14 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                 numberOfLines={1}
                 style={[
                   styles.albumDropdownTriggerText,
-                  { color: showAlbumPicker ? primary : ink },
+                  { color: showAlbumPicker ? (isAndroid ? ink : primary) : ink },
                 ]}
               >
                 {selectedAlbum?.title || 'ล่าสุด'}
               </Text>
               <View style={styles.triggerChevronWrap}>
                 <FeatureIcon
-                  color={showAlbumPicker ? primary : inkSoft}
+                  color={showAlbumPicker ? (isAndroid ? ink : primary) : inkSoft}
                   name={showAlbumPicker ? 'chevron.up' : 'chevron.down'}
                   size={11}
                 />
@@ -1265,7 +1443,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
 
             {/* Header Right Actions */}
             <View style={styles.headerRightActions}>
-              {onSelectVideo && <Pressable accessibilityLabel="เลือกวิดีโอไม่เกิน 60 วินาที" hitSlop={8}
+              {!isAndroid && onSelectVideo && <Pressable accessibilityLabel="เลือกวิดีโอไม่เกิน 60 วินาที" hitSlop={8}
                 onPress={() => { onClose?.(); setTimeout(() => onSelectVideo(), 350); }} style={{ padding: 8 }}>
                 <Text style={{ color: primary, fontWeight: '600' }}>วิดีโอ</Text>
               </Pressable>}
@@ -1277,18 +1455,14 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                 style={({ pressed }) => [
                   styles.expandToggleBtn,
                   {
-                    backgroundColor: isExpanded
-                      ? isDark
-                        ? 'rgba(59, 90, 254, 0.25)'
-                        : 'rgba(59, 90, 254, 0.12)'
-                      : glassBg,
-                    borderColor: isExpanded ? primary : glassBorder,
+                    backgroundColor: isExpanded ? activeSoftBg : glassBg,
+                    borderColor: isExpanded ? (isAndroid ? ink : primary) : glassBorder,
                   },
                   pressed && styles.pressedPill,
                 ]}
               >
                 <FeatureIcon
-                  color={isExpanded ? primary : ink}
+                  color={isExpanded ? (isAndroid ? ink : primary) : ink}
                   name={isExpanded ? 'arrow.down.right.and.arrow.up.left' : 'arrow.up.left.and.arrow.down.right'}
                   size={13}
                 />
@@ -1364,41 +1538,43 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                   styles.dropdownItem,
                   !selectedAlbum && [
                     styles.dropdownItemActive,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(59, 90, 254, 0.16)'
-                        : 'rgba(59, 90, 254, 0.10)',
-                    },
+                    { backgroundColor: activeSoftBg },
                   ],
                   pressed && styles.pressedPill,
                 ]}
               >
                 <View style={styles.dropdownItemLeft}>
-                  <View
-                    style={[
-                      styles.dropdownItemIconCircle,
-                      {
-                        backgroundColor: !selectedAlbum
-                          ? primary
-                          : isDark
-                          ? 'rgba(255, 255, 255, 0.1)'
-                          : 'rgba(0, 0, 0, 0.06)',
-                      },
-                    ]}
-                  >
+                  {isAndroid ? (
                     <View style={styles.dropdownItemIconWrap}>
-                      <FeatureIcon
-                        color={!selectedAlbum ? '#FFFFFF' : ink}
-                        name="clock.fill"
-                        size={13}
-                      />
+                      <FeatureIcon color={ink} name="clock.fill" size={16} />
                     </View>
-                  </View>
+                  ) : (
+                    <View
+                      style={[
+                        styles.dropdownItemIconCircle,
+                        {
+                          backgroundColor: !selectedAlbum
+                            ? primary
+                            : isDark
+                            ? 'rgba(255, 255, 255, 0.1)'
+                            : 'rgba(0, 0, 0, 0.06)',
+                        },
+                      ]}
+                    >
+                      <View style={styles.dropdownItemIconWrap}>
+                        <FeatureIcon
+                          color={!selectedAlbum ? '#FFFFFF' : ink}
+                          name="clock.fill"
+                          size={13}
+                        />
+                      </View>
+                    </View>
+                  )}
                   <Text
                     style={[
                       styles.dropdownItemText,
                       {
-                        color: !selectedAlbum ? primary : ink,
+                        color: !selectedAlbum ? (isAndroid ? ink : primary) : ink,
                         fontWeight: !selectedAlbum ? '700' : '600',
                       },
                     ]}
@@ -1409,7 +1585,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
 
                 {!selectedAlbum ? (
                   <View style={styles.dropdownCheckWrap}>
-                    <FeatureIcon color={primary} name="checkmark" size={13} />
+                    <FeatureIcon color={isAndroid ? ink : primary} name="checkmark" size={13} />
                   </View>
                 ) : null}
               </Pressable>
@@ -1429,42 +1605,44 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                       styles.dropdownItem,
                       isSelected && [
                         styles.dropdownItemActive,
-                        {
-                          backgroundColor: isDark
-                            ? 'rgba(59, 90, 254, 0.16)'
-                            : 'rgba(59, 90, 254, 0.10)',
-                        },
+                        { backgroundColor: activeSoftBg },
                       ],
                       pressed && styles.pressedPill,
                     ]}
                   >
                     <View style={styles.dropdownItemLeft}>
-                      <View
-                        style={[
-                          styles.dropdownItemIconCircle,
-                          {
-                            backgroundColor: isSelected
-                              ? primary
-                              : isDark
-                              ? 'rgba(255, 255, 255, 0.1)'
-                              : 'rgba(0, 0, 0, 0.06)',
-                          },
-                        ]}
-                      >
+                      {isAndroid ? (
                         <View style={styles.dropdownItemIconWrap}>
-                          <FeatureIcon
-                            color={isSelected ? '#FFFFFF' : ink}
-                            name="folder.fill"
-                            size={13}
-                          />
+                          <FeatureIcon color={ink} name="folder.fill" size={16} />
                         </View>
-                      </View>
+                      ) : (
+                        <View
+                          style={[
+                            styles.dropdownItemIconCircle,
+                            {
+                              backgroundColor: isSelected
+                                ? primary
+                                : isDark
+                                ? 'rgba(255, 255, 255, 0.1)'
+                                : 'rgba(0, 0, 0, 0.06)',
+                            },
+                          ]}
+                        >
+                          <View style={styles.dropdownItemIconWrap}>
+                            <FeatureIcon
+                              color={isSelected ? '#FFFFFF' : ink}
+                              name="folder.fill"
+                              size={13}
+                            />
+                          </View>
+                        </View>
+                      )}
                       <Text
                         numberOfLines={1}
                         style={[
                           styles.dropdownItemText,
                           {
-                            color: isSelected ? primary : ink,
+                            color: isSelected ? (isAndroid ? ink : primary) : ink,
                             fontWeight: isSelected ? '700' : '600',
                           },
                         ]}
@@ -1481,7 +1659,7 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                       ) : null}
                       {isSelected ? (
                         <View style={styles.dropdownCheckWrap}>
-                          <FeatureIcon color={primary} name="checkmark" size={13} />
+                          <FeatureIcon color={isAndroid ? ink : primary} name="checkmark" size={13} />
                         </View>
                       ) : null}
                     </View>
@@ -1499,15 +1677,13 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
           style={[
             styles.limitedBanner,
             {
-              backgroundColor: isDark
-                ? 'rgba(59, 90, 254, 0.12)'
-                : 'rgba(59, 90, 254, 0.08)',
+              backgroundColor: activeSoftBg,
               borderBottomColor: glassBorder,
             },
           ]}
         >
           <View style={styles.limitedBannerLeft}>
-            <FeatureIcon color={primary} name="info.circle.fill" size={13} />
+            <FeatureIcon color={isAndroid ? ink : primary} name="info.circle.fill" size={13} />
             <Text numberOfLines={1} style={[styles.limitedBannerText, { color: ink }]}>
               เลือกสื่อไว้บางส่วน
             </Text>
@@ -1520,11 +1696,11 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
               }}
               style={({ pressed }) => [
                 styles.limitedActionBtn,
-                { backgroundColor: primary },
+                { backgroundColor: accentBg },
                 pressed && { opacity: 0.8 },
               ]}
             >
-              <Text style={styles.limitedActionBtnText}>
+              <Text style={[styles.limitedActionBtnText, { color: accentInk }]}>
                 เลือกสื่อเพิ่ม
               </Text>
             </Pressable>
@@ -1550,8 +1726,8 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
       {/* Content: Photo Grid or Permission Banner (Only block on iOS where photo access is mandatory to view) */}
       {Platform.OS === 'android' && permissionStatus !== 'granted' && accessPrivileges !== 'limited' && accessPrivileges !== 'all' ? (
         <View collapsable={false} style={styles.permissionContainer}>
-          <View style={[styles.permissionIconCircle, { backgroundColor: 'rgba(59, 90, 254, 0.12)' }]}>
-            <FeatureIcon color={primary} name="photo.on.rectangle" size={28} />
+          <View style={styles.permissionIconCircle}>
+            <FeatureIcon color={ink} name="photo.on.rectangle" size={30} />
           </View>
           <Text style={[styles.permissionTitle, { color: ink }]}>เลือกสื่อจากอัลบั้ม</Text>
           <Text style={[styles.permissionSub, { color: inkSoft }]}>อนุญาตเพื่อแสดงรูปภาพและวิดีโอใน grid ของแอป และเลือกส่งได้ทันที</Text>
@@ -1565,13 +1741,13 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
             onPress={handleRequestMediaAccess}
             style={({ pressed }) => [
               styles.permissionBtn,
-              { backgroundColor: primary, opacity: pressed || isRequestingAccess ? 0.82 : 1 },
+              { backgroundColor: accentBg, opacity: pressed || isRequestingAccess ? 0.82 : 1 },
             ]}
           >
             {isRequestingAccess ? (
-              <ActivityIndicator color="#FFFFFF" size="small" />
+              <ActivityIndicator color={accentInk} size="small" />
             ) : (
-              <Text style={styles.permissionBtnText}>{canAskPermission ? 'อนุญาตรูปภาพและวิดีโอ' : 'เปิดการตั้งค่าสิทธิ์'}</Text>
+              <Text style={[styles.permissionBtnText, { color: accentInk }]}>{canAskPermission ? 'อนุญาตรูปภาพและวิดีโอ' : 'เปิดการตั้งค่าสิทธิ์'}</Text>
             )}
           </Pressable>
           </View>
@@ -1649,60 +1825,87 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
               numColumns={NUM_COLUMNS}
               onEndReached={handleLoadMore}
               onEndReachedThreshold={0.5}
+              onScroll={handleGridScroll}
               onScrollBeginDrag={handleGridScrollBeginDrag}
               onScrollToIndexFailed={handleScrollToIndexFailed}
               renderItem={renderGridItem}
+              scrollEventThrottle={16}
               showsVerticalScrollIndicator={false}
               windowSize={9}
               ListFooterComponent={
                 loadingMore ? (
                   <View style={styles.gridFooterLoader}>
-                    <ActivityIndicator color={primary} size="small" />
+                    <ActivityIndicator color={accentBg} size="small" />
                   </View>
                 ) : null
               }
             />
 
-            {monthMarks.length > 1 && !showAlbumPicker ? (
+            {canScrub && !showAlbumPicker ? (
               <GestureDetector gesture={scrubGesture}>
                 <View
-                  accessibilityLabel="เลื่อนค้างเพื่อดูช่วงเดือน"
+                  accessibilityLabel="เลื่อนค้างเพื่อดูวันที่และเดือน"
                   accessibilityRole="adjustable"
-                  hitSlop={8}
+                  collapsable={false}
+                  hitSlop={{ left: 10, right: 6, top: 8, bottom: 8 }}
                   onLayout={(event) => {
-                    scrubTrackHeightRef.current = Math.max(event.nativeEvent.layout.height, 1);
+                    const nextH = Math.max(event.nativeEvent.layout.height, 1);
+                    scrubTrackHeightRef.current = nextH;
+                    scrubTrackHeightSv.set(nextH);
                   }}
                   style={styles.scrubberTrack}
                 >
-                  <View
+                  {/* Compact Floating Scrubber Thumb Pill (replaces full-height rail) */}
+                  <Animated.View
                     pointerEvents="none"
                     style={[
-                      styles.scrubberRail,
+                      styles.scrubberThumb,
+                      {
+                        backgroundColor: isScrubbing
+                          ? (isDark ? '#FFFFFF' : '#111318')
+                          : (isDark ? 'rgba(28, 32, 40, 0.90)' : 'rgba(255, 255, 255, 0.94)'),
+                        borderColor: isScrubbing
+                          ? (isDark ? '#FFFFFF' : '#111318')
+                          : (isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.16)'),
+                      },
+                      scrubThumbStyle,
+                    ]}
+                  >
+                    <FeatureIcon
+                      color={isScrubbing ? (isDark ? '#0D1117' : '#FFFFFF') : ink}
+                      name="chevron.up.chevron.down"
+                      size={11}
+                    />
+                  </Animated.View>
+
+                  {/* Floating Date & Month Callout Pill */}
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.scrubberCallout,
                       {
                         backgroundColor: isDark
+                          ? 'rgba(22, 26, 34, 0.96)'
+                          : 'rgba(17, 19, 24, 0.94)',
+                        borderColor: isDark
                           ? 'rgba(255, 255, 255, 0.16)'
-                          : 'rgba(15, 23, 42, 0.12)',
+                          : 'rgba(255, 255, 255, 0.12)',
                       },
+                      scrubLabelStyle,
                     ]}
-                  />
-                  {isScrubbing ? (
-                    <Animated.View
-                      pointerEvents="none"
-                      style={[
-                        styles.scrubberLabel,
-                        {
-                          backgroundColor: isDark
-                            ? 'rgba(24, 27, 36, 0.94)'
-                            : 'rgba(15, 23, 42, 0.88)',
-                        },
-                        scrubLabelStyle,
-                      ]}
-                    >
-                      <Text numberOfLines={1} style={styles.scrubberLabelText}>
-                        {scrubLabel || monthMarks[0]?.label || ''}
+                  >
+                    <View style={styles.scrubberCalloutAccent} />
+                    <View style={styles.scrubberCalloutTextWrap}>
+                      <Text numberOfLines={1} style={styles.scrubberPrimaryText}>
+                        {scrubDateInfo.primary || dateMarks[0]?.primary || 'ล่าสุด'}
                       </Text>
-                    </Animated.View>
-                  ) : null}
+                      {scrubDateInfo.secondary || dateMarks[0]?.secondary ? (
+                        <Text numberOfLines={1} style={styles.scrubberSecondaryText}>
+                          {scrubDateInfo.secondary || dateMarks[0]?.secondary}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Animated.View>
                 </View>
               </GestureDetector>
             ) : null}
@@ -1782,16 +1985,16 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
               onPress={handleSendSelected}
               style={({ pressed }) => [
                 styles.sendButton,
-                { backgroundColor: primary },
+                { backgroundColor: accentBg },
                 pressed && styles.pressedSend,
               ]}
             >
               {isSending ? (
-                <ActivityIndicator color="#FFFFFF" size="small" />
+                <ActivityIndicator color={accentInk} size="small" />
               ) : (
                 <>
-                  <FeatureIcon color="#FFFFFF" name="paperplane.fill" size={14} />
-                  <Text style={styles.sendButtonText}>
+                  <FeatureIcon color={accentInk} name="paperplane.fill" size={14} />
+                  <Text style={[styles.sendButtonText, { color: accentInk }]}>
                     ส่ง ({selectedAssets.length})
                   </Text>
                 </>
@@ -1959,12 +2162,12 @@ const ChatMediaPickerSheet = forwardRef(function ChatMediaPickerSheet({
                   onPress={() => handleSendPreviewPhoto(previewPhoto)}
                   style={({ pressed }) => [
                     styles.previewSendBtn,
-                    { backgroundColor: primary },
+                    { backgroundColor: accentBg },
                     pressed && styles.pressedSend,
                   ]}
                 >
-                  <FeatureIcon color="#FFFFFF" name="paperplane.fill" size={13} />
-                  <Text style={styles.previewSendBtnText}>ส่งทันที</Text>
+                  <FeatureIcon color={accentInk} name="paperplane.fill" size={13} />
+                  <Text style={[styles.previewSendBtnText, { color: accentInk }]}>ส่งทันที</Text>
                 </Pressable>
               </View>
             </Animated.View>
@@ -2225,42 +2428,73 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   scrubberTrack: {
-    bottom: 8,
+    alignItems: 'flex-end',
+    bottom: 10,
     justifyContent: 'flex-start',
     overflow: 'visible',
+    paddingRight: 5,
     position: 'absolute',
     right: 0,
-    top: 8,
-    width: SCRUBBER_WIDTH,
+    top: 10,
+    width: SCRUBBER_HIT_WIDTH,
     zIndex: 20,
   },
-  scrubberRail: {
-    alignSelf: 'center',
-    borderRadius: 2,
-    bottom: 12,
-    position: 'absolute',
-    top: 12,
-    width: 3,
+  scrubberThumb: {
+    alignItems: 'center',
+    borderRadius: SCRUBBER_THUMB_WIDTH / 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    elevation: 4,
+    height: SCRUBBER_THUMB_HEIGHT,
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    width: SCRUBBER_THUMB_WIDTH,
   },
-  scrubberLabel: {
+  scrubberCallout: {
     alignItems: 'center',
     borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    elevation: 8,
     flexDirection: 'row',
-    justifyContent: 'center',
-    maxWidth: 140,
-    minWidth: 72,
+    gap: 8,
+    height: SCRUBBER_CALLOUT_HEIGHT,
+    maxWidth: 184,
+    minWidth: 112,
     paddingHorizontal: 12,
-    paddingVertical: 7,
     position: 'absolute',
-    right: SCRUBBER_WIDTH + 8,
+    right: SCRUBBER_HIT_WIDTH + 6,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
   },
-  scrubberLabelText: {
+  scrubberCalloutAccent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 2,
+    height: 24,
+    opacity: 0.85,
+    width: 3,
+  },
+  scrubberCalloutTextWrap: {
+    justifyContent: 'center',
+  },
+  scrubberPrimaryText: {
     color: '#FFFFFF',
-    flexShrink: 0,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     includeFontPadding: false,
     letterSpacing: -0.2,
+    lineHeight: 17,
+  },
+  scrubberSecondaryText: {
+    color: '#CBD5E1',
+    fontSize: 11,
+    fontWeight: '500',
+    includeFontPadding: false,
+    lineHeight: 14,
+    marginTop: 1,
   },
   gridContentContainer: {
     paddingTop: SPACING,

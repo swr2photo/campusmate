@@ -18,6 +18,7 @@ import {
   getPasswordIssues,
   MAX_PASSWORD_LENGTH,
 } from '@/lib/password-policy';
+import { webAnalyticsManager } from '@/lib/analytics-manager';
 
 // The iOS waitlist / pre-registration dialog and the list of supported
 // universities. The validation and both backend calls are the old landing
@@ -559,6 +560,11 @@ export function IosWaitlistModal({
       if (!response.ok) {
         throw new Error(data?.error?.message || 'ไม่สามารถลงทะเบียนได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
       }
+      webAnalyticsManager.track(
+        'ios_waitlist_submitted',
+        { university_id: selectedUni.id, source: 'landing_waitlist' },
+        'landing',
+      );
       setSuccessType('waitlist');
       setSuccess(true);
     } catch (err: any) {
@@ -645,6 +651,11 @@ export function IosWaitlistModal({
         }),
       }).catch(() => {});
 
+      webAnalyticsManager.track(
+        'sign_up',
+        { method: 'campus_email', university_id: selectedUni.id, source: 'landing_early_signup' },
+        'landing',
+      );
       setSuccessType('account');
       setSuccess(true);
     } catch (err: any) {

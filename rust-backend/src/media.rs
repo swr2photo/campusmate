@@ -341,21 +341,9 @@ pub async fn avatar(
     let services = services(&state)?;
     let jpeg = prepared(&services, body).await?;
     let key = format!("users/{}/avatar.jpg", user.uid);
-    let (mod_result, put_result) = tokio::join!(
-        moderate(&services, &jpeg),
-        put_profile_object(&services, &key, jpeg.clone(), "public, max-age=60")
-    );
-    if let Err(e) = require_allowed(&mod_result) {
-        let _ = services
-            .profile
-            .delete_object()
-            .bucket(&services.profile_bucket)
-            .key(&key)
-            .send()
-            .await;
-        return Err(e);
-    }
-    put_result?;
+    let mod_result = moderate(&services, &jpeg).await;
+    require_allowed(&mod_result)?;
+    put_profile_object(&services, &key, jpeg, "public, max-age=60").await?;
     let version = chrono::Utc::now().timestamp_millis();
     Ok(Json(
         json!({"url":format!("{}/{key}?v={version}", services.profile_origin)}),
@@ -373,26 +361,15 @@ pub async fn gallery(
     let services = services(&state)?;
     let jpeg = prepared(&services, body).await?;
     let key = format!("profile_gallery/{}/{}.jpg", user.uid, Uuid::new_v4());
-    let (mod_result, put_result) = tokio::join!(
-        moderate(&services, &jpeg),
-        put_profile_object(
-            &services,
-            &key,
-            jpeg.clone(),
-            "public, max-age=31536000, immutable"
-        )
-    );
-    if let Err(e) = require_allowed(&mod_result) {
-        let _ = services
-            .profile
-            .delete_object()
-            .bucket(&services.profile_bucket)
-            .key(&key)
-            .send()
-            .await;
-        return Err(e);
-    }
-    put_result?;
+    let mod_result = moderate(&services, &jpeg).await;
+    require_allowed(&mod_result)?;
+    put_profile_object(
+        &services,
+        &key,
+        jpeg,
+        "public, max-age=31536000, immutable",
+    )
+    .await?;
     Ok(Json(
         json!({"userId":user.uid,"url":format!("{}/{key}", services.profile_origin)}),
     ))
@@ -455,6 +432,8 @@ pub fn owned_profile_url(state: &AppState, url: &str, uid: &str) -> bool {
     let Some(services) = state.media.as_ref() else {
         return false;
     };
+    let canonical = crate::media_sign::strip_signed_cdn_url(url);
+    let url = canonical.as_str();
     let path = std::iter::once(services.profile_origin.as_str())
         .chain(
             std::env::var("PROFILE_MEDIA_ALIAS_ORIGINS")
@@ -478,10 +457,11 @@ pub fn owned_profile_url(state: &AppState, url: &str, uid: &str) -> bool {
 /// a new photo. This is only used against the caller's current profile values;
 /// newly introduced URLs still must pass `owned_profile_url`.
 pub fn same_profile_url(left: &str, right: &str) -> bool {
-    fn canonical(value: &str) -> &str {
-        value
+    fn canonical(value: &str) -> String {
+        let stripped = crate::media_sign::strip_signed_cdn_url(value);
+        stripped
             .find(['?', '#'])
-            .map_or(value, |index| &value[..index])
+            .map_or(stripped.clone(), |index| stripped[..index].to_owned())
     }
 
     canonical(left) == canonical(right)
@@ -578,7 +558,20 @@ pub async fn chat_upload_ticket(
     let services = services(state)?;
     let key = object_key(&room);
     if let Some((origin, secret)) = &services.worker {
-        return worker_ticket(origin, secret, &key, chrono::Utc::now().timestamp());
+        let mut ticket = worker_ticket(origin, secret, &key, chrono::Utc::now().timestamp())?;
+        if let Some(signer) = state.media_signer.as_ref() {
+            if let Some(download_url) = ticket.get("downloadUrl").and_then(Value::as_str) {
+                if let Ok(Some(signed)) = signer.sign_url(
+                    download_url,
+                    None,
+                    None,
+                    chrono::Utc::now().timestamp(),
+                ) {
+                    ticket["signedDownloadUrl"] = Value::String(signed);
+                }
+            }
+        }
+        return Ok(ticket);
     }
     let chat = services
         .chat

@@ -137,8 +137,8 @@ export default function KeyRestorePrompt() {
     >
       <ScrollView bounces={false} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.body}>
-          <View style={[styles.iconCircle, { backgroundColor: isDark ? 'rgba(24,168,120,0.18)' : 'rgba(24,168,120,0.12)' }]}>
-            <FeatureIcon color={KEY_COLOR} name="key.fill" size={28} />
+          <View style={styles.iconCircle}>
+            <FeatureIcon color={colors.ink} name="key.fill" size={30} />
           </View>
 
           <View style={styles.copy}>

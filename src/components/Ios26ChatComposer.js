@@ -160,7 +160,7 @@ export default function Ios26ChatComposer({
           {glass ? (
             <GlassBackground
               colorScheme={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFillObject}
+              style={StyleSheet.absoluteFill}
               variant="regular"
             />
           ) : null}
@@ -208,7 +208,7 @@ export default function Ios26ChatComposer({
           {glass ? (
             <GlassBackground
               colorScheme={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFillObject}
+              style={StyleSheet.absoluteFill}
               variant="regular"
             />
           ) : null}
@@ -333,7 +333,7 @@ export default function Ios26ChatComposer({
           }]}>
             {glass ? <GlassBackground
               colorScheme={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFillObject}
+              style={StyleSheet.absoluteFill}
               tintColor={isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.42)'}
               variant="regular"
             /> : null}

@@ -3,6 +3,8 @@ import { Heart, LockKeyhole, LogIn, MapPin, Menu, ShieldCheck, Smartphone, X } f
 import '@fontsource-variable/anuphan';
 import './landing/landing.css';
 import { IosWaitlistModal, PLAY_STORE_URL, type SupportedUniversity } from './landing/ios-waitlist';
+import { webAnalyticsManager } from './lib/analytics-manager';
+import { initGa4IfConsented, trackGa4PageView } from './lib/ga4';
 import { DiscoverScreen, Phone } from './landing/phone';
 import {
   ChatScene,
@@ -84,7 +86,17 @@ function AppLoginLink({ variant = 'blue', small = false }: { variant?: 'blue' | 
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => setSignedIn(hasWebSession()), []);
   return (
-    <a href="/app" className={`lp-btn lp-btn--${variant}${small ? ' lp-btn--sm' : ''}`}>
+    <a
+      href="/app"
+      onClick={() =>
+        webAnalyticsManager.track(
+          'landing_app_login_click',
+          { signed_in: signedIn, placement: small ? 'header' : 'cta' },
+          'landing',
+        )
+      }
+      className={`lp-btn lp-btn--${variant}${small ? ' lp-btn--sm' : ''}`}
+    >
       <LogIn size={small ? 16 : 22} aria-hidden />
       {signedIn ? 'เข้าใช้งานต่อ' : 'เข้าสู่ระบบ'}
     </a>
@@ -105,6 +117,13 @@ function PlayButton({ variant = 'solid', small = false }: { variant?: 'solid' | 
       href={PLAY_STORE_URL}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={() =>
+        webAnalyticsManager.track(
+          'landing_play_store_click',
+          { variant, placement: small ? 'header' : 'cta' },
+          'landing',
+        )
+      }
       className={`lp-btn lp-btn--${variant}${small ? ' lp-btn--sm' : ''}`}
     >
       <PlayIcon size={small ? 16 : 22} />
@@ -248,6 +267,7 @@ function Hero({ motion, dark, isIos, showHomeHint, onWaitlist }: { motion: boole
       <div ref={stageRef} className="lp-stick">
         <div className="lp-hero__bg" aria-hidden />
         <div className="lp-hero__grid" aria-hidden />
+        <div className="lp-hero__rings" aria-hidden />
         <canvas ref={canvasRef} className="lp-hero__canvas" aria-hidden />
         <div className="lp-hero__copy">
           <span className="lp-pill">
@@ -382,13 +402,23 @@ export function LandingPage() {
     };
   }, [motion, full]);
 
-  const openWaitlist = () => setWaitlistOpen(true);
+  useEffect(() => {
+    if (initGa4IfConsented()) {
+      trackGa4PageView('/', document.title);
+    }
+  }, []);
+
+  const openWaitlist = () => {
+    webAnalyticsManager.track('ios_waitlist_opened', { source: 'landing_cta' }, 'landing');
+    setWaitlistOpen(true);
+  };
   const [showHomeHint, setShowHomeHint] = useState(false);
   useEffect(() => {
     const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
     setShowHomeHint(isIos && !standalone);
   }, [isIos]);
   const pickUniversity = (uni: SupportedUniversity, picked?: string) => {
+    webAnalyticsManager.track('ios_waitlist_opened', { source: 'university_picker', university_id: uni.id }, 'landing');
     setUniId(uni.id);
     setDomain(picked || uni.primaryDomain);
     setWaitlistOpen(true);

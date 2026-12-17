@@ -42,7 +42,7 @@ function filterSave(saveMatchingPreferences, focused = true) {
     setSaving: value => events.push(['busy', value]), setSaveError: value => events.push(['error', value]),
     finishMatchingFilters, router: { dismissTo: href => events.push(['route', href]) },
     profile: { id: 'owner', matchingPreferences: {} }, activities: {}, ageMin: 18, ageMax: 25,
-    availabilityPeriods: {}, detailFilters: {}, sameFacultyOnly: false, faculty: 'all', genders: {},
+    availabilityPeriods: {}, detailFilters: {}, sameFacultyOnly: false, faculty: 'all', university: 'own', genders: {},
     distance: 25, showPace: false, paces: {}, requireAvailability: false, requirePhoto: true, weekdays: {}, years: {},
   });
   return { press: context.action, events, mounted };

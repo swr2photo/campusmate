@@ -16,24 +16,6 @@ fn ms(row: &sqlx::postgres::PgRow, column: &str) -> Value {
 }
 
 /// The signed-in user's own record in the shape of the legacy `users/{uid}`.
-/// Admins and accounts whose photo an admin approved may change the main
-/// photo without a fresh check: the admin review is the verification.
-async fn admin_approved_photo(state: &AppState, uid: &str) -> Result<bool, ApiError> {
-    if std::env::var("FACE_BYPASS_ADMIN_VERIFIED").as_deref() == Ok("true") {
-        return Ok(true);
-    }
-    let approved: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM user_photo_verifications
-           WHERE user_id=$1 AND status='VERIFIED'
-         )",
-    )
-    .bind(uid)
-    .fetch_one(&state.db)
-    .await?;
-    Ok(approved)
-}
-
 pub async fn my_profile(
     state: &AppState,
     headers: &HeaderMap,
@@ -69,7 +51,7 @@ pub async fn my_profile(
         ("visibilityMode", json!(row.get::<String, _>("visibility"))),
         ("role", json!(if is_admin { "admin" } else { &role })),
         ("isAdmin", json!(is_admin)),
-        ("isAdminVerified", json!(is_admin || admin_approved_photo(state, &user.uid).await?)),
+        ("isAdminVerified", json!(is_admin)),
         ("updatedAt", ms(&row, "updated_ms")),
         ("createdAt", ms(&row, "created_ms")),
     ] {
@@ -92,11 +74,8 @@ pub async fn save_profile(
 ) -> Result<Value, ApiError> {
     let user = auth::authenticate(state, headers).await?;
     crate::throttle(&state.db, "profile", &user.uid, 60).await?;
-    let is_env_bypass = std::env::var("FACE_BYPASS_ADMIN_VERIFIED").as_deref() == Ok("true");
     let is_admin = user.role == "admin"
-        || crate::admin::is_super_admin(&user.email, user.email_verified)
-        || is_env_bypass;
-    let is_admin_verified = is_admin || admin_approved_photo(state, &user.uid).await?;
+        || crate::admin::is_super_admin(&user.email, user.email_verified);
     let patch = data["patch"]
         .as_object()
         .ok_or_else(|| ApiError::invalid("ข้อมูลโปรไฟล์ไม่ถูกต้อง"))?
@@ -132,11 +111,12 @@ pub async fn save_profile(
     // Only the main photo this save leaves in place may not repeat in the
     // gallery. Comparing with the old one deleted it on a swap, where the
     // old main photo moves into the gallery.
+    let mut merged = Value::Object(merged);
+    crate::media_sign::canonicalize_profile_media_fields(&mut merged);
     let kept_avatar = merged
         .get("avatarUri")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let mut merged = Value::Object(merged);
     if let Some(gallery) = merged.get_mut("gallery").and_then(Value::as_array_mut) {
         let mut seen: Vec<String> = Vec::with_capacity(gallery.len());
         gallery.retain(|value| {
@@ -157,16 +137,38 @@ pub async fn save_profile(
         });
     }
     profiles::validate_profile_update(&merged, &current)?;
+    if let Some(faculty) = merged
+        .get("faculty")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if current.get("faculty").and_then(Value::as_str) != Some(faculty) {
+            crate::education::validate_faculty(&user.email, faculty)?;
+        }
+    }
+    if merged.get("campusId") != current.get("campusId") {
+        if let Some(campus) = merged.get("campusId") {
+            if !campus
+                .as_str()
+                .is_some_and(|id| crate::campus::belongs(&user.email, id))
+            {
+                return Err(ApiError::invalid("วิทยาเขตนี้ไม่ใช่ของมหาวิทยาลัยคุณ"));
+            }
+        }
+    }
     if let Some(selected) = merged.pointer("/matchingPreferences/university").and_then(Value::as_str).filter(|s| *s != "own") {
         let previous_university: Option<&str> = current.pointer("/matchingPreferences/university").and_then(Value::as_str);
+        let plus_config = policy::load_plus_features_config_conn(&mut tx).await;
         let record = sqlx::query_scalar::<_, Value>("SELECT record FROM entitlements WHERE user_id=$1 FOR SHARE")
             .bind(&user.uid)
             .fetch_optional(&mut *tx)
             .await?;
         let now_ms = Utc::now().timestamp_millis();
-        let has_passport = is_admin
-            || policy::has_plan_feature(record.as_ref(), "campusPassport", now_ms)
-            || policy::has_plan_feature(record.as_ref(), "advancedFilters", now_ms);
+        let passport_enabled = policy::is_plus_feature_enabled_in_config(Some(&plus_config), "campusPassport")
+            || policy::is_plus_feature_enabled_in_config(Some(&plus_config), "advancedFilters");
+        let has_passport = passport_enabled && (is_admin
+            || policy::has_configured_plan_feature(record.as_ref(), Some(&plus_config), "campusPassport", now_ms)
+            || policy::has_configured_plan_feature(record.as_ref(), Some(&plus_config), "advancedFilters", now_ms));
         if previous_university != Some(selected) && selected != crate::education::id(&user.email) && !has_passport {
             return Err(ApiError::plus_required("campusPassport"));
         }
@@ -219,14 +221,7 @@ pub async fn save_profile(
         || current.get("role").and_then(Value::as_str) == Some("user")
         || current.get("isAdmin").and_then(Value::as_bool) == Some(false);
 
-    let is_privileged_profile = !is_user_mode && (
-        is_admin
-        || is_admin_verified
-        || current.get("isAdmin").and_then(Value::as_bool).unwrap_or(false)
-        || current.get("role").and_then(Value::as_str) == Some("admin")
-    );
-
-    let may_change_photo = is_privileged_profile;
+    let may_change_photo = is_admin && !is_user_mode;
 
     if !may_change_photo
         && previous_avatar.is_some()
@@ -362,13 +357,20 @@ pub async fn activate_boost(
 ) -> Result<Value, ApiError> {
     let user = auth::authenticate(state, headers).await?;
     let now = Utc::now().timestamp_millis();
+    let plus_config = policy::load_plus_features_config(&state.db).await;
+    if !policy::is_plus_feature_enabled_in_config(Some(&plus_config), "profileBoost") {
+        return Err(ApiError::new(
+            "failed-precondition",
+            "สิทธิ์ Boost โปรไฟล์ถูกปิดใช้งานชั่วคราวโดยผู้ดูแลระบบ",
+        ));
+    }
     let entitlement: Option<Value> =
         sqlx::query_scalar("SELECT record FROM entitlements WHERE user_id=$1")
             .bind(&user.uid)
             .fetch_optional(&state.db)
             .await?;
     let is_admin = user.role == "admin" || crate::admin::is_super_admin(&user.email, user.email_verified);
-    if !is_admin && !policy::has_plan_feature(entitlement.as_ref(), "profileBoost", now) {
+    if !is_admin && !policy::has_configured_plan_feature(entitlement.as_ref(), Some(&plus_config), "profileBoost", now) {
         return Err(ApiError::plus_required("profileBoost"));
     }
     let mut tx = state.db.begin().await?;
@@ -378,14 +380,24 @@ pub async fn activate_boost(
         .await?
         .ok_or_else(|| ApiError::new("not-found", "ไม่พบโปรไฟล์"))?;
 
+    let current_boost_until = raw.get("boostUntil").and_then(Value::as_i64).unwrap_or(0);
+    if current_boost_until > now {
+        let hours_left = (((current_boost_until - now) as f64) / 3_600_000.0).ceil().max(1.0) as i64;
+        return Err(ApiError::invalid(format!(
+            "โปรไฟล์ของคุณกำลัง Boost อยู่แล้ว (ใช้งานได้อีก {hours_left} ชั่วโมง)"
+        )));
+    }
     let last_boost = raw.get("lastBoostAt").and_then(Value::as_i64).unwrap_or(0);
     const WEEK_MS: i64 = 7 * 86_400_000;
-    if !is_admin && (now - last_boost) < WEEK_MS && last_boost > 0 {
-        let days_left = (((WEEK_MS - (now - last_boost)) as f64) / 86_400_000.0).ceil() as i64;
-        return Err(ApiError::invalid(format!("คุณใช้สิทธิ์ Boost สัปดาห์นี้ไปแล้ว สามารถใช้ได้อีกใน {days_left} วัน")));
+    if last_boost > 0 && (now - last_boost) < WEEK_MS {
+        let days_left = (((WEEK_MS - (now - last_boost)) as f64) / 86_400_000.0).ceil().max(1.0) as i64;
+        return Err(ApiError::invalid(format!(
+            "คุณใช้สิทธิ์ Boost สัปดาห์นี้ไปแล้ว (1 วัน/สัปดาห์) ใช้ได้อีกครั้งใน {days_left} วัน"
+        )));
     }
 
     let boost_until = now + 24 * 3_600_000;
+    let next_boost_at = now + WEEK_MS;
     let mut updated_raw = raw.clone();
     updated_raw["boostUntil"] = json!(boost_until);
     updated_raw["lastBoostAt"] = json!(now);
@@ -398,7 +410,14 @@ pub async fn activate_boost(
     events::publish_one(&mut tx, &user.uid, "profile", Some(&user.uid)).await?;
     tx.commit().await?;
 
-    Ok(json!({"success": true, "boostUntil": boost_until, "lastBoostAt": now}))
+    Ok(json!({
+        "success": true,
+        "boostUntil": boost_until,
+        "lastBoostAt": now,
+        "nextBoostAt": next_boost_at,
+        "durationHours": 24,
+        "cooldownDays": 7
+    }))
 }
 
 pub async fn visibility_state(
@@ -481,13 +500,19 @@ pub async fn incoming_likes(
     .bind(&user.uid)
     .fetch_one(&state.db)
     .await?;
+    let plus_config = policy::load_plus_features_config(&state.db).await;
     let entitlement: Option<Value> =
         sqlx::query_scalar("SELECT record FROM entitlements WHERE user_id=$1")
             .bind(&user.uid)
             .fetch_optional(&state.db)
             .await?;
     let none = json!({"pendingCount":pending,"pendingLikes":[],"identitiesAvailable":false,"hasMore":false,"nextCursor":null});
-    if !policy::has_plan_feature(entitlement.as_ref(), "incomingLikeProfiles", now) {
+    if !policy::has_configured_plan_feature(
+        entitlement.as_ref(),
+        Some(&plus_config),
+        "incomingLikeProfiles",
+        now,
+    ) {
         return Ok(none);
     }
     let before: Option<i64> = match data["cursor"].as_str() {
@@ -521,8 +546,9 @@ pub async fn incoming_likes(
             .bind(&user.uid)
             .fetch_optional(&state.db)
             .await?;
-    if !policy::has_plan_feature(
+    if !policy::has_configured_plan_feature(
         latest.as_ref(),
+        Some(&plus_config),
         "incomingLikeProfiles",
         Utc::now().timestamp_millis(),
     ) {

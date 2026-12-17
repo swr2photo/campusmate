@@ -41,6 +41,7 @@ function makeClient(options = {}) {
     },
     Uint8Array,
     getMediaCacheKey,
+    compressUploadImage: async (uri) => ({ uri }),
     setTimeout: (callback) => { callback(); },
     FileSystem: fileSystem,
     Platform: { OS: 'android' },
@@ -174,13 +175,13 @@ test('video uploads never fall back to Firebase after R2 failure', async () => {
   const { upload, calls } = makeClient({ putResults: [403, 403, 403] });
   await assert.rejects(
     upload('file:///clip.mp4', { conversationId: 'conversation', mediaType: 'video', extension: 'mp4', conversationKey: new Uint8Array(32) }),
-    /อัปโหลดวิดีโอ/,
+    /อัปโหลดสื่อไปยังพื้นที่จัดเก็บไม่สำเร็จ/,
   );
   assert.equal(calls.uploadBytes, 0);
   assert.equal(calls.uploadString, 0);
 });
 
-test('image moderation fails before encryption and before any upload', async () => {
+test('image moderation fails before any upload and cleans up local encrypted temp file', async () => {
   const violation = new Error('Blocked image');
   const { upload, calls } = makeClient({ verifyImageSafety: async () => { throw violation; } });
   await assert.rejects(upload('file:///image.jpg', {
@@ -188,8 +189,8 @@ test('image moderation fails before encryption and before any upload', async () 
   }), (caught) => caught === violation);
   assert.equal(calls.puts.length, 0);
   assert.equal(calls.uploadBytes, 0);
-  assert.equal(calls.readBase64, 0);
-  assert.equal(calls.deleted.length, 0);
+  assert.equal(calls.uploadString, 0);
+  assert.equal(calls.deleted.length, calls.readBase64);
 });
 
 test('missing keys and encryption errors never upload plaintext through either provider', async () => {

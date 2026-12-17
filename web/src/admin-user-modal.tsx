@@ -502,7 +502,7 @@ export function AdminUserModal({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 8 }}>
-                      🎓 ข้อมูลรหัสนักศึกษาที่จับคู่กับคณะและวิทยาเขต ({resolvedAcademic.universityName || 'มหาวิทยาลัย'})
+                      ข้อมูลรหัสนักศึกษาที่จับคู่กับคณะและวิทยาเขต ({resolvedAcademic.universityName || 'มหาวิทยาลัย'})
                       {resolvedAcademic.isAutoDecodedFaculty && (
                         <span className="badge resolved" style={{ fontSize: 10, padding: '2px 7px' }}>
                           จับคู่อัตโนมัติจากรหัส {resolvedAcademic.facultyCode ? `(${resolvedAcademic.facultyCode})` : ''}
@@ -510,7 +510,7 @@ export function AdminUserModal({
                       )}
                     </div>
                     <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
-                      🆔 รหัสนักศึกษา: <strong>{resolvedAcademic.studentId || '—'}</strong> · คณะ:{' '}
+                      รหัสนักศึกษา: <strong>{resolvedAcademic.studentId || '—'}</strong> · คณะ:{' '}
                       <strong>{resolvedAcademic.faculty || '—'}</strong> · ชั้นปี:{' '}
                       <strong>{resolvedAcademic.year || '—'}</strong> · วิทยาเขต:{' '}
                       <strong>{resolvedAcademic.campus || '—'}</strong>
@@ -522,7 +522,7 @@ export function AdminUserModal({
                     style={{ fontSize: 12, padding: '6px 12px' }}
                     onClick={() => setEditingAcademic((v) => !v)}
                   >
-                    {editingAcademic ? 'ปิดการแก้ไข' : '✏️ แก้ไขรหัสนักศึกษา / คณะ'}
+                    {editingAcademic ? 'ปิดการแก้ไข' : 'แก้ไขรหัสนักศึกษา / คณะ'}
                   </button>
                 </div>
 
@@ -573,7 +573,7 @@ export function AdminUserModal({
                         style={{ fontSize: 12, padding: '6px 12px' }}
                         onClick={handleAutoDecodeAcademicDraft}
                       >
-                        ⚡ ดึงคณะและชั้นปีจากรหัสนักศึกษาอัตโนมัติ
+                        ดึงคณะและชั้นปีจากรหัสนักศึกษาอัตโนมัติ
                       </button>
                       <button
                         type="button"
@@ -582,7 +582,7 @@ export function AdminUserModal({
                         style={{ fontSize: 12, padding: '6px 14px' }}
                         onClick={handleSaveAcademicDraft}
                       >
-                        {savingAcademic ? 'กำลังบันทึก...' : '💾 บันทึกข้อมูลนักศึกษา'}
+                        {savingAcademic ? 'กำลังบันทึก...' : 'บันทึกข้อมูลนักศึกษา'}
                       </button>
                     </div>
                   </div>
@@ -869,7 +869,7 @@ export function AdminUserModal({
                     สิทธิ์ผู้ดูแลระบบ (Admin Privileges)
                   </h3>
                   <span className={`badge ${account.isAdmin ? 'reviewing' : 'pending'}`}>
-                    {account.isAdmin ? '👑 ผู้ดูแลระบบ' : '👤 ผู้ใช้ทั่วไป'}
+                    {account.isAdmin ? 'ผู้ดูแลระบบ' : 'ผู้ใช้ทั่วไป'}
                   </span>
                 </div>
                 <p className="muted" style={{ margin: '0 0 14px', fontSize: 13, lineHeight: 1.5 }}>

@@ -107,6 +107,8 @@ for (const file of detailFiles) test(`${file}: opening an existing match does no
     ensureConversation: async () => { opens++; return 'existing-room'; }, withTimeout,
     sendActivityInvite: () => { throw new Error('Opening must not send an invitation'); },
     router: { replace: next => { route = next; } }, onToast() {},
+    captureMatchSession: () => 1, celebrateMatch: () => false, isMatchSessionCurrent: () => true,
+    AnalyticsManager: { track() {} },
   });
   const first = run('like');
   const duplicate = run('like');

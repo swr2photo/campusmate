@@ -59,7 +59,13 @@ export function getOrCreateWebIdentity(userId: string): EncryptionIdentity {
   }
 
   const keyPair = nacl.box.keyPair();
-  const randomSuffix = Math.random().toString(36).substring(2, 10);
+  const randomBytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(randomBytes);
+  } else {
+    randomBytes.set(nacl.randomBytes(6));
+  }
+  const randomSuffix = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const deviceId = `web_${Date.now().toString(36)}_${randomSuffix}`;
   const identity: EncryptionIdentity = {
     deviceId,
@@ -250,13 +256,21 @@ export async function ensureConversationKey(
   return null;
 }
 
-/** Plaintext envelope shared with the mobile client (text, media, reply snapshot). */
+/** Plaintext envelope shared with the mobile client (text, media, track, reply snapshot). */
 export type MessageContent = {
   text: string;
   mediaType?: string;
   mediaUrl?: string;
   audioDuration?: number;
   audioMimeType?: string;
+  trackId?: string;
+  trackName?: string;
+  artists?: string;
+  albumArt?: string;
+  previewUrl?: string;
+  externalUrl?: string;
+  previewStartMs?: number;
+  previewEndMs?: number;
   replyTo?: ReplySnapshot;
 };
 
@@ -266,6 +280,7 @@ export type ReplySnapshot = {
   text: string;
   mediaType?: string;
   mediaUrl?: string;
+  trackName?: string;
 };
 
 export function encryptMessage(

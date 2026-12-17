@@ -199,11 +199,11 @@ async function uploadToPlayStore() {
             releaseNotes: [
               {
                 language: 'th',
-                text: `อัปเดตเวอร์ชัน ${appVersion}: ปรับปรุงประสิทธิภาพและเสถียรภาพการทำงานของระบบห้องแชตและโปรไฟล์`,
+                text: `อัปเดตเวอร์ชัน ${appVersion}: ยกเครื่อง UI และอนิเมชั่นบน Android ใหม่ให้เรียบหรูขึ้น โฟกัสเฉพาะปุ่มที่ปัดพร้อมเปลี่ยนสีทันที เครื่องมือแต่งรูปและแถบเลื่อนวันที่ในแชตโฉมใหม่ โหลดโปรไฟล์ไวขึ้น และปรับปรุงการใช้ RAM/GPU ให้ลื่นไหลกว่าเดิม`,
               },
               {
                 language: 'en-US',
-                text: `Version ${appVersion}: Performance and stability improvements for chat and user profile.`,
+                text: `Version ${appVersion}: Major Android UI & performance upgrade featuring focused color-shifting swipe animations, redesigned monochrome studio photo editor and chat media date scrubber, faster direct profile loading, and reduced RAM/GPU usage.`,
               },
             ],
           },

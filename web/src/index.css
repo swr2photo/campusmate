@@ -11,6 +11,8 @@
 }
 
 :root {
+  /* Screen height left under a site notice banner; FaceUpgradeBanner sets --cm-notice-h. */
+  --cm-app-h: calc(100dvh - var(--cm-notice-h, 0px));
   --background: #f7f7f8;
   --foreground: #25272b;
   --card: #ffffff;
@@ -163,13 +165,13 @@ html {
 
 /* Discovery deck: one card size drives the card, the action bar and the stack peek */
 .cm-deck {
-  --cm-card-h: clamp(380px, calc(100dvh - 228px), 660px);
+  --cm-card-h: clamp(380px, calc(var(--cm-app-h) - 228px), 660px);
   --cm-card-w: min(100%, calc(var(--cm-card-h) * 0.7));
 }
 
 /* The location prompt above the deck takes ~60px; the card gives it back. */
 .cm-deck.cm-deck--banner {
-  --cm-card-h: clamp(360px, calc(100dvh - 292px), 620px);
+  --cm-card-h: clamp(360px, calc(var(--cm-app-h) - 292px), 620px);
 }
 
 @media (min-width: 768px) {
@@ -234,6 +236,60 @@ html {
 
 .cm-burst {
   animation: cm-burst 520ms ease-out forwards;
+}
+
+/* Streak pet (app/streakArt.tsx), matching the phone app's Reanimated motion. */
+@keyframes cm-pet-burst {
+  from { opacity: 1; transform: translate(0, 0) scale(0.5) rotate(0deg); }
+  to { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.2) rotate(var(--spin)); }
+}
+
+.cm-pet-burst {
+  animation: cm-pet-burst 620ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+
+/* Care strip: FadeInDown on the way in, FadeOutDown on the way out. */
+@keyframes cm-rise-in {
+  from { opacity: 0; transform: translateY(25px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes cm-sink-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(25px); }
+}
+
+.cm-rise-in {
+  animation: cm-rise-in 260ms ease-out both;
+}
+
+.cm-sink-out {
+  animation: cm-sink-out 200ms ease-in both;
+}
+
+/* Pet sheet: slides up from the bottom on phones, pops in when centred. */
+@keyframes cm-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+
+@keyframes cm-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.cm-sheet-up {
+  animation: cm-sheet-up 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (min-width: 640px) {
+  .cm-sheet-up {
+    animation: cm-pop 320ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+}
+
+.cm-backdrop-in {
+  animation: cm-backdrop-in 220ms ease-out both;
 }
 
 /* First-run profile setup: each step slides in from the side it came from. */

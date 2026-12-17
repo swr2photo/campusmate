@@ -82,10 +82,28 @@ export function featuresForPlan(plan) {
   return Object.fromEntries(Object.keys(base).map((feature) => [feature, hasFeature(plan, feature)]));
 }
 
+/** Applies admin-configured Plus feature flags onto a base plan or server feature snapshot. */
+export function resolveFeatures(plan, serverFeatures, plusConfig, isAdmin = false) {
+  const base = featuresForPlan(isAdmin ? PLAN_PLUS : plan);
+  const out = {};
+  for (const key of Object.keys(base)) {
+    const adminAllowed = plusConfig && typeof plusConfig === 'object' && own(plusConfig, key)
+      ? plusConfig[key] !== false
+      : true;
+    const enabledForUser = isAdmin
+      ? true
+      : serverFeatures && typeof serverFeatures === 'object' && own(serverFeatures, key)
+        ? serverFeatures[key] === true
+        : base[key];
+    out[key] = adminAllowed && enabledForUser;
+  }
+  return out;
+}
+
 /** Client mirror of the server's isPlusActive(): server-verified RevenueCat entitlement that has not expired. */
 export function isPlusRecord(record, now = Date.now()) {
   return Boolean(record)
-    && (record.source === 'revenuecat' || record.source === 'admin_grant')
+    && (record.source === 'revenuecat' || record.source === 'admin_grant' || record.source === 'promo_grant')
     && record.entitlementId === PLUS_ENTITLEMENT_ID
     && Number.isSafeInteger(record.activeUntil) && record.activeUntil > now
     && Number.isSafeInteger(record.verifiedAt) && record.verifiedAt > 0;

@@ -1,6 +1,7 @@
 import Text from '../src/components/AppText';
 import React, { useEffect } from 'react';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
+import { SkeletonBox } from '../src/components/LikesSkeleton';
 import { useRouter } from 'expo-router';
 
 export default function SpotifyCallbackScreen() {
@@ -21,7 +22,7 @@ export default function SpotifyCallbackScreen() {
 
   return (
     <View style={styles.container}>
-      <ActivityIndicator size="large" color="#1DB954" />
+      <SkeletonBox width={56} height={56} borderRadius={28} />
       <Text style={styles.text}>กำลังกลับเข้าสู่แอป...</Text>
     </View>
   );

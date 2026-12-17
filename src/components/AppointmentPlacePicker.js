@@ -429,8 +429,8 @@ export default function AppointmentPlacePicker({ visible, spots = [], campus, in
             {remote.map((place) => (
               <Pressable accessibilityRole="button" key={place.placeId} onPress={() => selectRemote(place)}
                 style={[styles.result, { backgroundColor: colors.card, borderColor: colors.line }]}>
-                <View style={[styles.remoteIcon, { backgroundColor: colors.primarySoft }]}>
-                  <FeatureIcon color={colors.primary} name="magnifyingglass" size={18} />
+                <View style={styles.remoteIcon}>
+                  <FeatureIcon color={colors.ink} name="magnifyingglass" size={18} />
                 </View>
                 <Text numberOfLines={2} style={[styles.resultName, styles.resultCopy, { color: colors.ink }]}>{place.name}</Text>
                 <FeatureIcon color={colors.inkMuted} name="chevron.right" size={16} />
@@ -448,7 +448,7 @@ export default function AppointmentPlacePicker({ visible, spots = [], campus, in
             <Animated.View accessibilityLiveRegion="polite" entering={reduceMotion ? undefined : FadeIn.duration(SWAP_FADE_MS)} key={selection.id} style={styles.selectedRow}>
               <View style={styles.selectedPhoto}>
                 {isPin ? (
-                  <View style={[styles.pinIcon, { backgroundColor: colors.primarySoft }]}><FeatureIcon color={colors.primary} name="mappin.and.ellipse" size={20} /></View>
+                  <View style={styles.pinIcon}><FeatureIcon color={colors.ink} name="mappin.and.ellipse" size={22} /></View>
                 ) : <PlacePhoto showCredit={false} spot={selection} style={StyleSheet.absoluteFill} />}
               </View>
               <View style={styles.resultCopy}>

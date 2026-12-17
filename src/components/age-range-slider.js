@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -49,6 +49,7 @@ export default function AgeRangeSlider({ minValue, maxValue, onChangeMin, onChan
   const lowAge = useSharedValue(low);
   const highAge = useSharedValue(high);
   const trackWidth = useSharedValue(0);
+  const [layoutWidth, setLayoutWidth] = useState(0);
   const activeThumb = useSharedValue(0);
   const startAge = useSharedValue(0);
   const dragWidth = useSharedValue(0);
@@ -153,17 +154,22 @@ export default function AgeRangeSlider({ minValue, maxValue, onChangeMin, onChan
       activeThumb.set(0);
     }), [inactive, lower, upper, trackWidth, lowAge, highAge, activeThumb, startAge, dragWidth, interaction, reportMin, reportMax]);
 
+  useEffect(() => {
+    if (layoutWidth > 0) trackWidth.set(layoutWidth);
+  }, [layoutWidth, trackWidth]);
+
   const activeTrackStyle = useAnimatedStyle(() => {
-    const left = valueOffset(lowAge.get(), lower, upper, trackWidth.get());
-    const right = valueOffset(highAge.get(), lower, upper, trackWidth.get());
+    const width = trackWidth.get() || layoutWidth;
+    const left = valueOffset(lowAge.get(), lower, upper, width);
+    const right = valueOffset(highAge.get(), lower, upper, width);
     return { width: Math.max(0, right - left), transform: [{ translateX: left }] };
   });
   const minThumbStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: valueOffset(lowAge.get(), lower, upper, trackWidth.get()) }],
+    transform: [{ translateX: valueOffset(lowAge.get(), lower, upper, trackWidth.get() || layoutWidth) }],
     zIndex: activeThumb.get() === 1 ? 2 : 1,
   }));
   const maxThumbStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: valueOffset(highAge.get(), lower, upper, trackWidth.get()) }],
+    transform: [{ translateX: valueOffset(highAge.get(), lower, upper, trackWidth.get() || layoutWidth) }],
     zIndex: activeThumb.get() === 2 ? 2 : 1,
   }));
 
@@ -180,13 +186,19 @@ export default function AgeRangeSlider({ minValue, maxValue, onChangeMin, onChan
     reportMax(value);
   };
 
+  const handleLayout = useCallback(({ nativeEvent: { layout } }) => {
+    const nextWidth = Math.max(0, layout.width - TOUCH_SIZE);
+    trackWidth.set(nextWidth);
+    setLayoutWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+  }, [trackWidth]);
+
   return <GestureDetector gesture={pan}>
     <View
       accessible={false}
-      onLayout={({ nativeEvent: { layout } }) => trackWidth.set(Math.max(0, layout.width - TOUCH_SIZE))}
+      onLayout={handleLayout}
       style={[styles.slider, inactive && styles.disabled]}
     >
-      <View pointerEvents="none" style={[styles.track, { right: TOUCH_SIZE / 2, backgroundColor: colors.surfaceRaised }]} />
+      <View pointerEvents="none" style={[styles.track, { right: TOUCH_SIZE / 2, backgroundColor: colors.primarySoft || colors.surfaceRaised }]} />
       <Animated.View pointerEvents="none" style={[styles.track, { backgroundColor: colors.primary }, activeTrackStyle]} />
       <Animated.View
         accessible
@@ -197,7 +209,7 @@ export default function AgeRangeSlider({ minValue, maxValue, onChangeMin, onChan
         accessibilityActions={[{ name: 'increment', label: 'เพิ่มอายุขั้นต่ำ' }, { name: 'decrement', label: 'ลดอายุขั้นต่ำ' }]}
         onAccessibilityAction={adjustMin}
         style={[styles.touchTarget, minThumbStyle]}
-      ><View style={[styles.thumb, { borderColor: colors.line }]} /></Animated.View>
+      ><View style={[styles.thumb, Platform.OS === 'android' ? { borderColor: colors.primary, borderWidth: 2.5 } : { borderColor: colors.line }]} /></Animated.View>
       <Animated.View
         accessible
         accessibilityLabel="อายุสูงสุด"
@@ -207,15 +219,17 @@ export default function AgeRangeSlider({ minValue, maxValue, onChangeMin, onChan
         accessibilityActions={[{ name: 'increment', label: 'เพิ่มอายุสูงสุด' }, { name: 'decrement', label: 'ลดอายุสูงสุด' }]}
         onAccessibilityAction={adjustMax}
         style={[styles.touchTarget, maxThumbStyle]}
-      ><View style={[styles.thumb, { borderColor: colors.line }]} /></Animated.View>
+      ><View style={[styles.thumb, Platform.OS === 'android' ? { borderColor: colors.primary, borderWidth: 2.5 } : { borderColor: colors.line }]} /></Animated.View>
     </View>
   </GestureDetector>;
 }
 
+const TRACK_HEIGHT = Platform.OS === 'android' ? 8 : 4;
+
 const styles = StyleSheet.create({
   slider: { width: '100%', height: TOUCH_SIZE },
   disabled: { opacity: 0.45 },
-  track: { position: 'absolute', left: TOUCH_SIZE / 2, top: (TOUCH_SIZE - 4) / 2, height: 4, borderRadius: 2 },
+  track: { position: 'absolute', left: TOUCH_SIZE / 2, top: (TOUCH_SIZE - TRACK_HEIGHT) / 2, height: TRACK_HEIGHT, borderRadius: TRACK_HEIGHT / 2 },
   touchTarget: { position: 'absolute', left: 0, top: 0, width: TOUCH_SIZE, height: TOUCH_SIZE, alignItems: 'center', justifyContent: 'center' },
-  thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: THUMB_SIZE / 2, borderWidth: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF', boxShadow: '0 2px 5px rgba(0,0,0,0.17)' },
+  thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: THUMB_SIZE / 2, borderWidth: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF', boxShadow: '0 2px 6px rgba(0,0,0,0.20)' },
 });

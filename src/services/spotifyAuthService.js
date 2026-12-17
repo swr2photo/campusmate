@@ -34,17 +34,18 @@ const STORE_KEY_EXPIRES = 'spotify_token_expires';
 const STORE_KEY_PREMIUM = 'spotify_is_premium';
 const STORE_KEY_USER = 'spotify_user_display';
 
+import * as Crypto from 'expo-crypto';
+
 // ── PKCE Helpers ─────────────────────────────────────────────────
 function generateRandomString(length) {
   const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+  const bytes = Crypto.getRandomBytes(length);
   let text = '';
   for (let i = 0; i < length; i++) {
-    text += possible.charAt(Math.floor(Math.random() * possible.length));
+    text += possible.charAt(bytes[i] % possible.length);
   }
   return text;
 }
-
-import * as Crypto from 'expo-crypto';
 
 async function generateCodeChallenge(codeVerifier) {
   const base64Hash = await Crypto.digestStringAsync(

@@ -114,7 +114,7 @@ export function SafetyMenu({ target }: { target: SafetyTarget }) {
         <div
           role="dialog"
           aria-label="ความปลอดภัยของผู้ใช้"
-          className="absolute right-0 top-11 z-40 w-72 rounded-2xl border border-border bg-card p-3 text-sm shadow-xl"
+          className="absolute right-0 top-11 z-[1000] w-72 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-3 text-sm text-foreground shadow-[0_12px_32px_rgba(15,23,42,0.16)]"
         >
           {mode === 'menu' ? (
             <div className="flex flex-col gap-1">

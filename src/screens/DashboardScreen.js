@@ -84,8 +84,8 @@ function ShortcutCard({ badge, colors, onPress, shortcut }) {
     <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.shortcutCardWrapper, pressed && styles.pressed]}>
       <IosLikeCard style={styles.shortcutCard}>
         <View style={styles.shortcutTopRow}>
-          <View style={[styles.shortcutIcon, { backgroundColor: soft }]}>
-            <FeatureIcon color={accent} name={shortcut.icon} size={23} />
+          <View style={styles.shortcutIcon}>
+            <FeatureIcon color={colors.ink} name={shortcut.icon} size={24} />
           </View>
           {badge > 0 ? <Text style={[styles.badge, { backgroundColor: soft, color: accent }]}>{badge > 99 ? '99+' : badge}</Text> : null}
         </View>

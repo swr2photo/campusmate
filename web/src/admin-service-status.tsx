@@ -41,7 +41,7 @@ const normalizeList = (value: any): string[] => {
   return [];
 };
 
-export async function fetchMaintenanceWithAllowlist(api: (op: string, data?: Row) => Promise<Row>) {
+export async function fetchMaintenanceWithAllowlist(api: (op: string, data?: Row) => Promise<Row>): Promise<Row> {
   const next = await api('serviceStatus');
   const maint = next?.maintenance || {};
   let allowedUids = normalizeList(maint.allowedUids);
@@ -233,7 +233,6 @@ export function AdminServiceStatus({ api, refreshKey, onNotice, onError, onOpenF
   const level = LEVELS[status.level] || LEVELS.quiet;
   const recent = status.lastFiveMinutes || {};
   const minutes: Row[] = status.minutes || [];
-  const peak = Math.max(1, ...minutes.map((m) => m.total || 0));
   const auto = status.autoProtect || {};
   const live = data.maintenance?.enabled;
 

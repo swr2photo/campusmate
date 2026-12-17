@@ -10,7 +10,10 @@ import com.amplifyframework.auth.AWSCredentialsProvider
 import com.amplifyframework.auth.AWSTemporaryCredentials
 import com.amplifyframework.auth.AuthException
 import com.amplifyframework.core.Consumer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import com.amplifyframework.ui.liveness.ui.FaceLivenessDetector
+import com.amplifyframework.ui.liveness.ui.LivenessColorScheme
 
 // AWS API is pinned in build.gradle. A compile pass still needs device QA.
 class LivenessActivity : ComponentActivity() {
@@ -44,27 +47,34 @@ class LivenessActivity : ComponentActivity() {
       }
     }
     setContent {
-      FaceLivenessDetector(
-        sessionId = request.sessionId,
-        region = request.region,
-        credentialsProvider = provider,
-        onComplete = {
-          LivenessRequest.finish(request, null)
-          finish()
-        },
-        onError = { error ->
-          val name = error::class.simpleName.orEmpty()
-          LivenessRequest.finish(request,
-            when {
-              name.contains("UserCancelled") -> "CANCELLED"
-              name.contains("CameraPermission") -> "CAMERA_UNAVAILABLE"
-              name.contains("SessionTimedOut") || name.contains("SessionNotFound") -> "SESSION_EXPIRED"
-              else -> "SERVICE_UNAVAILABLE"
-            },
-          )
-          finish()
-        },
-      )
+      // AWS's own colors with CampusMate's blue for buttons and the oval.
+      val scheme = LivenessColorScheme.default().copy(primary = Color(0xFF2869C7), onPrimary = Color.White)
+      MaterialTheme(colorScheme = scheme) {
+        FaceLivenessDetector(
+          sessionId = request.sessionId,
+          region = request.region,
+          credentialsProvider = provider,
+          // The app's consent screen already showed the instructions and the
+          // flashing-light warning, so open straight into the camera check.
+          disableStartView = true,
+          onComplete = {
+            LivenessRequest.finish(request, null)
+            finish()
+          },
+          onError = { error ->
+            val name = error::class.simpleName.orEmpty()
+            LivenessRequest.finish(request,
+              when {
+                name.contains("UserCancelled") -> "CANCELLED"
+                name.contains("CameraPermission") -> "CAMERA_UNAVAILABLE"
+                name.contains("SessionTimedOut") || name.contains("SessionNotFound") -> "SESSION_EXPIRED"
+                else -> "SERVICE_UNAVAILABLE"
+              },
+            )
+            finish()
+          },
+        )
+      }
     }
   }
 

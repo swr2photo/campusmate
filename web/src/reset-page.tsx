@@ -4,9 +4,12 @@ import {
   CircleAlert,
   Eye,
   EyeOff,
+  Globe,
+  Home,
   Loader2,
   LockKeyhole,
   ShieldCheck,
+  Smartphone,
 } from 'lucide-react';
 import {
   confirmPasswordReset,
@@ -25,7 +28,8 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { HostedShell } from '@/components/brand-shell';
+import { HostedShell, HostedSteps } from '@/components/brand-shell';
+import { SkeletonLines } from '@/components/ui/skeleton';
 import { auth } from '@/lib/firebase';
 import { cn } from '@/lib/utils';
 import {
@@ -189,11 +193,16 @@ export function ResetPage() {
         ? 'กำลังตรวจสอบลิงก์จากอีเมล CampusMate'
         : 'ไม่สามารถใช้ลิงก์นี้ได้';
 
+  const isInvalid = status === 'invalid';
+
   return (
     <HostedShell
       eyebrow="ความปลอดภัยของบัญชี"
-      title="ตั้งรหัสผ่านใหม่"
+      title={isInvalid ? 'ลิงก์ตั้งรหัสผ่านไม่พร้อมใช้งาน' : 'ตั้งรหัสผ่านใหม่'}
       description={description}
+      badgeText={isInvalid ? 'ลิงก์ไม่ถูกต้อง' : 'การเชื่อมต่อปลอดภัย'}
+      badgeTone={isInvalid ? 'destructive' : 'default'}
+      badgeIcon={isInvalid ? <CircleAlert className="size-3.5" aria-hidden /> : undefined}
       footer={
         <>
           ลิงก์นี้ใช้ได้ครั้งเดียวและมีระยะเวลาจำกัด หากไม่ได้เป็นผู้ขอ สามารถปิดหน้านี้ได้
@@ -204,15 +213,75 @@ export function ResetPage() {
     >
       <Card className="mt-8">
         {status === 'success' ? (
-          <CardHeader className="items-center text-center">
-            <div className="mb-2 flex size-12 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
-              <ShieldCheck className="size-6" />
+          <CardContent className="grid justify-items-center gap-4 p-8 text-center">
+            <div className="flex size-14 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+              <ShieldCheck className="size-7" />
             </div>
             <CardTitle>บันทึกรหัสผ่านแล้ว</CardTitle>
-            <CardDescription>
-              เปิดแอป CampusMate แล้วเข้าสู่ระบบด้วยรหัสผ่านใหม่ ลิงก์นี้ใช้ไม่ได้ซ้ำอีก
+            <CardDescription className="max-w-sm">
+              เปิดแอปหรือเว็บแอป CampusMate แล้วเข้าสู่ระบบด้วยรหัสผ่านใหม่ ลิงก์นี้จะไม่สามารถใช้งานซ้ำได้อีก
             </CardDescription>
-          </CardHeader>
+            <div className="mt-2 flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
+              <Button asChild size="lg" className="w-full sm:w-auto">
+                <a href="campusmate://">
+                  <Smartphone className="size-4" aria-hidden />
+                  เปิดแอป CampusMate
+                </a>
+              </Button>
+              <Button asChild variant="outline" size="lg" className="w-full sm:w-auto">
+                <a href="/app">
+                  <Globe className="size-4" aria-hidden />
+                  เข้าสู่ระบบบนเว็บ
+                </a>
+              </Button>
+            </div>
+          </CardContent>
+        ) : status === 'invalid' ? (
+          <>
+            <CardHeader>
+              <div className="flex items-center gap-2 text-destructive">
+                <CircleAlert className="size-4" />
+                <span className="text-xs font-semibold tracking-wider">ลิงก์ไม่ถูกต้องหรือหมดอายุ</span>
+              </div>
+              <CardTitle className="text-base">ไม่สามารถตั้งรหัสผ่านจากลิงก์นี้ได้</CardTitle>
+              <CardDescription>
+                ลิงก์รีเซ็ตรหัสผ่านใช้ได้เพียงครั้งเดียวและมีอายุจำกัด กรุณาขอลิงก์ใหม่จากหน้าเข้าสู่ระบบ
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-5">
+              <Alert variant="destructive">
+                <CircleAlert className="size-4" />
+                <AlertDescription>{error || 'ไม่พบรหัสอ้างอิงสำหรับตั้งรหัสผ่านใหม่ กรุณากดลิงก์จากอีเมลล่าสุดอีกครั้ง'}</AlertDescription>
+              </Alert>
+              <HostedSteps
+                items={[
+                  { label: 'เปิดหน้าเข้าสู่ระบบในแอปหรือเว็บแอป CampusMate' },
+                  { label: 'กด "ลืมรหัสผ่าน" เพื่อส่งลิงก์รีเซ็ตฉบับใหม่' },
+                  { label: 'เปิดลิงก์จากอีเมลฉบับล่าสุดทันที' },
+                ]}
+              />
+              <div className="flex flex-wrap gap-2.5">
+                <Button asChild size="lg" className="flex-1">
+                  <a href="/app">
+                    <Globe className="size-4" aria-hidden />
+                    ไปหน้าเข้าสู่ระบบ
+                  </a>
+                </Button>
+                <Button asChild variant="outline" size="lg" className="flex-1">
+                  <a href="campusmate://">
+                    <Smartphone className="size-4" aria-hidden />
+                    เปิดแอป CampusMate
+                  </a>
+                </Button>
+                <Button asChild variant="ghost" size="lg" className="w-full sm:w-auto">
+                  <a href="/">
+                    <Home className="size-4" aria-hidden />
+                    หน้าหลัก
+                  </a>
+                </Button>
+              </div>
+            </CardContent>
+          </>
         ) : (
           <>
             <CardHeader>
@@ -227,12 +296,7 @@ export function ResetPage() {
             </CardHeader>
             <CardContent>
               {status === 'loading' ? (
-                <div role="status" aria-busy="true" className="cm-skeleton-stack"><span className="sr-only">กำลังตรวจสอบลิงก์…</span><span className="cm-skeleton" /><span className="cm-skeleton" /><span className="cm-skeleton" /></div>
-              ) : status === 'invalid' ? (
-                <Alert variant="destructive">
-                  <CircleAlert />
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
+                <SkeletonLines lines={3} className="py-2" />
               ) : (
                 <form className="grid gap-5" onSubmit={handleSubmit} noValidate>
                   <PasswordField

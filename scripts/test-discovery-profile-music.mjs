@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
-import { formatDiscoveryWait, getProfilePhotos, getDiscoverySummary, getUniqueProfileTracks } from '../src/utils/discoveryPresentation.js';
+import { formatDiscoveryWait, getDiscoveryInfoSections, getProfilePhotos, getDiscoverySummary, getUniqueProfileTracks } from '../src/utils/discoveryPresentation.js';
 import { canUseTrackPreview, getPlaybackRange, isReliablePreviewUrl, pickItunesPreview, previewFitsProviderClip, spotifyListenUrl } from '../src/utils/trackPlayback.js';
 
 const require = createRequire(import.meta.url), babel = require('@babel/core');
@@ -115,6 +115,7 @@ test('returning from a profile recreates the iOS photo host while keeping the sa
     // Live status badge, real match score and Spotify card added to the card.
     statusBadgeFor: () => null, AnimatedStatusBadge: 'StatusBadge', SpotifyMiniPlayer: 'MiniPlayer',
     getDiscoverySummary: () => ({ score: null }),
+    getProfileUniversityLabel: () => '', getDiscoveryInfoSections: () => [], DiscoveryInfoBox: 'InfoBox',
   });
   const candidate = { id: 'same-profile', name: 'Test', gallery: ['https://cdn.example/gallery.jpg'] };
   let opened = 0, rewound = 0;
@@ -152,6 +153,20 @@ test('returning from a profile recreates the iOS photo host while keeping the sa
   h.close();
 });
 
+test('discovery info sections keep only details missing from the card chips, grouped by topic', () => {
+  const sections = getDiscoveryInfoSections({
+    faculty: 'วิศวกรรมศาสตร์', year: 'ปี 2', age: 20, gender: 'female',
+    activities: ['gym'], activity: ['gym'], tags: ['gym', 'cafe'],
+    favoriteTracks: [{ id: 't1', name: 'Song', artists: 'Artist' }, { id: 't1', name: 'Song', artists: 'Artist' }],
+    spotifyTopArtists: ['Top Artist'], bio: 'สวัสดี', matchReasons: ['ชอบดนตรีเหมือนกัน'],
+  });
+  assert.deepEqual(sections.map(section => section.title), ['ข้อมูลส่วนตัว', 'ความชอบ', 'ความสนใจ', 'เพลง', 'อื่น ๆ']);
+  assert.deepEqual(sections[0].rows.map(row => row.label), ['อายุ', 'เพศ']);
+  assert.equal(sections.flatMap(section => section.rows).some(row => ['คณะ', 'ชั้นปี', 'มหาวิทยาลัย'].includes(row.label)), false);
+  assert.equal(sections[3].rows.length, 2);
+  assert.equal(sections[4].rows[0].value, 'สวัสดี');
+  assert.deepEqual(getDiscoveryInfoSections({}), []);
+});
 test('five-minute countdown rounds up, never becomes negative, and uses an absolute deadline', () => {
   assert.equal(formatDiscoveryWait(300000, 0), '05:00');
   assert.equal(formatDiscoveryWait(300000, 60100), '04:00');

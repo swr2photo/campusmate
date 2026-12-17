@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { STATUS_STYLES, StatusGlyph } from './AnimatedStatusBadge';
+import { useTheme } from '../../theme';
 
 /**
  * Ring around an avatar that shows status: a rippling mint ring when online,
@@ -9,6 +10,7 @@ import { STATUS_STYLES, StatusGlyph } from './AnimatedStatusBadge';
  * Wraps any avatar element passed as children.
  */
 export default function AvatarStatusRing({ status, size = 48, children, ringWidth = 2.5 }) {
+  const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const meta = status ? STATUS_STYLES[status] || STATUS_STYLES.online : null;
   const ripple = useSharedValue(0);
@@ -30,7 +32,7 @@ export default function AvatarStatusRing({ status, size = 48, children, ringWidt
       ) : null}
       <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden' }}>{children}</View>
       {meta && status !== 'online' ? (
-        <View style={[styles.badge, { width: badge, height: badge, borderRadius: badge / 2, backgroundColor: meta.color }]}>
+        <View style={[styles.badge, { width: badge, height: badge, borderRadius: badge / 2, backgroundColor: meta.color, borderColor: colors.canvas }]}>
           <StatusGlyph kind={status} size={Math.round(badge * 0.58)} color="#FFFFFF" />
         </View>
       ) : null}
@@ -40,5 +42,5 @@ export default function AvatarStatusRing({ status, size = 48, children, ringWidt
 
 const styles = StyleSheet.create({
   ring: { position: 'absolute' },
-  badge: { position: 'absolute', right: -2, bottom: -2, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
+  badge: { position: 'absolute', right: -2, bottom: -2, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
 });

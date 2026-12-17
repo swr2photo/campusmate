@@ -16,8 +16,9 @@ function minutes(value) {
 }
 export function matchesServerFilters(profile, filters, distance) {
   const selected = (key, value) => !filters[key].length || filters[key].includes(String(value || ''));
+  const canonicalGender = (value) => ({ trans_male: 'male', trans_female: 'female' })[value] || value;
   const age = Number(profile.age);
-  if (!Number.isFinite(age) || age < filters.minAge || age > filters.maxAge || !selected('genders', profile.gender)
+  if (!Number.isFinite(age) || age < filters.minAge || age > filters.maxAge || (filters.genders.length && !filters.genders.includes(canonicalGender(profile.gender)))
     || !selected('faculties', profile.faculty) || !selected('years', profile.year) || !selected('paces', profile.pace)) return false;
   const activities = [...(profile.activities || []), profile.activity];
   if (filters.activities.length && !filters.activities.some((value) => activities.includes(value))) return false;
@@ -57,10 +58,10 @@ export function createDiscoveryApi({ db, now = Date.now, makeCursor = randomUUID
     const [member, viewer] = await db.getAll(db.doc(`entitlements/${uid}`), db.doc(`users/${uid}`));
     if (!viewer.exists) throw new HttpsError('failed-precondition', 'บัญชีไม่พร้อมใช้งาน');
     const viewerData = viewer.data() || {};
-    const email = (viewerData.email || viewerData.campusEmail || request.auth?.token?.email || '').toLowerCase().trim();
-    const isAdmin = isSuperAdminEmail(email)
-      || viewerData.isAdmin === true
-      || viewerData.role === 'admin'
+    const verifiedEmail = request.auth?.token?.email_verified === true
+      ? String(request.auth?.token?.email || '').toLowerCase().trim()
+      : '';
+    const isAdmin = (verifiedEmail && isSuperAdminEmail(verifiedEmail))
       || request.auth?.token?.admin === true;
     const entitlementRecord = {
       ...(member.data() || {}),

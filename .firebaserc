@@ -2,6 +2,17 @@
   "projects": {
     "default": "campusmate-7f1ab"
   },
-  "targets": {},
+  "targets": {
+    "campusmate-7f1ab": {
+      "hosting": {
+        "pwa-preview": [
+          "campusmate-pwa-preview"
+        ],
+        "production": [
+          "campusmate-7f1ab"
+        ]
+      }
+    }
+  },
   "etags": {}
 }

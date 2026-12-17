@@ -132,24 +132,12 @@ fn notice(config: &Value) -> Option<Value> {
             .map(str::trim)
             .filter(|v| !v.is_empty())
     };
-    let str_list = |key: &str| -> Vec<String> {
-        config[key]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     if config["enabled"].as_bool() == Some(true) {
         return Some(json!({
             "kind": "maintenance",
             "title": text("title").unwrap_or("กำลังปิดปรับปรุงระบบ"),
             "message": text("message").unwrap_or("CampusMate ปิดปรับปรุงชั่วคราวเพื่อให้ใช้งานได้ดีขึ้น กรุณากลับมาใหม่อีกครั้ง"),
             "endsAt": text("endsAt"),
-            "allowedUids": str_list("allowedUids"),
-            "allowedEmails": str_list("allowedEmails"),
         }));
     }
     tripped().then(|| {
@@ -218,11 +206,12 @@ async fn is_allowed(state: &AppState, headers: &HeaderMap, cfg: &Value) -> bool 
 /// Admins and allowed users, who are let through, get it as `bypassed` instead.
 pub async fn public_status(state: &AppState, headers: &HeaderMap) -> Value {
     let cfg = config(state).await;
+    let web_system = crate::web_system::snapshot(state).await;
     match notice(&cfg) {
         Some(notice) if is_allowed(state, headers, &cfg).await => {
-            json!({ "notice": null, "bypassed": notice })
+            json!({ "notice": null, "bypassed": notice, "webSystem": web_system })
         }
-        notice => json!({ "notice": notice }),
+        notice => json!({ "notice": notice, "webSystem": web_system }),
     }
 }
 

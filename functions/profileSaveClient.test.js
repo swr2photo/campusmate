@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { MAX_GALLERY_PHOTOS } from '../src/data/profilePhotos.js';
+import { canBypassPhotoVerification, isPrivilegedProfile } from '../src/utils/profilePhoto.js';
 
 const source = readFileSync(new URL('../src/context/AppContext.js', import.meta.url), 'utf8');
 const persistSource = source.slice(source.indexOf('async function persistProfileToFirestore('), source.indexOf('async function persistLikeResponse('));
@@ -15,6 +16,10 @@ function fixture({ error, queued = false, initialAvatar = 'https://example.test/
   const initial = { id: 'owner', name: 'Before', avatarUri: initialAvatar, avatarRevision: 123 };
   const context = vm.createContext({
     MAX_GALLERY_PHOTOS,
+    canBypassPhotoVerification,
+    isPrivilegedProfile,
+    activeUserIdRef: { current: 'owner' },
+    ownPhotoCommitRef: { current: null },
     profile: initial,
     user: { id: 'owner', email: 'owner@example.test' },
     withProfileDefaults: (value) => value,

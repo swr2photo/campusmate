@@ -998,7 +998,8 @@ service cloud.firestore {
 
     match /users/{userId}/notifications/{notificationId} {
       allow read: if isOwner(userId);
-      allow create, delete: if false;
+      allow create: if false;
+      allow delete: if isOwner(userId);
       allow update: if isOwner(userId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
         && request.resource.data.readAt == request.time;
@@ -1402,7 +1403,11 @@ service cloud.firestore {
           && request.resource.data.ciphertext.size() > 0
           && request.resource.data.ciphertext.size() <= 20000
           && request.resource.data.createdAt == request.time;
-        allow update, delete: if false;
+        allow update: if groupMember()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'reactions', 'reactionTimes', 'updatedAt'
+          ]);
+        allow delete: if false;
       }
     }
 
@@ -1412,7 +1417,9 @@ service cloud.firestore {
     }
 
     match /reports/{reportId} {
-      allow create: if signedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && (!('status' in request.resource.data) || request.resource.data.status == 'pending');
       allow read: if signedIn() && resource.data.reporterId == request.auth.uid;
       allow update, delete: if false;
     }
@@ -1436,11 +1443,15 @@ service cloud.firestore {
       );
       allow create: if signedIn()
         && request.auth.uid == request.resource.data.callerId
+        && request.resource.data.receiverId is string
         && request.resource.data.callerId != request.resource.data.receiverId;
-      allow update: if signedIn() && (
-        resource.data.callerId == request.auth.uid ||
-        resource.data.receiverId == request.auth.uid
-      );
+      allow update: if signedIn()
+        && (
+          resource.data.callerId == request.auth.uid ||
+          resource.data.receiverId == request.auth.uid
+        )
+        && request.resource.data.callerId == resource.data.callerId
+        && request.resource.data.receiverId == resource.data.receiverId;
       allow delete: if false;
 
       match /callerCandidates/{candidateId} {

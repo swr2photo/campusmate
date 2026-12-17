@@ -6,10 +6,11 @@
 //! are written with `pg_notify` inside the writer's transaction, which
 //! PostgreSQL delivers only after commit and drops on rollback.
 use std::{
+    collections::HashMap,
     convert::Infallible,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, RwLock,
     },
     time::Duration,
 };
@@ -53,25 +54,83 @@ pub struct Signal {
     pub id: Option<Arc<str>>,
 }
 
+/// Signals buffered per connected account before its stream must resync.
+const USER_BUFFER: usize = 64;
+
+/// Routes each signal only to the streams of the account it names, so one
+/// busy account cannot wake every open stream or make them all lag.
 pub struct Hub {
-    sender: broadcast::Sender<Signal>,
+    users: RwLock<HashMap<Arc<str>, broadcast::Sender<Signal>>>,
+    /// Hub-wide signals (`resync` after a listener gap) for every stream.
+    everyone: broadcast::Sender<Signal>,
     /// Set while the listener holds a LISTEN on a direct connection.
     listening: AtomicBool,
 }
 
+/// One stream's view of the hub; dropping it forgets an account that has no
+/// other open stream on this machine.
+pub struct Subscription {
+    hub: Arc<Hub>,
+    user: Arc<str>,
+    own: broadcast::Receiver<Signal>,
+    everyone: broadcast::Receiver<Signal>,
+}
+
+impl Subscription {
+    /// Next signal for this account or for everyone. Cancel-safe.
+    pub async fn recv(&mut self) -> Result<Signal, broadcast::error::RecvError> {
+        tokio::select! {
+            biased;
+            signal = self.everyone.recv() => signal,
+            signal = self.own.recv() => signal,
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut users = self.hub.users.write().unwrap_or_else(|e| e.into_inner());
+        // Our own receiver is still alive here, so one means nobody else.
+        if users
+            .get(&self.user)
+            .is_some_and(|sender| sender.receiver_count() <= 1)
+        {
+            users.remove(&self.user);
+        }
+    }
+}
+
 impl Hub {
     pub fn new() -> Arc<Self> {
-        let (sender, _) = broadcast::channel(4096);
+        let (everyone, _) = broadcast::channel(16);
         Arc::new(Self {
-            sender,
+            users: RwLock::new(HashMap::new()),
+            everyone,
             listening: AtomicBool::new(false),
         })
     }
     pub fn is_listening(&self) -> bool {
         self.listening.load(Ordering::Relaxed)
     }
-    pub fn subscribe(&self) -> broadcast::Receiver<Signal> {
-        self.sender.subscribe()
+    /// Accounts with at least one open stream on this machine.
+    pub fn connected_accounts(&self) -> usize {
+        self.users.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+    pub fn subscribe(self: &Arc<Self>, user: &str) -> Subscription {
+        let user: Arc<str> = Arc::from(user);
+        let own = self
+            .users
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(user.clone())
+            .or_insert_with(|| broadcast::channel(USER_BUFFER).0)
+            .subscribe();
+        Subscription {
+            hub: self.clone(),
+            user,
+            own,
+            everyone: self.everyone.subscribe(),
+        }
     }
     /// Delivers a parsed NOTIFY payload. Payloads are produced only by
     /// [`publish`]; anything malformed is ignored.
@@ -83,11 +142,16 @@ impl Hub {
         if !valid_user(user) || !TOPICS.contains(&topic) {
             return;
         }
+        let users = self.users.read().unwrap_or_else(|e| e.into_inner());
+        // Most signals name an account with no stream on this machine.
+        let Some(sender) = users.get(user) else {
+            return;
+        };
         let id = parts
             .next()
             .filter(|id| !id.is_empty() && id.len() <= 259)
             .map(Arc::from);
-        let _ = self.sender.send(Signal {
+        let _ = sender.send(Signal {
             user: Arc::from(user),
             topic: Arc::from(topic),
             id,
@@ -124,6 +188,35 @@ pub async fn publish(
     .bind(users)
     .bind(topic)
     .bind(id.filter(|id| id.len() <= 259))
+    .fetch_all(connection)
+    .await?;
+    Ok(())
+}
+
+/// Queues one signal per (account, resource id) pair in a single statement,
+/// for fan-outs such as presence where every peer gets its own room id.
+pub async fn publish_each(
+    connection: &mut PgConnection,
+    pairs: &[(String, String)],
+    topic: &str,
+) -> Result<(), ApiError> {
+    debug_assert!(TOPICS.contains(&topic));
+    let (users, ids): (Vec<&str>, Vec<&str>) = pairs
+        .iter()
+        .filter(|(user, id)| valid_user(user) && id.len() <= 259)
+        .map(|(user, id)| (user.as_str(), id.as_str()))
+        .unzip();
+    if users.is_empty() {
+        return Ok(());
+    }
+    let _ = sqlx::query(
+        "SELECT pg_notify($1, u || chr(31) || $4 || chr(31) || i)
+         FROM unnest($2::text[], $3::text[]) AS t(u, i)",
+    )
+    .bind(CHANNEL)
+    .bind(users)
+    .bind(ids)
+    .bind(topic)
     .fetch_all(connection)
     .await?;
     Ok(())
@@ -198,12 +291,34 @@ pub async fn listen(pool: PgPool, hub: Arc<Hub>) {
 
 impl Hub {
     fn resync_all(&self) {
-        let _ = self.sender.send(Signal {
+        let _ = self.everyone.send(Signal {
             user: Arc::from("*"),
             topic: Arc::from("resync"),
             id: None,
         });
     }
+}
+
+/// 12 to 18 minutes, so streams opened together (after a deploy or an
+/// outage) do not all reconnect in the same second.
+fn stream_lifetime() -> Duration {
+    use rand::Rng;
+    Duration::from_secs(rand::thread_rng().gen_range(12 * 60..=18 * 60))
+}
+
+/// How often an open stream rechecks its session in the database
+/// (`EVENTS_SESSION_RECHECK_SECONDS`, 30 to 600, default 60). Streams carry
+/// topics only, never records, so a longer interval trades revocation delay
+/// on signals for fewer queries per open stream.
+fn session_recheck() -> Duration {
+    static SECONDS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    Duration::from_secs(*SECONDS.get_or_init(|| {
+        std::env::var("EVENTS_SESSION_RECHECK_SECONDS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(60)
+            .clamp(30, 600)
+    }))
 }
 
 fn event(signal: &Signal) -> Event {
@@ -229,16 +344,18 @@ pub async fn stream(
         .ok_or_else(|| ApiError::unavailable("ระบบแจ้งเตือนแบบเรียลไทม์ไม่พร้อม"))?;
     let user = crate::auth::authenticate_session(&state, &headers).await?;
     crate::throttle(&state.db, "events", &user.uid, 30).await?;
-    let receiver = hub.subscribe();
+    let receiver = hub.subscribe(&user.uid);
     let uid: Arc<str> = Arc::from(user.uid.as_str());
     let started = tokio::time::Instant::now();
     struct Ctx {
-        receiver: broadcast::Receiver<Signal>,
+        receiver: Subscription,
         uid: Arc<str>,
         db: PgPool,
         headers: HeaderMap,
         started: tokio::time::Instant,
         last_check: tokio::time::Instant,
+        lifetime: Duration,
+        recheck: Duration,
         opened: bool,
     }
     let ctx = Ctx {
@@ -248,6 +365,8 @@ pub async fn stream(
         headers,
         started,
         last_check: started,
+        lifetime: stream_lifetime(),
+        recheck: session_recheck(),
         opened: false,
     };
     let events = stream::unfold(ctx, |mut ctx| async move {
@@ -257,11 +376,11 @@ pub async fn stream(
             return Some((Ok(ready), ctx));
         }
         loop {
-            // Recheck the session once a minute; close at most 15 minutes in.
-            if ctx.started.elapsed() > Duration::from_secs(15 * 60) {
+            // Recheck the session periodically; close about 15 minutes in.
+            if ctx.started.elapsed() > ctx.lifetime {
                 return None;
             }
-            if ctx.last_check.elapsed() > Duration::from_secs(60) {
+            if ctx.last_check.elapsed() > ctx.recheck {
                 ctx.last_check = tokio::time::Instant::now();
                 let mut connection = ctx.db.acquire().await.ok()?;
                 let principal = crate::auth::reauthorize_session(&mut connection, &ctx.headers)
@@ -304,15 +423,42 @@ mod tests {
     #[tokio::test]
     async fn dispatch_rejects_unknown_topics_and_malformed_users() {
         let hub = Hub::new();
-        let mut receiver = hub.subscribe();
+        let mut receiver = hub.subscribe("alice");
         hub.dispatch("alice\u{1f}conversations\u{1f}c-1");
         hub.dispatch("alice\u{1f}secrets\u{1f}");
         hub.dispatch("bad user\u{1f}messages\u{1f}");
         hub.dispatch("no-separator");
-        let signal = receiver.try_recv().unwrap();
+        let signal = receiver.own.try_recv().unwrap();
         assert_eq!(&*signal.user, "alice");
         assert_eq!(&*signal.topic, "conversations");
         assert_eq!(signal.id.as_deref(), Some("c-1"));
-        assert!(receiver.try_recv().is_err());
+        assert!(receiver.own.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn signals_reach_only_the_named_account() {
+        let hub = Hub::new();
+        let mut alice = hub.subscribe("alice");
+        let mut bob = hub.subscribe("bob");
+        hub.dispatch("alice\u{1f}messages\u{1f}c-1");
+        // Nobody is connected as carol on this machine; the signal is dropped.
+        hub.dispatch("carol\u{1f}messages\u{1f}c-2");
+        assert_eq!(&*alice.recv().await.unwrap().user, "alice");
+        assert!(bob.own.try_recv().is_err());
+        hub.resync_all();
+        assert_eq!(&*bob.recv().await.unwrap().topic, "resync");
+        assert_eq!(&*alice.recv().await.unwrap().topic, "resync");
+    }
+
+    #[test]
+    fn closing_the_last_stream_forgets_the_account() {
+        let hub = Hub::new();
+        let first = hub.subscribe("alice");
+        let second = hub.subscribe("alice");
+        assert_eq!(hub.connected_accounts(), 1);
+        drop(first);
+        assert_eq!(hub.connected_accounts(), 1);
+        drop(second);
+        assert_eq!(hub.connected_accounts(), 0);
     }
 }

@@ -25,6 +25,7 @@ import { useEntitlement } from '../context/MembershipContext';
 import { FEATURE_ADVANCED_FILTERS } from '../data/plans';
 import { useTheme } from '../theme';
 import { GlassBackground, useLiquidGlass, useSheetGlassTint } from '../components/LiquidGlassSurface';
+import { GlassCapsule, GlassIconButton as AndroidGlassIconButton } from '../components/GlassStackHeader';
 
 function optionSummary(options, state, allLabel = 'ทั้งหมด') {
   const selected = getSelectedMatchingValues(options, state);
@@ -278,6 +279,41 @@ export default function MatchingFiltersScreen() {
 }
 
 function SheetHeader({ colors, saving, onClose, onSave }) {
+  if (Platform.OS === 'android') {
+    return (
+      <View style={[styles.androidHeader, { backgroundColor: colors.canvas }]}>
+        <View style={styles.androidHeaderSide}>
+          <AndroidGlassIconButton
+            accessibilityLabel="ปิดโดยไม่บันทึก"
+            color={colors.ink}
+            disabled={saving}
+            icon="xmark"
+            onPress={onClose}
+            size={20}
+          />
+        </View>
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: colors.ink }]}>ตั้งค่าการค้นหา</Text>
+        <View style={[styles.androidHeaderSide, styles.androidHeaderSideEnd]}>
+          <GlassCapsule>
+            <Pressable
+              accessibilityLabel="บันทึกการตั้งค่าค้นหา"
+              accessibilityRole="button"
+              accessibilityState={{ busy: saving, disabled: saving }}
+              disabled={saving}
+              onPress={onSave}
+              style={({ pressed }) => [styles.androidSavePill, pressed && styles.pressed]}
+            >
+              {saving ? (
+                <ActivityIndicator color={colors.accentText} size="small" />
+              ) : (
+                <Text style={[styles.androidSaveText, { color: colors.accentText }]}>บันทึก</Text>
+              )}
+            </Pressable>
+          </GlassCapsule>
+        </View>
+      </View>
+    );
+  }
   return <View style={[styles.header, { backgroundColor: colors.canvas, borderBottomColor: colors.line }]}>
     <Pressable accessibilityRole="button" accessibilityLabel="ปิดโดยไม่บันทึก" disabled={saving} onPress={onClose} style={styles.headerButton}><FeatureIcon name="xmark" size={21} color={colors.inkMuted} /></Pressable>
     <Text style={[styles.headerTitle, { color: colors.ink }]}>ตั้งค่าการค้นหา</Text>
@@ -345,6 +381,11 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, gap: 12 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  androidHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 60, paddingHorizontal: 10, paddingVertical: 6 },
+  androidHeaderSide: { alignItems: 'flex-start', flexDirection: 'row', minWidth: 72 },
+  androidHeaderSideEnd: { justifyContent: 'flex-end' },
+  androidSavePill: { alignItems: 'center', justifyContent: 'center', minHeight: 48, minWidth: 64, paddingHorizontal: 14 },
+  androidSaveText: { fontSize: 15, fontWeight: '700' },
   headerButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   confirmButton: { borderRadius: 22 },
   headerTitle: { flex: 1, textAlign: 'center', fontSize: 18, fontWeight: '700' },

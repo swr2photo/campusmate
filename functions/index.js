@@ -71,6 +71,7 @@ import {
   UNVERIFIED_ACCOUNT_TTL_MS,
 } from './unverifiedAccountCleanup.js';
 
+import { detectNewDevices, dispatchPeerKeyRecovery } from './peerKeyRecovery.js';
 export { ANDROID_MESSAGING_NOTIFICATION_MODE, buildExpoPushMessage } from './pushMessage.js';
 export { getMusicLyrics } from './musicLyrics.js';
 export { getMembershipState, syncMembership, revenueCatWebhook } from './plusFunctions.js';
@@ -1067,7 +1068,7 @@ export const uploadChatMedia = onCall({ region: REGION, maxInstances: 20 }, asyn
 export const getR2ChatUploadUrl = onCall({
   region: REGION,
   maxInstances: 30,
-  minInstances: 1,
+  minInstances: 0,
   timeoutSeconds: 15,
   memory: '256MiB',
   secrets: R2_FUNCTION_SECRETS,
@@ -1205,6 +1206,7 @@ function getRekognitionClientInstance() {
 }
 
 export { uploadProfileGalleryImage } from './profileGalleryFunctions.js';
+export { signMediaUrls } from './mediaSignerFunctions.js';
 
 /**
  * checkImageSafety — Checks an image for nudity/adult/violence content
@@ -1907,3 +1909,26 @@ export const markAllNotificationInboxRead = onCall({ region: REGION, timeoutSeco
   }
   return { count, hasMore: true };
 });
+
+export const recoverPeerKeysOnNewDevice = onDocumentWritten(
+  { ...EVENT_OPTIONS, document: 'users/{userId}' },
+  async (event) => {
+    const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
+    const afterData = event.data?.after?.exists ? event.data.after.data() : null;
+    if (!afterData) return;
+
+    const newDevices = detectNewDevices(beforeData?.encryptionDevices, afterData?.encryptionDevices);
+    if (!newDevices.length) return;
+
+    const expo = await getExpoSdk();
+    for (const newDeviceId of newDevices) {
+      await dispatchPeerKeyRecovery({
+        db,
+        expo,
+        userId: event.params.userId,
+        newDeviceId,
+      });
+    }
+  }
+);
+

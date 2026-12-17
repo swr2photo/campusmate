@@ -119,23 +119,25 @@ function VideoPlayback({ uri, startMs = 0, endMs, closeOnEnd = false, onClose, o
       if (status !== 'readyToPlay' || starting) return;
       starting = true;
       if (player.duration > 0) setDuration(player.duration * 1000);
-      try {
-        if (clipStart > 0) {
-          player.currentTime = clipStart / 1000;
-          setPosition(clipStart);
-        }
-        setReady(true);
-        player.play();
-        setPlaying(true);
-        // Record view in the background — never block first frame playback.
-        Promise.resolve(callbacks.current.onReady?.()).catch((error) => {
+      ;(async () => {
+        try {
+          if (clipStart > 0) {
+            player.currentTime = clipStart / 1000;
+            setPosition(clipStart);
+          }
+          // Complete server receipt claim before playing any frame for view-once/protected video.
+          await callbacks.current.onReady?.();
+          if (clipStart > 0 && Math.abs(player.currentTime - clipStart / 1000) > 0.25) {
+            player.currentTime = clipStart / 1000;
+          }
+          setReady(true);
+          player.play();
+          setPlaying(true);
+        } catch (error) {
           showAlert('เปิดวิดีโอไม่สำเร็จ', error?.message || 'กรุณาลองอีกครั้ง', { tone: 'danger' });
           callbacks.current.onClose();
-        });
-      } catch (error) {
-        showAlert('เปิดวิดีโอไม่สำเร็จ', error?.message || 'กรุณาลองอีกครั้ง', { tone: 'danger' });
-        callbacks.current.onClose();
-      }
+        }
+      })();
     };
     const finishPlayback = (finalPosition) => {
       if (endedRef.current) return;

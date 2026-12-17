@@ -27,8 +27,8 @@ function ToggleRow({ icon, tint, label, description, value, onChange, palette, d
   };
   return (
     <View style={[styles.row, divider && { borderBottomWidth: 1, borderBottomColor: palette.line }]}>
-      <View style={[styles.iconTile, { backgroundColor: withAlpha(tint, palette.isDark ? 0.22 : 0.14) }]}>
-        <FeatureIcon name={icon} size={17} color={tint} />
+      <View style={styles.iconTile}>
+        <FeatureIcon name={icon} size={20} color={palette.text} />
       </View>
       <View style={styles.rowCopy}>
         <Text style={[styles.rowLabel, { color: palette.text }]}>{label}</Text>
@@ -55,8 +55,8 @@ function ActionRow({ icon, tint, label, onPress, palette, divider, danger = fals
       android_ripple={{ color: withAlpha(danger ? DANGER : palette.text, 0.08) }}
       style={({ pressed }) => [styles.row, divider && { borderBottomWidth: 1, borderBottomColor: palette.line }, pressed && { opacity: 0.7 }]}
     >
-      <View style={[styles.iconTile, { backgroundColor: withAlpha(tint, palette.isDark ? 0.22 : 0.12) }]}>
-        <FeatureIcon name={icon} size={17} color={tint} />
+      <View style={styles.iconTile}>
+        <FeatureIcon name={icon} size={20} color={palette.text} />
       </View>
       <Text numberOfLines={2} style={[styles.rowLabel, styles.rowCopy, { color: danger ? DANGER : palette.text }]}>{label}</Text>
       {danger ? null : <FeatureIcon name="chevron.right" size={15} color={palette.muted} />}

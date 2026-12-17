@@ -25,6 +25,17 @@ const getOptionalNativeModule = (name) => {
 
 const STORAGE_KEY_ASSIGNMENTS = '@campusmate/analytics_statsig_cache_v1';
 const STORAGE_KEY_QUEUE = '@campusmate/analytics_event_queue_v1';
+const STORAGE_KEY_PDPA_CONSENT = '@campusmate/pdpa_analytics_consent_v1';
+export const DEFAULT_GA4_MEASUREMENT_ID = 'G-L9V90P7FW1';
+const PLACEHOLDER_GA4_IDS = new Set(['G-CAMPUSMATE01', 'G-XXXXXXXXXX']);
+
+function resolveGa4MeasurementId(candidate) {
+  const cleaned = String(candidate || '').trim().toUpperCase();
+  if (cleaned && !PLACEHOLDER_GA4_IDS.has(cleaned) && /^G-[A-Z0-9]{6,20}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return DEFAULT_GA4_MEASUREMENT_ID;
+}
 
 /**
  * Screens where Microsoft Clarity screen recording MUST be paused to protect
@@ -123,11 +134,12 @@ class AnalyticsManagerService {
     this.currentRoute = '';
     this.clarityPaused = false;
     this.clarityPausedReason = null;
+    this.pdpaConsentGranted = false;
 
     // Provider configs (can be updated dynamically from Remote Config / Admin Console)
     this.config = {
       ga4Enabled: true,
-      ga4MeasurementId: process.env.EXPO_PUBLIC_GA4_MEASUREMENT_ID || 'G-CAMPUSMATE01',
+      ga4MeasurementId: resolveGa4MeasurementId(process.env.EXPO_PUBLIC_GA4_MEASUREMENT_ID),
       clarityEnabled: true,
       clarityProjectId: process.env.EXPO_PUBLIC_CLARITY_PROJECT_ID || 'cm_psu_clarity_prod',
       clarityAutoPauseHeavy: true,
@@ -151,7 +163,7 @@ class AnalyticsManagerService {
     }
     this.initialized = true;
 
-    // 1. Load cached Statsig gates & experiments from AsyncStorage for 0ms startup reads
+    // 1. Load cached Statsig gates & PDPA analytics consent from AsyncStorage
     try {
       const storage = getAsyncStorage();
       const rawCache = await storage?.getItem?.(STORAGE_KEY_ASSIGNMENTS);
@@ -159,6 +171,12 @@ class AnalyticsManagerService {
         const parsed = JSON.parse(rawCache);
         if (parsed?.gates) this.gates = { ...this.gates, ...parsed.gates };
         if (parsed?.experiments) this.experiments = { ...this.experiments, ...parsed.experiments };
+      }
+      const rawConsent = await storage?.getItem?.(STORAGE_KEY_PDPA_CONSENT);
+      if (rawConsent === 'granted') {
+        this.pdpaConsentGranted = true;
+      } else if (rawConsent === 'denied') {
+        this.pdpaConsentGranted = false;
       }
     } catch {}
 
@@ -170,6 +188,7 @@ class AnalyticsManagerService {
       const rnfAnalytics = getOptionalNativeModule('RNFBAnalyticsModule');
       if (rnfAnalytics) {
         this.nativeFirebaseAnalytics = rnfAnalytics;
+        rnfAnalytics.setAnalyticsCollectionEnabled?.(this.pdpaConsentGranted);
       }
     } catch {}
 
@@ -217,7 +236,7 @@ class AnalyticsManagerService {
       this.config.statsigClientKey = String(remoteParams.statsig_client_key).trim();
     }
     if (remoteParams.ga4_measurement_id) {
-      this.config.ga4MeasurementId = String(remoteParams.ga4_measurement_id).trim();
+      this.config.ga4MeasurementId = resolveGa4MeasurementId(remoteParams.ga4_measurement_id);
     }
 
     // Update Feature Gates from remoteParams
@@ -264,6 +283,31 @@ class AnalyticsManagerService {
   }
 
   /**
+   * Controls GA4 / Firebase Analytics collection strictly according to PDPA consent.
+   */
+  setPdpaConsent(granted) {
+    this.pdpaConsentGranted = Boolean(granted);
+    try {
+      const storage = getAsyncStorage();
+      void storage?.setItem?.(
+        STORAGE_KEY_PDPA_CONSENT,
+        this.pdpaConsentGranted ? 'granted' : 'denied',
+      );
+    } catch {}
+    if (this.nativeFirebaseAnalytics) {
+      try {
+        this.nativeFirebaseAnalytics.setAnalyticsCollectionEnabled?.(this.pdpaConsentGranted);
+        if (this.pdpaConsentGranted && this.userId) {
+          this.nativeFirebaseAnalytics.setUserId?.(this.userId);
+          if (Object.keys(this.userProperties).length > 0) {
+            this.nativeFirebaseAnalytics.setUserProperties?.(this.userProperties);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  /**
    * Sets the current authenticated user across GA4, Clarity, and Statsig.
    * Uses opaque UID only (never sends raw email or real name to 3rd party trackers).
    */
@@ -271,8 +315,8 @@ class AnalyticsManagerService {
     this.userId = userId ? String(userId) : null;
     this.userProperties = sanitizeMetadata(properties);
 
-    // 1. Google Analytics (Firebase)
-    if (this.config.ga4Enabled && this.nativeFirebaseAnalytics) {
+    // 1. Google Analytics (Firebase) — strictly gated by PDPA consent
+    if (this.config.ga4Enabled && this.pdpaConsentGranted && this.nativeFirebaseAnalytics) {
       try {
         this.nativeFirebaseAnalytics.setUserId?.(this.userId);
         if (Object.keys(this.userProperties).length > 0) {
@@ -415,6 +459,7 @@ class AnalyticsManagerService {
     const safeParams = sanitizeMetadata(params);
     const timestamp = Date.now();
 
+    const ga4Allowed = Boolean(this.config.ga4Enabled && this.pdpaConsentGranted);
     const record = {
       event: safeName,
       params: safeParams,
@@ -422,7 +467,7 @@ class AnalyticsManagerService {
       userId: this.userId || 'anonymous',
       timestamp,
       dispatchedTo: {
-        ga4: Boolean(this.config.ga4Enabled),
+        ga4: ga4Allowed,
         clarity: Boolean(this.config.clarityEnabled && !this.clarityPaused),
         statsig: Boolean(this.config.statsigEnabled),
       },
@@ -430,8 +475,8 @@ class AnalyticsManagerService {
 
     this.recentEvents = [record, ...this.recentEvents.slice(0, 39)];
 
-    // 1. Dispatch to Google Analytics (Firebase GA4 — "The What")
-    if (this.config.ga4Enabled) {
+    // 1. Dispatch to Google Analytics (Firebase GA4 — "The What", PDPA-gated)
+    if (ga4Allowed) {
       try {
         this.nativeFirebaseAnalytics?.logEvent?.(safeName, safeParams);
       } catch {}
@@ -510,6 +555,7 @@ class AnalyticsManagerService {
   getStatusSnapshot() {
     return {
       initialized: this.initialized,
+      pdpaConsentGranted: this.pdpaConsentGranted,
       currentRoute: this.currentRoute,
       clarityPaused: this.clarityPaused,
       clarityPausedReason: this.clarityPausedReason,
